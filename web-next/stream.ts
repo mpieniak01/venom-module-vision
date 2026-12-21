@@ -15,6 +15,9 @@ export type Source = {
 };
 
 export type Catalog = {
+  rider_owner?:string;
+  live_profiles?: Record<string, string>;
+  recent_sources?: string[];
   automation?: boolean;
   live?: boolean;
   sources: Source[];
@@ -34,6 +37,7 @@ export type Frame = {
   sequence: number;
   captured_ms: number;
   profile: string;
+  analysis_location?: string;
   width: number;
   height: number;
   origin: "demo" | "upload";

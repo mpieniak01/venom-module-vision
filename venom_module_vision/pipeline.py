@@ -68,23 +68,19 @@ class Pipeline:
             session = self._session(key, packet)
             frame = unpack(packet, source)
             h, w = frame.rgb.shape[:2]
-            stereo = {}
-            if packet.camera2:
-                skew = abs(packet.timestamps["right"] - packet.captured_ms)
-                stereo = camera2.rectify(frame, packet.camera2, skew)
-            before_inference = perf_counter()
-            result = self.engine.analyze(frame.rgb, packet.profile)
-            inference_ms = (perf_counter() - before_inference) * 1000
-            kind, values = depth.resolve(frame, result["depth"])
-            metric = kind in ("sensor", "stereo")
-            if stereo:
-                stereo["center_distance_m"] = (
-                    depth.distance(
-                        values, [w * 4 // 10, h * 4 // 10, w * 6 // 10, h * 6 // 10]
-                    )
-                    if metric
-                    else None
+            raw = channel == "panel" and packet.profile == "raw"
+            if raw:
+                result = {"segmentation": None}
+                tracks = {
+                    "objects": [],
+                    "camera": {"state": "unknown", "dx_px": 0, "dy_px": 0},
+                }
+                kind, values, stereo, inference_ms = "none", None, {}, 0
+            else:
+                result, tracks, kind, values, stereo, inference_ms = self._process(
+                    frame, packet, session
                 )
+            metric = kind in ("sensor", "stereo")
             images = {"rgb": preview(frame.rgb, jpeg=True)}
             if values is not None:
                 images["depth"] = preview(depth.colorize(values, metric))
@@ -95,19 +91,6 @@ class Pipeline:
             ):
                 if array is not None:
                     images[name] = preview(array, jpeg=name == "right")
-            lens = frame.calibration.intrinsics
-            tracks = session.tracker.update(
-                frame.rgb,
-                result["objects"],
-                sequence=packet.sequence,
-                captured_ms=packet.captured_ms,
-                pose=frame.pose,
-                intrinsics=lens.model_dump() if lens else None,
-            )
-            for obj in tracks["objects"]:
-                obj["distance_m"] = (
-                    depth.distance(values, obj["bbox"]) if metric else None
-                )
             session.sequence, session.captured_ms, session.used = (
                 packet.sequence,
                 packet.captured_ms,
@@ -137,8 +120,42 @@ class Pipeline:
                     "elapsed_ms": round((perf_counter() - start) * 1000, 3),
                     "inference_ms": round(inference_ms, 3),
                     "skew_ms": round(max(times) - min(times), 3),
-                    **self.engine.diagnostics(),
+                    **({"device": "none"} if raw else self.engine.diagnostics()),
                     **stereo,
                     "source_motion": source.motion,
                 },
             }
+
+    def _process(self, frame, packet, session):
+        h, w = frame.rgb.shape[:2]
+        stereo = {}
+        if packet.camera2:
+            skew = abs(packet.timestamps["right"] - packet.captured_ms)
+            stereo = camera2.rectify(frame, packet.camera2, skew)
+        before_inference = perf_counter()
+        result = self.engine.analyze(frame.rgb, packet.profile)
+        inference_ms = (perf_counter() - before_inference) * 1000
+        kind, values = depth.resolve(frame, result["depth"])
+        metric = kind in ("sensor", "stereo")
+        if stereo:
+            stereo["center_distance_m"] = (
+                depth.distance(
+                    values, [w * 4 // 10, h * 4 // 10, w * 6 // 10, h * 6 // 10]
+                )
+                if metric
+                else None
+            )
+        lens = frame.calibration.intrinsics
+        tracks = session.tracker.update(
+            frame.rgb,
+            result["objects"],
+            sequence=packet.sequence,
+            captured_ms=packet.captured_ms,
+            pose=frame.pose,
+            intrinsics=lens.model_dump() if lens else None,
+        )
+        for obj in tracks["objects"]:
+            obj["distance_m"] = (
+                depth.distance(values, obj["bbox"]) if metric else None
+            )
+        return result, tracks, kind, values, stereo, inference_ms

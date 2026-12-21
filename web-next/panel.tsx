@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
   Aperture,
@@ -111,15 +111,17 @@ function Viewer({ frame, t }: Readonly<{ frame: Frame; t: Translate }>) {
               {layerLabel(key, t)}
             </button>
           ))}
-        <button
-          disabled={active === "right"}
-          title={t("boxes")}
-          aria-label={t("boxes")}
-          aria-pressed={boxes && active !== "right"}
-          onClick={() => setBoxes(!boxes)}
-        >
-          <Scan size={17} />
-        </button>
+        {frame.profile !== "raw" && (
+          <button
+            disabled={active === "right"}
+            title={t("boxes")}
+            aria-label={t("boxes")}
+            aria-pressed={boxes && active !== "right"}
+            onClick={() => setBoxes(!boxes)}
+          >
+            <Scan size={17} />
+          </button>
+        )}
       </div>
       <div className={styles.scene}>
         <div
@@ -136,7 +138,9 @@ function Viewer({ frame, t }: Readonly<{ frame: Frame; t: Translate }>) {
             width={frame.width}
             height={frame.height}
           />
-          {boxes && active !== "right" && <Overlay frame={frame} />}
+          {frame.profile !== "raw" && boxes && active !== "right" && (
+            <Overlay frame={frame} />
+          )}
         </div>
       </div>
     </>
@@ -302,8 +306,93 @@ function View(props: Readonly<Omit<ViewProps, "reset">>) {
   );
 }
 
-type PanelProps = Transport & { language: Language };
-type WorkspaceProps = PanelProps & { catalog: Catalog };
+type PanelProps = Transport & {
+  riderMode?:(owner:string|undefined,refresh:()=>void)=>React.ReactNode;
+  language: Language;
+  startCamera?: typeof import("@/lib/optional-modules/vision-stream").startVisionStream;
+};
+
+function WifiCamera({ startCamera, request, language }: Readonly<PanelProps>) {
+  const t = translate(language);
+  const [running, setRunning] = useState(false);
+  const [message, setMessage] = useState<
+    "loading" | "wifiFailed" | "wifiMultiple" | "wifiStale" | "received"
+  >();
+  useEffect(() => {
+    if (!running || !startCamera) return;
+    const controller = new AbortController();
+    const image = new Image();
+    let stop: (() => void) | undefined;
+    const fail = () => {
+      if (controller.signal.aborted) return;
+      setMessage("wifiFailed");
+      setRunning(false);
+    };
+    const timeout = window.setTimeout(fail, 20000);
+    image.onerror = fail;
+    request<{ entity_id: string; camera_live: boolean }[]>(
+      "/api/v1/smart-home/devices",
+      { signal: controller.signal, cache: "no-store" },
+    )
+      .then((devices) => {
+        if (controller.signal.aborted) return;
+        const cameras = devices.filter(
+          (d) =>
+            d.camera_live &&
+            /^(camera|switch)\.[a-z0-9_]{1,100}$/.test(d.entity_id),
+        );
+        if (cameras.length !== 1) {
+          setMessage(cameras.length ? "wifiMultiple" : "wifiFailed");
+          setRunning(false);
+          return;
+        }
+        image.src =
+          "/api/v1/smart-home/devices/" +
+          cameras[0].entity_id +
+          "/camera-analysis/live";
+        stop = startCamera({
+          source: "xiaomi",
+          getFrame: () => image,
+          onResult: (result) => {
+            if (controller.signal.aborted) return;
+            if (result) {
+              window.clearTimeout(timeout);
+              setMessage("received");
+            } else setMessage((old) => (old === "loading" ? old : "wifiStale"));
+          },
+        });
+      })
+      .catch(fail);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timeout);
+      stop?.();
+      image.onerror = null;
+      image.removeAttribute("src");
+    };
+  }, [running, request, startCamera]);
+  return (
+    <div className={styles.connection}>
+      <button
+        type="button"
+        aria-pressed={running}
+        onClick={() => {
+          setMessage(running ? undefined : "loading");
+          setRunning(!running);
+        }}
+      >
+        <Wifi size={16} /> {t(running ? "wifiStop" : "wifiStart")}
+      </button>
+      <small role="status">{message && t(message)}</small>
+    </div>
+  );
+}
+type WorkspaceProps = PanelProps & {
+  catalog: Catalog;
+  refresh: () => void;
+  refreshing: boolean;
+  checked: string;
+};
 const panels = [
   ["Smart Life", "/smart-life"],
   ["Pilot", "/chat2/pilot"],
@@ -340,6 +429,11 @@ function capabilities(source: Source, t: Translate) {
 }
 
 function LiveViews({
+  riderMode,
+  startCamera,
+  refresh,
+  refreshing,
+  checked,
   catalog,
   request,
   language,
@@ -349,9 +443,27 @@ function LiveViews({
   const [pairs, setPairs] = useState<Pair[]>([]);
   const [issue, setIssue] = useState<"invalidKey" | "duplicate">();
   const [onlyLive, setOnlyLive] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState(false);
   const [focus, setFocus] = useState("");
   const { frames, missing, disconnect } = useLive(request, pairs);
   const sources = catalog.sources.filter((source) => source.id !== "recording");
+  const recent = new Set(catalog.recent_sources);
+  for (const { frame } of frames) recent.add(frame.source_id);
+  useEffect(() => {
+    const update = () => {
+      if (!document.hidden) refresh();
+    };
+    const timer = window.setInterval(update, 15000);
+    document.addEventListener("visibilitychange", update);
+    const changed=(e:StorageEvent)=>{if(e.key==="vision-mode")update()};
+    window.addEventListener("storage",changed);
+    return () => {
+      window.removeEventListener("storage",changed);
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, [refresh]);
   const feeds = frames.flatMap(({ frame, id }) => {
     const source = sources.find((item) => item.id === frame.source_id);
     return source ? [{ source, frame, id }] : [];
@@ -363,15 +475,72 @@ function LiveViews({
       model.id !== "demo" &&
       model.features.includes("objects"),
   );
+  async function save(source: string, profile: string) {
+    setSaving(true);
+    setSaveError(false);
+    try {
+      await request(api + "/live-profile", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ source, profile }),
+      });
+      refresh();
+    } catch {
+      setSaveError(true);
+    } finally {
+      setSaving(false);
+    }
+  }
+  function mode(source = "default", name = "") {
+    const prefs = catalog.live_profiles;
+    if (!prefs) return null;
+    const global = source === "default";
+    const label = global ? t("defaultMode") : t("mode");
+    const options = [
+      { id: "raw", name: t("raw") },
+      { id: "provider", name: t("sourceMode") },
+      ...models,
+    ];
+    const value = prefs[source] ?? "inherit";
+    return (
+      <label className={styles.mode}>
+        {label}
+        <select
+          aria-label={global ? label : label + " · " + name}
+          data-profile={source}
+          disabled={saving || refreshing}
+          value={value}
+          onChange={(event) => void save(source, event.target.value)}
+        >
+          {!global && (
+            <option value="inherit">
+              {t("inherit")} ·{" "}
+              {options.find((o) => o.id === prefs.default)?.name ??
+                prefs.default}
+            </option>
+          )}
+          {value !== "inherit" && !options.some((o) => o.id === value) && (
+            <option disabled value={value}>
+              {value} · {t("missing")}
+            </option>
+          )}
+          {options.map((o) => (
+            <option key={o.id} value={o.id}>
+              {o.name}
+            </option>
+          ))}
+        </select>
+      </label>
+    );
+  }
   const slots: { source: Source; frame?: Frame; id: string }[] = selected
     ? [selected]
     : [
         ...feeds,
-        ...(onlyLive
-          ? []
-          : sources
-              .filter((item) => !feeds.some((row) => row.source.id === item.id))
-              .map((source) => ({ source, id: "idle-" + source.id }))),
+        ...sources
+          .filter((item) => !onlyLive || recent.has(item.id))
+          .filter((item) => !feeds.some((row) => row.source.id === item.id))
+          .map((source) => ({ source, id: "idle-" + source.id })),
       ];
 
   return (
@@ -382,6 +551,12 @@ function LiveViews({
             <Video size={18} />
             {t("active")} · {feeds.length}
           </h2>
+          <span>
+            {t("recent")} · {catalog.recent_sources ? recent.size : "—"}
+          </span>
+          <button type="button" onClick={refresh} disabled={refreshing}>
+            <RotateCcw size={16} /> {t("refresh")}
+          </button>
           <label>
             <input
               type="checkbox"
@@ -394,7 +569,15 @@ function LiveViews({
             {t("onlyLive")}
           </label>
         </header>
+        <small aria-live="polite">
+          {checked} · {t("passive")}
+        </small>
+        {mode()}
+        {saveError && <p role="alert">{t("saveFailure")}</p>}
         <div className={styles.dock}>
+          {startCamera && (
+            <WifiCamera {...{ startCamera, request, language, uuid }} />
+          )}
           {pairs.length < 4 && (
             <form
               className={styles.pair}
@@ -467,6 +650,7 @@ function LiveViews({
               className={styles.card}
               key={id}
               data-slot={source.id}
+              data-effective={frame?.profile}
               data-live={frame && source.id}
             >
               <header>
@@ -479,12 +663,17 @@ function LiveViews({
                 </h2>
                 {frame && <span className={styles.onAir}>{t("live")}</span>}
               </header>
+              {source.id==="rider"&&riderMode?riderMode(catalog.rider_owner,refresh):mode(source.id, source.name)}
               {frame ? (
                 <>
                   <Viewer frame={frame} t={t} />
                   <div className={styles.connection}>
                     <small>
-                      {frame.profile} · {frame.diagnostics.device.toUpperCase()}{" "}
+                      {frame.profile === "raw"
+                        ? frame.analysis_location === "local" ? "Rider-Pi" : t("raw")
+                        : frame.profile +
+                          " · " +
+                          frame.diagnostics.device.toUpperCase()}{" "}
                       · {frame.diagnostics.elapsed_ms.toFixed(1)} ms · #
                       {frame.sequence}
                     </small>
@@ -492,12 +681,21 @@ function LiveViews({
                       {t(selected ? "restore" : "enlarge")}
                     </button>
                   </div>
-                  <Results frame={frame} t={t} />
+                  {frame.profile !== "raw" && <Results frame={frame} t={t} />}
                 </>
               ) : (
                 <div className={styles.standby}>
                   <Icon size={29} strokeWidth={1.5} />
-                  <strong>{t("idle")}</strong>
+                  {recent.has(source.id) ? (
+                    <>
+                      <strong className={styles.received}>
+                        {t("received")}
+                      </strong>
+                      <small>{t("hidden")}</small>
+                    </>
+                  ) : (
+                    <strong>{t("idle")}</strong>
+                  )}
                   {source.id === "quest" && <small>{t("headset")}</small>}
                   {["usb", "rgbd", "rtsp"].includes(source.id) && (
                     <small>{t("provider")}</small>
@@ -726,21 +924,35 @@ export default function VisionPanel(props: Readonly<PanelProps>) {
   const [catalog, setCatalog] = useState<Catalog>();
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const [checked, setChecked] = useState("");
+  const [refreshing, setRefreshing] = useState(false);
+  const refresh = useCallback(() => setAttempt((n) => n + 1), []);
   const { request } = props;
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    request<Catalog>(api + "/status", { signal })
+    setRefreshing(true);
+    request<Catalog>(api + "/status", { signal, cache: "no-store" })
       .then((result) => {
         if (!result.sources.length || !result.models.length)
           throw new Error("empty");
-        if (!signal.aborted) setCatalog(result);
+        if (!signal.aborted) {
+          setCatalog(result);
+          setChecked(new Date().toLocaleTimeString(props.language));
+          setFailed(false);
+        }
       })
       .catch(() => {
-        if (!signal.aborted) setFailed(true);
+        if (!signal.aborted) {
+          setFailed(true);
+          setCatalog((old) => old && { ...old, recent_sources: undefined });
+        }
+      })
+      .finally(() => {
+        if (!signal.aborted) setRefreshing(false);
       });
     return () => controller.abort();
-  }, [request, attempt]);
+  }, [request, attempt, props.language]);
   return (
     <section className={styles.panel} lang={props.language}>
       {failed && (
@@ -757,7 +969,15 @@ export default function VisionPanel(props: Readonly<PanelProps>) {
         </div>
       )}
       {!failed && !catalog && <p role="status">{t("loading")}</p>}
-      {catalog && <Workspace {...props} catalog={catalog} />}
+      {catalog && (
+        <Workspace
+          {...props}
+          catalog={catalog}
+          refresh={refresh}
+          refreshing={refreshing}
+          checked={checked}
+        />
+      )}
     </section>
   );
 }

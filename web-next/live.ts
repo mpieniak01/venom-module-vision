@@ -21,7 +21,8 @@ function validFrame(frame: Frame) {
         Number.isInteger(quality.rejected) &&
         quality.rejected >= 0)) &&
     frame?.origin === "upload" &&
-    ["segformer", "hog", "scene"].includes(frame.profile) &&
+    ["segformer", "hog", "scene", "raw"].includes(frame.profile) &&
+    (frame.profile !== "raw" || frame.objects?.length === 0) &&
     ["none", "estimated", "sensor", "stereo"].includes(frame.depth_kind) &&
     typeof frame.source_id === "string" &&
     Number.isInteger(frame.sequence) &&

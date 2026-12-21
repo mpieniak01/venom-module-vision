@@ -57,6 +57,7 @@ function typecheck() {
 }
 
 const status = {
+  live_profiles: { default: "provider" },
   module_id: "vision",
   mode: "offline",
   sources: [
@@ -77,7 +78,7 @@ const status = {
   })),
   models: [
     { id: "demo", name: "Demo", available: true, features: [] },
-    { id: "hog", name: "HOG", available: true, features: [] },
+    { id: "hog", name: "HOG", available: true, features: ["objects"] },
   ],
 };
 function mock(body, img) {
@@ -120,7 +121,11 @@ async function run() {
         if (!result.ok) throw Error(String(result.status));
         return result.json();
       }
-      createRoot(document.getElementById("app")).render(<VisionPanel request={request} uuid={()=>crypto.randomUUID()} language="pl"/>);
+      function camera({getFrame}) {
+        window.cameraImage=getFrame();
+        return ()=>{window.cameraStopped=true;};
+      }
+      createRoot(document.getElementById("app")).render(<VisionPanel request={request} startCamera={camera} uuid={()=>crypto.randomUUID()} language="pl"/>);
     `,
       resolveDir: root,
       loader: "tsx",
@@ -149,6 +154,26 @@ async function run() {
     let seq = 0;
     await page.route("**/*", async (route) => {
       const req = route.request();
+      if (!origin && req.url() === base + "/api/vision/v1/live-profile") {
+        assert.equal(req.method(), "PUT");
+        const { source, profile } = req.postDataJSON();
+        if (profile === "inherit") delete status.live_profiles[source];
+        else status.live_profiles[source] = profile;
+        return route.fulfill({ json: status.live_profiles });
+      }
+      if (!origin && req.url() === base + "/api/v1/smart-home/devices")
+        return route.fulfill({
+          json: [{ entity_id: "switch.camera", camera_live: true }],
+        });
+      if (
+        !origin &&
+        req.url() ===
+          base + "/api/v1/smart-home/devices/switch.camera/camera-analysis/live"
+      )
+        return route.fulfill({
+          contentType: "image/png",
+          body: Buffer.from(img.split(",")[1], "base64"),
+        });
       if (req.url() === base + "/")
         return route.fulfill({
           contentType: "text/html",
@@ -225,6 +250,46 @@ async function run() {
     await page.getByText("Oczekiwanie na obraz z panelu").waitFor();
     assert.equal(requests.length, 0);
     assert.equal(await page.locator("[data-slot]").count(), 7);
+    if (!origin) {
+      assert.equal(await page.evaluate(() => !!window.cameraImage), false);
+      for (const [source, profile] of [
+        ["default", "raw"],
+        ["xiaomi", "hog"],
+        ["xiaomi", "inherit"],
+        ["default", "provider"],
+      ]) {
+        await page
+          .locator("[data-profile=" + source + "]")
+          .selectOption(profile);
+        await page.waitForFunction(
+          ([s, v]) =>
+            document.querySelector("[data-profile=" + s + "]").value === v,
+          [source, profile],
+        );
+      }
+      assert.equal(await page.evaluate(() => !!window.cameraImage), false);
+      await click("Włącz Xiaomi");
+      await page.waitForFunction(
+        () => window.cameraImage?.naturalWidth === 320,
+      );
+      await click("Zatrzymaj Xiaomi w Vision");
+      await page.waitForFunction(
+        () => window.cameraStopped && !window.cameraImage.hasAttribute("src"),
+      );
+      status.recent_sources = ["quest", "xiaomi"];
+      await click("Odśwież status");
+      await page.getByText("Vision odbiera obraz").first().waitFor();
+      await page.getByLabel("Tylko aktywne").check();
+      assert.equal(await page.locator("[data-slot]").count(), 2);
+      assert.equal(await page.locator("[data-live]").count(), 0);
+      await page.getByLabel("Tylko aktywne").uncheck();
+      status.recent_sources = [];
+      await click("Odśwież status");
+      await page
+        .getByText("Vision odbiera obraz")
+        .first()
+        .waitFor({ state: "detached" });
+    }
     assert.equal(
       await page.locator("[data-slot=recording], [data-slot] img").count(),
       0,
@@ -452,7 +517,7 @@ async function run() {
       }
     }
     fail = true;
-    await page.locator("select").selectOption("hog");
+    await page.locator("select:not([data-profile])").selectOption("hog");
     await page.getByRole("alert").waitFor();
     fail = false;
     await click("Ponów");

@@ -2,19 +2,79 @@ export type Language = "pl" | "en" | "de";
 
 const messages = {
   live: ["Na żywo", "Live", "Live"],
+  defaultMode: [
+    "Domyślny tryb obrazu na żywo",
+    "Default live view",
+    "Standard für Livebilder",
+  ],
+  mode: ["Obraz i analiza", "Video and analysis", "Bild und Analyse"],
+  raw: ["Surowy · bez analizy", "Raw · no analysis", "Rohbild · ohne Analyse"],
+  sourceMode: [
+    "Analiza · według źródła",
+    "Analysis · source settings",
+    "Analyse · laut Quelle",
+  ],
+  inherit: ["Domyślnie", "Default", "Standard"],
+  saveFailure: [
+    "Nie udało się zapisać ustawienia obrazu.",
+    "Could not save the video setting.",
+    "Bildeinstellung konnte nicht gespeichert werden.",
+  ],
   library: [
     "Symulacja i pliki",
     "Simulation and files",
     "Simulation und Dateien",
   ],
   liveHint: [
-    "W panelu kamery włącz podgląd i Vision. Zostaw kartę otwartą w tej samej przeglądarce.",
-    "Start preview and Vision in the camera panel. Leave its tab open in this browser.",
-    "Vorschau und Vision im Kamerafenster starten. Den Tab in diesem Browser geöffnet lassen.",
+    "Włącz Xiaomi tutaj. Dla Questa wybierz w goglach „Udostępnij w Vision” i wpisz poniżej kod. Ustawienia podglądu obowiązują wszystkich widzów od następnej klatki.",
+    "Start Xiaomi here. For Quest, select “Share with Vision” in the headset and enter the code below. Preview settings apply to all viewers from the next frame.",
+    "Xiaomi hier starten. Im Quest „In Vision teilen“ wählen und unten den Code eingeben. Die Vorschau gilt ab dem nächsten Bild für alle Zuschauer.",
+  ],
+  wifiStart: ["Włącz Xiaomi", "Start Xiaomi", "Xiaomi starten"],
+  wifiStop: [
+    "Zatrzymaj Xiaomi w Vision",
+    "Stop Xiaomi in Vision",
+    "Xiaomi in Vision stoppen",
+  ],
+  wifiFailed: [
+    "Brak obrazu lub analizy. Sprawdź kamerę i konfigurację Smart Life.",
+    "No video or analysis. Check camera and Smart Life settings.",
+    "Kein Bild oder keine Analyse. Kamera und Smart Life prüfen.",
+  ],
+  wifiMultiple: [
+    "Kilka kamer Wi-Fi. Wybierz źródło w Smart Life.",
+    "Multiple Wi-Fi cameras. Select one in Smart Life.",
+    "Mehrere WLAN-Kameras. Quelle in Smart Life wählen.",
+  ],
+  wifiStale: [
+    "Brak nowych klatek z analizy",
+    "No fresh analysis frames",
+    "Keine aktuellen Analysebilder",
   ],
   wall: ["Kamery", "Cameras", "Kameras"],
   active: ["Aktywne podglądy", "Active feeds", "Aktive Bilder"],
-  idle: ["Brak transmisji", "No feed", "Kein Signal"],
+  idle: ["Brak danych w Vision", "No data in Vision", "Keine Daten in Vision"],
+  recent: [
+    "Klatki w Vision · ostatnie 15 s",
+    "Frames in Vision · last 15 s",
+    "Bilder in Vision · letzte 15 s",
+  ],
+  refresh: ["Odśwież status", "Refresh status", "Status aktualisieren"],
+  received: [
+    "Vision odbiera obraz",
+    "Vision receives frames",
+    "Vision empfängt Bilder",
+  ],
+  hidden: [
+    "Podgląd nieudostępniony w tej karcie",
+    "Preview not shared in this tab",
+    "Vorschau in diesem Tab nicht freigegeben",
+  ],
+  passive: [
+    "Status pochodzi z Venoma. Kamery włączone poza Vision mogą być tu niewidoczne.",
+    "Status comes from Venom. Cameras running outside Vision may not appear here.",
+    "Status von Venom. Kameras außerhalb von Vision sind hier eventuell nicht sichtbar.",
+  ],
   open: ["Otwórz panel", "Open panel", "Panel öffnen"],
   provider: [
     "Kod z dostawcy USB lub RTSP",

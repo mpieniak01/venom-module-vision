@@ -1,3 +1,14 @@
+.mode {
+  display: grid;
+  gap: 4px;
+  color: var(--text);
+  font-size: 13px;
+  max-width: 100%;
+}
+.mode select {
+  width: 100%;
+  max-width: 100%;
+}
 .panel {
   --ink: #e7f2ff;
   --text: #a9bdd3;
@@ -388,6 +399,10 @@
 .standby svg {
   color: #6992b4;
 }
+.standby strong.received {
+  color: #43dfbc;
+}
+
 .standby strong {
   font-weight: 500;
 }

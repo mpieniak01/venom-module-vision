@@ -1,7 +1,8 @@
 """HTTP boundary for local analysis. Never accept device paths or URLs."""
 
-from time import monotonic
+from pathlib import Path
 from threading import BoundedSemaphore
+from time import monotonic
 
 import cv2
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -10,20 +11,48 @@ from starlette.concurrency import run_in_threadpool
 
 from .. import live
 from ..pipeline import Pipeline, StaleFrame
+from ..profiles import LiveProfiles, Selection
 from ..sources import MAX_BODY, Packet
 
 router = APIRouter(prefix="/api/vision/v1", tags=["Vision"])
 pipeline = Pipeline()
+profiles = LiveProfiles(Path.home() / ".config/venom/vision-live.json")
 _slots = BoundedSemaphore(4)
+_last_frame: dict[str, float] = {}
+
+
+def rider_owner(request: Request):
+    read = getattr(getattr(request.app.state, "rider", None), "preview_owner", None)
+    return read() if read else "unknown"
 
 
 @router.get("/status")
-def status():
+def status(request: Request, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    seen = _last_frame.copy()
+    now = monotonic()
     return {
         **pipeline.status(),
+        "live_profiles": profiles.snapshot(),
+        "rider_owner": rider_owner(request),
+        "recent_sources": [key for key, stamp in seen.items() if now - stamp < 15],
         "live": True,
         "automation": bool(live.automation_sources()),
     }
+
+
+@router.put("/live-profile")
+def update_profile(item: Selection):
+    if not item.valid():
+        raise HTTPException(422, "invalid_live_source")
+    if item.profile not in ("raw", "provider", "inherit") and not any(
+        m["id"] == item.profile and m["available"] for m in pipeline.engine.catalog()
+    ):
+        raise HTTPException(422, "model_unavailable")
+    try:
+        return profiles.save(item)
+    except OSError:
+        raise HTTPException(503, "profile_write_failed") from None
 
 
 @router.get("/schema")
@@ -83,11 +112,27 @@ async def _analyze(request: Request, response: Response, stream: bool):
         if key is not None:
             live.valid_key(key)
         packet = await _packet(request)
+        owner = None
         if stream:
             packet = live.live_packet(packet, pipeline.engine.catalog())
+            if token is None:
+                settings = profiles.snapshot()
+                profile = settings.get(packet.source_id, settings["default"])
+                if packet.source_id == "rider":
+                    owner = rider_owner(request)
+                if owner is not None and owner != "venom":
+                    # Preserve the Pi preview. Never start a second detector
+                    # while the owner is unknown, changing or on the device.
+                    profile = "raw"
+                if profile != "provider":
+                    packet = packet.model_copy(update={"profile": profile})
         response.headers["Cache-Control"] = "no-store"
         channel = "trusted" if token is not None else "panel" if stream else "offline"
         result = await run_in_threadpool(pipeline.analyze, packet, channel)
+        if stream:
+            if owner is not None:
+                result["analysis_location"] = owner
+            _last_frame[packet.source_id] = monotonic()
         if monotonic() - started < 1.2:
             if key is not None:
                 live.share(key, result)

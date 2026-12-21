@@ -24,15 +24,57 @@ BODY = dict(
 
 
 @pytest.fixture
-def client(monkeypatch):
+def client(monkeypatch, tmp_path):
+    monkeypatch.setattr(routes, "profiles", routes.LiveProfiles(tmp_path / "live.json"))
     app = FastAPI()
     monkeypatch.setattr(routes, "pipeline", routes.Pipeline(device="cpu"))
     monkeypatch.setattr(live, "_views", {})
+    monkeypatch.setattr(routes, "_last_frame", {})
     monkeypatch.setattr(live, "_readings", {})
     monkeypatch.delenv("VISION_AUTOMATION_TOKEN", raising=False)
     app.include_router(routes.router)
     with TestClient(app) as c:
         yield c
+
+
+def test_live_preferences(client, monkeypatch):
+    url = "/api/vision/v1/live-profile"
+
+    def select(source, profile):
+        return client.put(url, json=dict(source=source, profile=profile))
+
+    for source in ("recording", "other"):
+        assert select(source, "raw").status_code == 422
+    assert select("default", "inherit").status_code == 422
+    assert select("default", "raw").json() == {"default": "raw"}
+    assert select("usb", "hog").is_success
+    assert client.post(URL, json=BODY).json()["profile"] == "hog"
+    assert select("usb", "inherit").json() == {"default": "raw"}
+    assert routes.LiveProfiles(routes.profiles.path).snapshot() == {"default": "raw"}
+    assert client.post("/api/vision/v1/analyze", json=BODY).json()["profile"] == "hog"
+    monkeypatch.setattr(routes.pipeline.engine, "analyze", lambda *_: pytest.fail())
+    frame = client.post(URL, json=BODY, headers=KEY).json()
+    assert frame["profile"] == "raw" and frame["objects"] == []
+    assert frame["diagnostics"]["inference_ms"] == 0
+    assert list(frame["images"]) == ["rgb"]
+    assert client.post(VIEW, headers=KEY).json()["profile"] == "raw"
+    assert client.post(URL, json=BODY).status_code == 409
+    assert client.post(URL, json=BODY | {"rgb": None}).status_code == 422
+    monkeypatch.setattr(routes.pipeline.engine, "catalog", lambda: [])
+    assert select("usb", "scene").status_code == 422
+
+
+def test_passive_sources(client, monkeypatch):
+    status = "/api/vision/v1/status"
+    assert client.post("/api/vision/v1/analyze", json=BODY).is_success
+    assert client.get(status).json()["recent_sources"] == []
+    assert client.post(URL, headers=KEY, json=BODY).is_success
+    response = client.get(status)
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json()["recent_sources"] == ["usb"]
+    assert KEY["X-Vision-View"] not in response.text
+    monkeypatch.setattr(routes, "monotonic", lambda: routes._last_frame["usb"] + 16)
+    assert client.get(status).json()["recent_sources"] == []
 
 
 def test_live_contract(client, monkeypatch):
@@ -219,3 +261,15 @@ def test_unconfirmed_changes_never_extend_ttl(client, monkeypatch):
     assert sample(4, False) is None
     assert sample(5, False)[0] is False
     assert sample(7, False) is None
+
+
+@pytest.mark.parametrize("owner", ["unknown", "local", "venom"])
+def test_rider_preview_has_one_owner(client, monkeypatch, owner):
+    from types import SimpleNamespace
+
+    client.app.state.rider = SimpleNamespace(preview_owner=lambda: owner)
+    if owner != "venom":
+        monkeypatch.setattr(routes.pipeline.engine, "analyze", lambda *_: pytest.fail())
+    frame = client.post(URL, json=BODY | {"source_id": "rider"}).json()
+    assert frame["profile"] == ("hog" if owner == "venom" else "raw")
+    assert frame["analysis_location"] == owner
