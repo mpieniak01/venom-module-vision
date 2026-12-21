@@ -1,5 +1,7 @@
 # Venom Vision
 
+Requires a Venom host with module ABI 1.12.0 (introduced by the Vision integration). Update the host before upgrading this module.
+
 [Polski](README_PL.md) · [Adapters](docs/adapters.md) · [Models](docs/models.md) · [Motion](docs/motion.md) · [Benchmarks](docs/performance.md) · [USB RGB + IR](docs/usb-ir.md) · [Camera2 depth](docs/calibration.md#native-quest-3-capture) · [Xiaomi](docs/providers.md#xiaomi-through-smart-life)
 
 Venom Vision is an optional module for local object detection, semantic segmentation, depth and motion analysis. The Simulation and files tab compares up to four sources, steps through a sequence and accepts JPEG, PNG, MP4 and WebM files that the browser can decode. The browser samples video every 200 ms of media time and sends only selected frames to the configured Venom API. Playback slows down when analysis takes longer.
