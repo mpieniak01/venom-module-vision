@@ -1,0 +1,149 @@
+export type Language = "pl" | "en" | "de";
+
+const messages = {
+  live: ["Na żywo", "Live", "Live"],
+  library: [
+    "Symulacja i pliki",
+    "Simulation and files",
+    "Simulation und Dateien",
+  ],
+  liveHint: [
+    "Otwórz panel w drugiej karcie tej samej przeglądarki. Uruchom podgląd i wybierz Vision. Kamera pozostaje pod kontrolą panelu.",
+    "Open a panel in another tab of this browser, start the preview and select Vision. The panel retains camera control.",
+    "Öffne ein Bedienfeld in einem zweiten Tab, starte die Vorschau und wähle Vision. Das Bedienfeld steuert die Kamera.",
+  ],
+  waiting: [
+    "Oczekiwanie na obraz z panelu",
+    "Waiting for panel video",
+    "Warten auf das Kamerabild",
+  ],
+  connect: ["Połącz", "Connect", "Verbinden"],
+  disconnect: ["Rozłącz", "Disconnect", "Trennen"],
+  key: [
+    "Kod podglądu dostawcy USB / RTSP",
+    "USB / RTSP provider view key",
+    "USB / RTSP Vorschaucode",
+  ],
+  noView: [
+    "Kod jest nieaktywny lub dostawca przestał przesyłać obraz.",
+    "The view key is inactive or the provider stopped sending frames.",
+    "Der Code ist inaktiv oder die Übertragung wurde beendet.",
+  ],
+  panels: ["Panele sterowania", "Control panels", "Bedienfelder"],
+  automatic: [
+    "Dostępne dla reguł Smart Life",
+    "Available to Smart Life rules",
+    "Für Smart Life Regeln verfügbar",
+  ],
+  private: [
+    "Automatyka wyłączona",
+    "Automation disabled",
+    "Automatisierung deaktiviert",
+  ],
+  inference: ["Analiza modelu", "Inference", "Inferenz"],
+  skew: ["Rozbieżność strumieni", "Stream skew", "Zeitversatz"],
+  offline: ["Tryb offline", "Offline mode", "Offline-Modus"],
+  info: [
+    "Dane testowe i pliki lokalne. Kamery pozostają wyłączone.",
+    "Test data and local files. Cameras stay off.",
+    "Testdaten und lokale Dateien. Die Kameras bleiben aus.",
+  ],
+  sources: ["Źródła obrazu", "Image sources", "Bildquellen"],
+  compare: [
+    "Porównaj do 4 źródeł",
+    "Compare up to 4 sources",
+    "Bis zu 4 Quellen vergleichen",
+  ],
+  loading: ["Trwa analiza…", "Analyzing…", "Analyse läuft…"],
+  unavailable: [
+    "Brak połączenia z modułem Vision.",
+    "Vision is unavailable.",
+    "Vision nicht erreichbar.",
+  ],
+  failed: [
+    "Nie udało się przeanalizować klatki.",
+    "Frame analysis failed.",
+    "Bildanalyse fehlgeschlagen.",
+  ],
+  invalid: [
+    "Nie można odczytać tego pliku. Użyj JPG, PNG, MP4 lub WebM.",
+    "Cannot read this file. Use JPG, PNG, MP4 or WebM.",
+    "Datei nicht lesbar. JPG, PNG, MP4 oder WebM verwenden.",
+  ],
+  retry: ["Ponów", "Retry", "Wiederholen"],
+  replay: ["Od początku", "Restart", "Neustart"],
+  model: ["Profil analizy", "Analysis profile", "Analyseprofil"],
+  missing: ["niedostępny", "unavailable", "nicht verfügbar"],
+  demoHint: [
+    "Demo RGB wykrywa tylko kolorowe pola. Do zdjęć i filmów wybierz SegFormer lub HOG.",
+    "Demo RGB detects colored patches only. Choose SegFormer or HOG for images and video.",
+    "Demo RGB erkennt nur Farbflächen. Für Bilder und Videos SegFormer oder HOG wählen.",
+  ],
+  demo: ["Symulacja", "Simulation", "Simulation"],
+  upload: ["Otwórz plik", "Open file", "Datei öffnen"],
+  clear: ["Zamknij plik", "Close file", "Datei schließen"],
+  files: [
+    "Wybrane klatki trafią do API Venoma.",
+    "Selected frames go to Venom’s API.",
+    "Ausgewählte Bilder werden an die Venom-API gesendet.",
+  ],
+  pause: ["Pauza", "Pause", "Pause"],
+  play: ["Odtwórz", "Play", "Abspielen"],
+  next: ["Następna klatka", "Next frame", "Nächstes Bild"],
+  end: ["Koniec nagrania", "End of recording", "Ende der Aufnahme"],
+  layers: ["Warstwy", "Layers", "Ebenen"],
+  segmentation: ["Segmentacja", "Segmentation", "Segmentierung"],
+  depth: ["Głębia", "Depth", "Tiefe"],
+  sensor: ["Czujnik", "Sensor", "Sensor"],
+  estimated: ["AI · względna", "AI · relative", "KI · relativ"],
+  right: ["Prawe oko", "Right eye", "Rechtes Auge"],
+  boxes: ["Ramki", "Boxes", "Rahmen"],
+  objects: ["Obiekty", "Objects", "Objekte"],
+  none: [
+    "Brak wykrytych obiektów",
+    "No objects detected",
+    "Keine Objekte erkannt",
+  ],
+  quality: ["Obraz", "Image", "Bild"],
+  ok: ["prawidłowy", "normal", "normal"],
+  low_light: ["słabe światło", "low light", "wenig Licht"],
+  low_contrast: ["niski kontrast", "low contrast", "geringer Kontrast"],
+  too_dark: ["za ciemno", "too dark", "zu dunkel"],
+  overexposed: ["prześwietlenie", "overexposed", "überbelichtet"],
+  enhanced: ["korekcja jasności", "brightness corrected", "Helligkeit korrigiert"],
+  rejected: ["Odrzucone detekcje", "Rejected detections", "Verworfene Erkennungen"],
+  noEvidence: ["Nie można ocenić obecności obiektów", "Cannot assess object presence", "Objekte nicht beurteilbar"],
+  camera: ["Ruch kamery", "Camera motion", "Kamerabewegung"],
+  diagnostics: ["Diagnostyka", "Diagnostics", "Diagnose"],
+  streams: ["Strumienie", "Streams", "Streams"],
+  features: ["Możliwości", "Capabilities", "Funktionen"],
+  new: ["nowy", "new", "neu"],
+  moving: ["ruch", "moving", "bewegt"],
+  static: ["bez ruchu", "static", "statisch"],
+  unknown: ["nieustalony", "unknown", "unbekannt"],
+  stable: ["stabilna", "stable", "stabil"],
+  initial: ["start", "initial", "Start"],
+  lost: ["utrata śledzenia", "tracking lost", "Spur verloren"],
+} as const;
+
+export type Translate = (key: keyof typeof messages) => string;
+
+export function translate(language: Language): Translate {
+  const index = { pl: 0, en: 1, de: 2 }[language];
+  return (key) => messages[key][index];
+}
+
+export function motionLabel(t: Translate, state: string) {
+  switch (state) {
+    case "new":
+    case "moving":
+    case "static":
+    case "unknown":
+    case "stable":
+    case "initial":
+    case "lost":
+      return t(state);
+    default:
+      return state;
+  }
+}

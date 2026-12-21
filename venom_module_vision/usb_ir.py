@@ -1,0 +1,175 @@
+"""Paired USB colour/infrared samples. Infrared intensity is never metric depth."""
+
+import math
+import struct
+from dataclasses import dataclass
+from functools import lru_cache
+from typing import BinaryIO
+
+import cv2
+import numpy as np
+from pydantic import Field
+
+from .adapters import Capture
+from .calibration import Rig, fit
+from .sources import Calibration, Contract, Intrinsics, MAX_SKEW_MS
+
+
+FRAME = struct.Struct("<iidi")
+GRID = (7, 6)
+SIZE = (640, 480)
+POSES = 10
+
+
+def _read(stream: BinaryIO, size: int):
+    data = stream.read(size)
+    if len(data) != size:
+        raise RuntimeError(
+            "USB stream closed. Check WinRT, camera access and synchronized timestamps."
+        )
+    return data
+
+
+def _frame(stream: BinaryIO, color: bool):
+    w, h, t, length = FRAME.unpack(_read(stream, FRAME.size))
+    expected = w * h * 3 // 2 if color else w * h
+    if not (
+        64 <= w <= 3840
+        and 64 <= h <= 2160
+        and math.isfinite(t)
+        and t >= 0
+        and length == expected
+        and not (w % 2 or h % 2)
+    ):
+        raise ValueError("invalid_usb_frame")
+    image = np.frombuffer(_read(stream, length), np.uint8).reshape(-1, w)
+    if color:
+        image = cv2.cvtColor(image, cv2.COLOR_YUV2RGB_NV12)
+    factor = min(SIZE[0] / w, SIZE[1] / h)
+    width, height = round(w * factor), round(h * factor)
+    dx, dy = (SIZE[0] - width) // 2, (SIZE[1] - height) // 2
+    resized = cv2.resize(image, (width, height), interpolation=cv2.INTER_AREA)
+    canvas = cv2.copyMakeBorder(
+        resized,
+        dy,
+        SIZE[1] - height - dy,
+        dx,
+        SIZE[0] - width - dx,
+        cv2.BORDER_CONSTANT,
+    )
+    return t, canvas, (w, h)
+
+
+@dataclass(frozen=True)
+class Pair:
+    rgb: np.ndarray
+    ir: np.ndarray
+    color_ms: float
+    ir_ms: float
+    device: str
+
+    @classmethod
+    def read(cls, stream: BinaryIO, fingerprint: str):
+        ts, color, rgb_size = _frame(stream, True)
+        ir_ts, infrared, ir_size = _frame(stream, False)
+        if abs(ts - ir_ts) > MAX_SKEW_MS:
+            raise ValueError("unsynchronized_streams")
+        key = f"{fingerprint}:{rgb_size}:{ir_size}"
+        return cls(color, infrared, ts, ir_ts, key)
+
+    def packet(self, session, sequence, profile, alignment=None):
+        cal = None
+        rgb, ir = self.rgb, self.ir
+        if alignment is not None:
+            if alignment.device != self.device:
+                raise ValueError("usb_device_or_resolution_changed")
+            first, second, cal = _rectify(alignment.rig)
+            rgb = cv2.remap(rgb, *first, cv2.INTER_LINEAR)
+            ir = cv2.remap(ir, *second, cv2.INTER_LINEAR)
+        return Capture(session, sequence, self.color_ms, profile).usb(
+            rgb, ir=ir, timestamps={"ir": self.ir_ms}, calibration=cal
+        )
+
+
+class Alignment(Contract):
+    device: str = Field(min_length=1, max_length=128)
+    rig: Rig
+
+
+@lru_cache(maxsize=1)
+def _rectify(rig):
+    """Match epipolar lines while preserving the parallax between sensors."""
+    a, b = rig.first, rig.second
+    if (
+        rig.kind != "rgbd"
+        or a.size != SIZE
+        or b.size != SIZE
+        or rig.rms_px is None
+        or rig.rms_px > 1
+        or not 0.001 <= np.linalg.norm(rig.translation_m) <= 0.30
+    ):
+        raise ValueError("invalid_usb_calibration")
+    r1, r2, p1, p2, *_ = cv2.stereoRectify(
+        a.K,
+        a.D,
+        b.K,
+        b.D,
+        SIZE,
+        np.array(rig.rotation),
+        np.array(rig.translation_m),
+        flags=cv2.CALIB_ZERO_DISPARITY,
+        alpha=0,
+    )
+    if not np.isfinite(p1).all() or not (
+        0 < p1[0, 2] < SIZE[0] and 0 < p1[1, 2] < SIZE[1]
+    ):
+        raise ValueError("invalid_projection")
+    lens = Intrinsics(fx=p1[0, 0], fy=p1[1, 1], cx=p1[0, 2], cy=p1[1, 2])
+    return (
+        cv2.initUndistortRectifyMap(a.K, a.D, r1, p1, SIZE, cv2.CV_16SC2),
+        cv2.initUndistortRectifyMap(b.K, b.D, r2, p2, SIZE, cv2.CV_16SC2),
+        Calibration(intrinsics=lens),
+    )
+
+
+class BoardSession:
+    """Collect varied poses in memory. Persist only fitted geometry."""
+
+    def __init__(self):
+        self.samples = []
+        self.points = []
+        self.device = None
+
+    def add(self, pair: Pair):
+        if self.device and self.device != pair.device:
+            raise ValueError("usb_device_or_resolution_changed")
+        rgb = cv2.cvtColor(pair.rgb, cv2.COLOR_RGB2GRAY)
+        ir = cv2.equalizeHist(pair.ir)
+        first, left = cv2.findChessboardCornersSB(rgb, GRID)
+        if not first:
+            return "Nie widzę całego wzorca w kolorze."
+        second, right = cv2.findChessboardCornersSB(ir, GRID)
+        if not second:
+            return "Nie widzę wzorca w IR. Sprawdź matowy wydruk i oświetlenie."
+        if np.sum((left[0] - left[-1]) * (right[0] - right[-1])) <= 0:
+            return "Niezgodna orientacja narożników. Obróć kartkę."
+        if any(
+            min(
+                np.linalg.norm(left - x, axis=2).mean(),
+                np.linalg.norm(left - x[::-1], axis=2).mean(),
+            )
+            < 16
+            for x in self.points
+        ):
+            return "Zmień położenie lub nachylenie kartki."
+        self.device = pair.device
+        self.points.append(left)
+        self.samples.append((rgb, ir))
+        return f"Przyjęto {len(self.points)}/{POSES}. Zmień położenie i kąt."
+
+    def solve(self, square_mm):
+        if len(self.samples) < POSES:
+            raise ValueError("not_enough_board_poses")
+        rig = fit("rgbd", self.samples, grid=GRID, square_m=square_mm / 1000)
+        _rectify(rig)
+        return Alignment(device=self.device, rig=rig)

@@ -1,0 +1,598 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import {
+  Activity,
+  Aperture,
+  Bot,
+  Camera,
+  Check,
+  ChevronDown,
+  FileVideo,
+  Focus,
+  Glasses,
+  Layers,
+  Pause,
+  Play,
+  RotateCcw,
+  Scan,
+  StepForward,
+  Upload,
+  Video,
+  Wifi,
+  X,
+} from "lucide-react";
+import {
+  translate,
+  motionLabel,
+  type Language,
+  type Translate,
+} from "./messages";
+import {
+  api,
+  useStream,
+  type Transport,
+  type StreamConfig,
+  type Frame,
+  type Catalog,
+  type Layer,
+} from "./stream";
+import { useLive } from "./live";
+import styles from "./vision.module.css";
+
+const icons = {
+  xiaomi: Wifi,
+  usb: Camera,
+  rgbd: Layers,
+  rider: Bot,
+  loona: Bot,
+  quest: Glasses,
+  rtsp: Video,
+  recording: FileVideo,
+};
+const layers: Layer[] = ["rgb", "segmentation", "depth", "ir", "right"];
+
+function layerLabel(layer: Layer, t: Translate) {
+  if (layer === "ir" || layer === "rgb") return layer.toUpperCase();
+  return t(layer);
+}
+
+function Overlay({ frame }: Readonly<{ frame: Frame }>) {
+  return (
+    <div className={styles.overlay} aria-hidden="true">
+      {frame.objects.map(
+        ({ bbox: [x, y, x2, y2], label, score, track_id, motion }) => (
+          <div
+            key={track_id}
+            data-moving={motion === "moving"}
+            style={{
+              left: (100 * x) / frame.width + "%",
+              top: (100 * y) / frame.height + "%",
+              width: (100 * (x2 - x)) / frame.width + "%",
+              height: (100 * (y2 - y)) / frame.height + "%",
+            }}
+          >
+            <span
+              style={{ bottom: y / frame.height > 0.16 ? "100%" : undefined }}
+            >
+              #{track_id} {label} · {Math.round(score * 100)}%
+            </span>
+          </div>
+        ),
+      )}
+    </div>
+  );
+}
+
+function depthLabel(frame: Frame, t: Translate) {
+  const kind = frame.depth_kind;
+  if (kind === "stereo") return "Stereo";
+  if (kind === "none") return "—";
+  return t(kind);
+}
+
+function Viewer({ frame, t }: Readonly<{ frame: Frame; t: Translate }>) {
+  const [layer, setLayer] = useState<Layer>("rgb");
+  const [boxes, setBoxes] = useState(true);
+  const active = frame.images[layer] ? layer : "rgb";
+  return (
+    <>
+      <div role="group" aria-label={t("layers")} className={styles.layers}>
+        {layers
+          .filter((key) => frame.images[key])
+          .map((key) => (
+            <button
+              key={key}
+              aria-pressed={key === active}
+              onClick={() => setLayer(key)}
+              data-layer={key}
+            >
+              {layerLabel(key, t)}
+            </button>
+          ))}
+        <button
+          disabled={active === "right"}
+          title={t("boxes")}
+          aria-label={t("boxes")}
+          aria-pressed={boxes && active !== "right"}
+          onClick={() => setBoxes(!boxes)}
+        >
+          <Scan size={17} />
+        </button>
+      </div>
+      <div className={styles.scene}>
+        <div
+          className={styles.viewport}
+          style={{
+            aspectRatio: frame.width / frame.height,
+            maxWidth: (56 * frame.width) / frame.height + "vh",
+          }}
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element -- transient API data URI */}
+          <img
+            src={frame.images[active]}
+            alt={layerLabel(active, t)}
+            width={frame.width}
+            height={frame.height}
+          />
+          {boxes && active !== "right" && <Overlay frame={frame} />}
+        </div>
+      </div>
+    </>
+  );
+}
+
+function Results({ frame, t }: Readonly<{ frame: Frame; t: Translate }>) {
+  const { camera, objects, quality } = frame;
+  const blind = quality?.limited_view || quality?.state === "too_dark" || quality?.state === "overexposed";
+  return (
+    <>
+      <div className={styles.metrics}>
+        {quality && (
+          <>
+            <span>
+              {t("quality")} · <b>{t(quality.state)}</b> · {quality.luma_median}/255
+              {quality.enhanced && " · " + t("enhanced")}
+            </span>
+            <span>{t("rejected")} · {quality.rejected}</span>
+          </>
+        )}
+        <span>
+          <Activity size={15} />
+          {t("camera")} · <b>{motionLabel(t, camera.state)}</b>
+        </span>
+        <span>
+          X {camera.dx_px.toFixed(1)} / Y {camera.dy_px.toFixed(1)} px
+        </span>
+        {frame.depth_kind !== "none" && (
+          <span>
+            {t("depth")} · {depthLabel(frame, t)}
+          </span>
+        )}
+      </div>
+      <h3>
+        {t("objects")} <small>{objects.length}</small>
+      </h3>
+      <ul className={styles.objects}>
+        {objects.length === 0 && <li>{t(blind ? "noEvidence" : "none")}</li>}
+        {objects.map((item) => (
+          <li key={item.track_id} data-moving={item.motion === "moving"}>
+            <b>#{item.track_id}</b>
+            <strong>{item.label}</strong>
+            <span>{Math.round(item.score * 100)}%</span>
+            <span>{motionLabel(t, item.motion)}</span>
+            {item.distance_m != null &&
+              (frame.depth_kind === "sensor" ||
+                frame.depth_kind === "stereo") && (
+                <b>{item.distance_m.toFixed(2)} m</b>
+              )}
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
+type ViewProps = StreamConfig & { t: Translate; reset: () => void };
+function Stream({ t, reset, ...config }: Readonly<ViewProps>) {
+  const { frame, error, paused, ended, busy, setPaused, next } =
+    useStream(config);
+  const { source } = config;
+  return (
+    <article className={styles.card} data-camera={source.id}>
+      <header>
+        <h2>{source.name}</h2>
+        <small>{config.file?.name ?? t("demo")}</small>
+      </header>
+      {error ? (
+        <div role="alert" className={styles.alert}>
+          {t(error)} <button onClick={reset}>{t("retry")}</button>
+        </div>
+      ) : (
+        <>
+          {frame ? (
+            <Viewer frame={frame} t={t} />
+          ) : (
+            <div className={styles.placeholder}>{t("loading")}</div>
+          )}
+          <div className={styles.controls}>
+            {ended ? (
+              <span>{t("end")}</span>
+            ) : (
+              <>
+                <button
+                  onClick={() => setPaused(!paused)}
+                  aria-label={paused ? t("play") : t("pause")}
+                >
+                  {paused ? <Play size={16} /> : <Pause size={16} />}{" "}
+                  {paused ? t("play") : t("pause")}
+                </button>
+                <button
+                  disabled={busy || !paused}
+                  title={t("next")}
+                  aria-label={t("next")}
+                  onClick={() => next.current()}
+                >
+                  <StepForward size={17} />
+                </button>
+              </>
+            )}
+            <button
+              title={t("replay")}
+              aria-label={t("replay")}
+              onClick={reset}
+            >
+              <RotateCcw size={16} />
+            </button>
+            {frame && (
+              <small>
+                #{frame.sequence} · {frame.diagnostics.elapsed_ms.toFixed(1)} ms
+              </small>
+            )}
+          </div>
+          {frame && <Results frame={frame} t={t} />}
+        </>
+      )}
+      <details>
+        <summary>
+          {t("diagnostics")} <ChevronDown size={16} />
+        </summary>
+        <div className={styles.details}>
+          <p>
+            {source.id} · {source.motion} · {config.profile}{" "}
+            {frame && "· " + frame.width + " × " + frame.height}
+          </p>
+          <p>
+            {t("streams")} · {source.streams.join(", ")}
+          </p>
+          {!!source.capabilities.length && (
+            <p>
+              {t("features")} · {source.capabilities.join(", ")}
+            </p>
+          )}
+          {frame && (
+            <p>
+              {frame.diagnostics.device.toUpperCase()} · {t("inference")}{" "}
+              {frame.diagnostics.inference_ms.toFixed(1)} ms
+              {" · "}
+              {t("skew")} {frame.diagnostics.skew_ms.toFixed(1)} ms
+            </p>
+          )}
+        </div>
+      </details>
+    </article>
+  );
+}
+
+function View(props: Readonly<Omit<ViewProps, "reset">>) {
+  const [iteration, setIteration] = useState(0);
+  return (
+    <Stream
+      {...props}
+      key={iteration}
+      reset={() => setIteration((value) => value + 1)}
+    />
+  );
+}
+
+type PanelProps = Transport & { language: Language };
+type WorkspaceProps = PanelProps & { catalog: Catalog };
+const panels = [
+  ["Smart Life", "/smart-life"],
+  ["Pilot", "/chat2/pilot"],
+  ["Rider-Pi", "/rider"],
+  ["Loona", "/loona"],
+  ["Venom XR", "/xr"],
+];
+function LiveViews({
+  catalog,
+  request,
+  language,
+  viewKey,
+}: Readonly<WorkspaceProps & { viewKey: string }>) {
+  const t = translate(language);
+  const { frames, missing } = useLive(request, viewKey);
+  if (!frames.length)
+    return (
+      <div className={styles.card} role="status">
+        <p>{missing ? t("noView") : viewKey ? t("loading") : t("waiting")}</p>
+      </div>
+    );
+  return (
+    <div className={styles.views}>
+      {frames.map(({ frame }) => (
+        <article
+          key={frame.session_id}
+          data-live={frame.source_id}
+          className={styles.card}
+        >
+          <header>
+            <h2>
+              {catalog.sources.find((item) => item.id === frame.source_id)
+                ?.name ?? frame.source_id}
+            </h2>
+            <small>
+              {frame.profile} · {frame.diagnostics.device.toUpperCase()} ·{" "}
+              {frame.diagnostics.elapsed_ms.toFixed(1)} ms · #{frame.sequence}
+            </small>
+          </header>
+          <Viewer frame={frame} t={t} />
+          <Results frame={frame} t={t} />
+        </article>
+      ))}
+    </div>
+  );
+}
+
+function Workspace(props: Readonly<WorkspaceProps>) {
+  const { language, catalog } = props;
+  const t = translate(language);
+  const [live, setLive] = useState(true);
+  const [key, setKey] = useState("");
+  return (
+    <>
+      <div className={styles.bar}>
+        <div>
+          <h1>
+            <Aperture size={28} /> Venom Vision
+          </h1>
+          <p>{t(live ? "liveHint" : "info")}</p>
+        </div>
+        <div className={styles.layers}>
+          <button aria-pressed={live} onClick={() => setLive(true)}>
+            <Video size={16} /> {t("live")}
+          </button>
+          <button
+            aria-pressed={!live}
+            onClick={() => {
+              setKey("");
+              setLive(false);
+            }}
+          >
+            <FileVideo size={16} /> {t("library")}
+          </button>
+        </div>
+      </div>
+      {live ? (
+        <>
+          <section className={styles.sources}>
+            <header>
+              <h2>{t("panels")}</h2>
+              <small>{t(catalog.automation ? "automatic" : "private")}</small>
+            </header>
+            <div className={styles.links}>
+              {panels.map(([title, url]) => (
+                <a
+                  href={url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  key={url}
+                >
+                  {title} ↗
+                </a>
+              ))}
+            </div>
+            {key ? (
+              <button onClick={() => setKey("")}>{t("disconnect")}</button>
+            ) : (
+              <form
+                className={styles.settings}
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  setKey(String(new FormData(event.currentTarget).get("code")));
+                }}
+              >
+                <label>
+                  {t("key")}
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    name="code"
+                    minLength={32}
+                    maxLength={32}
+                    pattern="[0-9a-f]{32}"
+                    required
+                  />
+                </label>
+                <button type="submit">{t("connect")}</button>
+              </form>
+            )}
+          </section>
+          <LiveViews key={key} viewKey={key} {...props} />
+        </>
+      ) : (
+        <Library {...props} />
+      )}
+    </>
+  );
+}
+
+function Library({
+  catalog,
+  language,
+  ...transport
+}: Readonly<PanelProps & { catalog: Catalog }>) {
+  const t = translate(language);
+  const [selected, setSelected] = useState([
+    catalog.sources.find((item) => item.id === "rgbd")?.id ??
+      catalog.sources[0].id,
+  ]);
+  const [compare, setCompare] = useState(false);
+  const [profile, setProfile] = useState("demo");
+  const [file, setFile] = useState<File>();
+  const input = useRef<HTMLInputElement>(null);
+
+  function choose(id: string) {
+    if (!compare) setSelected([id]);
+    else if (!selected.includes(id)) setSelected([...selected, id]);
+    else if (selected.length > 1)
+      setSelected(selected.filter((item) => item !== id));
+    if (id !== "recording") setFile(undefined);
+  }
+  function load(media?: File) {
+    if (!media) return;
+    setCompare(false);
+    setSelected(["recording"]);
+    setFile(media);
+  }
+
+  return (
+    <>
+      <section className={styles.sources}>
+        <header>
+          <h2>{t("sources")}</h2>
+          <label>
+            <input
+              type="checkbox"
+              checked={compare}
+              disabled={!!file}
+              onChange={(event) => {
+                setCompare(event.target.checked);
+                if (!event.target.checked) setSelected(selected.slice(0, 1));
+              }}
+            />
+            {t("compare")}
+          </label>
+        </header>
+        <div className={styles.grid}>
+          {catalog.sources.map((source) => {
+            const Icon = icons[source.id as keyof typeof icons] ?? Camera;
+            const checked = selected.includes(source.id);
+            return (
+              <button
+                key={source.id}
+                aria-pressed={checked}
+                data-source={source.id}
+                disabled={compare && !checked && selected.length >= 4}
+                onClick={() => choose(source.id)}
+              >
+                <Icon size={20} />
+                <span>{source.name}</span>
+                {checked && <Check size={16} />}
+              </button>
+            );
+          })}
+        </div>
+        <div className={styles.settings}>
+          <label>
+            <Focus size={17} />
+            {t("model")}
+            <select
+              value={profile}
+              onChange={(e) => setProfile(e.target.value)}
+            >
+              {catalog.models.map((model) => (
+                <option
+                  key={model.id}
+                  value={model.id}
+                  disabled={!model.available}
+                >
+                  {model.name}
+                  {model.available ? "" : " · " + t("missing")}
+                </option>
+              ))}
+            </select>
+          </label>
+          <input
+            hidden
+            ref={input}
+            type="file"
+            accept="image/jpeg,image/png,video/mp4,video/webm"
+            onChange={(e) => {
+              load(e.target.files?.[0]);
+              e.target.value = "";
+            }}
+          />
+          {file ? (
+            <button onClick={() => setFile(undefined)}>
+              <X size={16} />
+              {t("clear")}
+            </button>
+          ) : (
+            <button onClick={() => input.current?.click()}>
+              <Upload size={16} />
+              {t("upload")}
+            </button>
+          )}
+          <small>{t("files")}</small>
+          {profile === "demo" && <small>{t("demoHint")}</small>}
+        </div>
+      </section>
+      <div className={styles.views}>
+        {catalog.sources
+          .filter((source) => selected.includes(source.id))
+          .map((source) => (
+            <View
+              key={source.id + "-" + profile + "-" + (file ? "file" : "demo")}
+              {...transport}
+              source={source}
+              profile={profile}
+              file={file}
+              t={t}
+            />
+          ))}
+      </div>
+    </>
+  );
+}
+
+export default function VisionPanel(props: Readonly<PanelProps>) {
+  const t = translate(props.language);
+  const [catalog, setCatalog] = useState<Catalog>();
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const { request } = props;
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    request<Catalog>(api + "/status", { signal })
+      .then((result) => {
+        if (!result.sources.length || !result.models.length)
+          throw new Error("empty");
+        if (!signal.aborted) setCatalog(result);
+      })
+      .catch(() => {
+        if (!signal.aborted) setFailed(true);
+      });
+    return () => controller.abort();
+  }, [request, attempt]);
+  return (
+    <section className={styles.panel} lang={props.language}>
+      {failed && (
+        <div role="alert" className={styles.alert}>
+          {t("unavailable")}
+          <button
+            onClick={() => {
+              setFailed(false);
+              setAttempt(attempt + 1);
+            }}
+          >
+            {t("retry")}
+          </button>
+        </div>
+      )}
+      {!failed && !catalog && <p role="status">{t("loading")}</p>}
+      {catalog && <Workspace {...props} catalog={catalog} />}
+    </section>
+  );
+}

@@ -1,0 +1,61 @@
+# Venom Vision
+
+[Polski](README_PL.md) · [Adapters](docs/adapters.md) · [Models](docs/models.md) · [Motion](docs/motion.md) · [Benchmarks](docs/performance.md) · [USB RGB + IR](docs/usb-ir.md) · [Camera2 depth](docs/calibration.md#native-quest-3-capture) · [Xiaomi](docs/providers.md#xiaomi-through-smart-life)
+
+Venom Vision is an optional module for local object detection, semantic segmentation, depth and motion analysis. The Simulation and files tab compares up to four sources, steps through a sequence and accepts JPEG, PNG, MP4 and WebM files that the browser can decode. The browser samples video every 200 ms of media time and sends only selected frames to the configured Venom API. Playback slows down when analysis takes longer.
+
+The eight source profiles cover Xiaomi C500 Pro, USB RGB, USB RGB-D with infrared, Meta Quest stereo, Rider-Pi, Loona, decoded IP video and recordings. Profile buttons generate synthetic frames. A profile describes an input contract and does not indicate that a device is online. The module has no device discovery, credentials, capture, PTZ or drive endpoints. Smart Life owns PTZ, XR owns headset capture, and the respective robot modules own robot motion. Providers can import the adapters or submit already acquired frames to the API.
+
+[Camera results and remaining field checks](docs/field-checks.md)
+
+## Enable in Venom
+
+1. Place this repository in `modules/venom-module-vision` under the Venom checkout. Use Python 3.13 or later with the dependencies in `pyproject.toml`. Install the optional `models` group and provision the [local snapshots](docs/models.md) for semantic analysis. Keep a single OpenCV distribution in the environment.
+2. Append `manifest:/absolute/path/to/venom/modules/venom-module-vision/module.json` to `API_OPTIONAL_MODULES`, preserving existing entries. Set `NEXT_PUBLIC_FEATURE_VISION=true` before generating the frontend.
+3. Run `npm run prepare` in the host's `web-next`, rebuild the frontend and reload the API through the host's normal deployment procedure. Open `/vision`. The module is disabled by default.
+
+## Live panels
+
+Open **Venom Vision → Live** at `/vision`. In another tab of the same browser and Venom origin, open Smart Life, Pilot, Rider-Pi, Loona or Venom XR. Start the existing preview and select **Vision**. The control panel samples its own video, posts one JPEG at a time to `POST /api/vision/v1/live` and shares fresh results with up to four tiles via BroadcastChannel. Other open pages on the same origin can receive these results. Close the preview or switch off Vision to stop sharing. The dashboard itself never starts a camera. Xiaomi tracking requires selecting an object in Smart Life or Pilot. XR overlays also work in the headset. A different browser or headset does not share the PC's tabs.
+
+For [USB, RTSP or packet providers](docs/providers.md) use `--remote`. Enter the temporary view key at `/vision`. The API holds the last shared result in memory for up to 2.5 seconds and reads it through `POST /api/vision/v1/view` with `X-Vision-View`. Live analysis requires RGB. The auto profile uses local SegFormer when provisioned, otherwise HOG. Set `VISION_DEVICE=auto`, `cpu` or `cuda` on the API. See [calibration](docs/calibration.md) for stereo and RGB-D measurements. A monocular WebXR feed alone cannot provide stereo measurements.
+
+Only explicitly trusted providers can publish Smart Life metadata. Configure the API and USB, Xiaomi or RTSP provider with the same private `VISION_AUTOMATION_TOKEN` of at least 32 ASCII characters and start the provider with `--automation`. Never enter the secret in a browser. Ordinary panel previews, generated scenes and file playback do not trigger rules.
+
+## Analyze a frame
+
+The API exposes `GET /api/vision/v1/status` for the registry, `GET /api/vision/v1/schema` for the input JSON schema and `POST /api/vision/v1/analyze` for one sample. The following example generates a demonstration frame locally.
+
+```python
+from venom_module_vision.pipeline import Pipeline
+from venom_module_vision.sources import Packet
+
+pipeline = Pipeline()
+packet = Packet(source_id="rgbd", session_id="desk", sequence=1, captured_ms=0)
+result = pipeline.analyze(packet)
+print(result["camera"], result["objects"])
+```
+
+Supply `rgb` as raw base64 JPEG or PNG for an external frame. Use a new session per stream and after reconnects. Sequence numbers start at one. Capture times use a common clock in milliseconds. Timestamps for auxiliary streams must fit a 35 ms window including RGB. The API accepts up to 12 MiB of JSON, 6 MiB per encoded image, 64 to 1920 pixels per side and 2,073,600 pixels total per image. All streams in a packet must have the same dimensions.
+
+The default `demo` profile identifies colored regions. Select `segformer` for semantic regions, `hog` for upright people, `depth` for monocular estimation or `scene` for both learned models. The preview distinguishes aligned millimetre sensor data, calibrated rectified stereo and learned estimates. Object distances use the median of valid central samples only for sensor and stereo data. Missing measurements produce `null`. Synthetic distances describe the generated scene.
+
+Tracking is local to one process. Route a stream to the same worker. The pipeline holds up to 24 tracker states and evicts idle sessions on the next analysis after 60 seconds. It keeps the previous grayscale view and tracks in memory. It does not archive input media. Four HTTP requests can be in flight, with one serialized inference at a time. Discard old frames rather than building a queue. HTTP 409 indicates stale sequence or time, 413 a large packet, 415 a wrong media type, 422 invalid input, 429 backpressure and 503 unavailable analysis.
+
+## Offline validation
+
+From this repository with the Venom environment and test dependencies active, run the following. Set `VISION_TEST_LOCAL_MODELS=1` for strict tests of the two cached snapshots. The native Rider contract test needs the sibling Rider package.
+
+```sh
+export HF_HUB_OFFLINE=1 CUDA_VISIBLE_DEVICES="" OMP_NUM_THREADS=2 MKL_NUM_THREADS=2
+python -m ruff check .
+python -m ruff format --check .
+python -m pytest -q --cov=venom_module_vision --cov-report=term-missing tests
+python -m scripts.check_host
+python -m scripts.benchmark --sources 1 4 8 --frames 30
+```
+
+The host check requires the Venom checkout, installed web dependencies, Playwright Chromium and FFmpeg with libvpx. It generates a temporary frontend registry, loads this module alone in the real backend registry and runs the React panel against an ephemeral loopback API. It writes a synthetic screenshot to `test-results/panel.png` and shuts the fixture down. The standalone mock test is `node tests/web/panel.cjs`. No physical device is required.
+
+
+Robot recognition compares the current view with local references saved by `save_reference(label, rgb, bbox)` in `~/.local/share/venom/vision/robots`. A match indicates visual similarity to a registered view. It cannot verify device identity.
