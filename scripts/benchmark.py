@@ -8,6 +8,7 @@ import time
 
 import cv2
 import numpy as np
+
 from venom_module_vision.inference import Engine
 from venom_module_vision.pipeline import Pipeline
 from venom_module_vision.sources import SOURCES, Packet

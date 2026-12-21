@@ -4,6 +4,7 @@ import os
 
 import numpy as np
 import pytest
+
 from venom_module_vision import inference
 
 

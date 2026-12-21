@@ -3,6 +3,7 @@ from threading import BoundedSemaphore
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+
 from venom_module_vision.api import routes
 
 ROOT = "/api/vision/v1"

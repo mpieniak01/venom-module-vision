@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+
 from venom_module_vision.adapters import Capture, replay, rider
 from venom_module_vision.frames import encoded, unpack
 from venom_module_vision.sources import MAX_BODY, SOURCES, Calibration, Packet, Pose

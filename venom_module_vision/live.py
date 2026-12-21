@@ -5,7 +5,7 @@ import os
 import re
 import secrets
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timezone
 from time import monotonic
 
 from fastapi import HTTPException
@@ -145,16 +145,20 @@ def observe(result: dict):
     ):
         del values["vision.motion"]
     stable = {}
-    observed = datetime.now(timezone.utc)
-    if prior and prior.session == session and now - prior.received <= VIEW_TTL:
-        if seq == prior.sequence + 1:
-            for signal, value in values.items():
-                if value == prior.candidates.get(signal):
-                    stable[signal] = (value, observed, now)
-                elif signal in prior.confirmed:
-                    # An unavailable sample would reset Smart Life's transition
-                    # baseline. Reuse the old sample without refreshing its TTL.
-                    stable[signal] = prior.confirmed[signal]
+    observed = datetime.now(UTC)
+    if (
+        prior
+        and prior.session == session
+        and now - prior.received <= VIEW_TTL
+        and seq == prior.sequence + 1
+    ):
+        for signal, value in values.items():
+            if value == prior.candidates.get(signal):
+                stable[signal] = (value, observed, now)
+            elif signal in prior.confirmed:
+                # An unavailable sample would reset Smart Life's transition
+                # baseline. Reuse the old sample without refreshing its TTL.
+                stable[signal] = prior.confirmed[signal]
     _readings[key] = Samples(session, seq, now, values, stable)
 
 

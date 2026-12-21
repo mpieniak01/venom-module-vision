@@ -2,6 +2,7 @@
 
 import io
 from contextlib import contextmanager
+
 import cv2
 import numpy as np
 import pytest
@@ -9,7 +10,7 @@ import pytest
 from scripts import usb_ir as cli
 from venom_module_vision.frames import unpack
 from venom_module_vision.sources import SOURCES
-from venom_module_vision.usb_ir import FRAME, Alignment, Pair, BoardSession
+from venom_module_vision.usb_ir import FRAME, Alignment, BoardSession, Pair
 
 
 def raw(ts=35):
@@ -149,9 +150,8 @@ def test_winrt_lifecycle(monkeypatch):
         assert camera.stdin.getvalue() == b"\x01"
     camera = Stub()
     camera.stdout = io.BytesIO(b"")
-    with pytest.raises(RuntimeError, match="Cannot open"):
-        with cli.camera():
-            pytest.fail("unavailable camera exposed")
+    with pytest.raises(RuntimeError, match="Cannot open"), cli.camera():
+        pytest.fail("unavailable camera exposed")
 
 
 def test_no_profile_on_missing_board(monkeypatch, tmp_path, capsys):

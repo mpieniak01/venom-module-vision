@@ -14,7 +14,7 @@ import cv2
 from PIL import Image, ImageDraw
 
 from scripts.provider import _headers, _post
-from venom_module_vision.usb_ir import Alignment, BoardSession, Pair, POSES
+from venom_module_vision.usb_ir import POSES, Alignment, BoardSession, Pair
 
 
 def board(path: Path, square_mm: int):

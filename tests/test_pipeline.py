@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pytest
 from pydantic import ValidationError
+
 from venom_module_vision import pipeline
 from venom_module_vision.frames import encoded, scene
 from venom_module_vision.pipeline import Pipeline, StaleFrame

@@ -12,8 +12,7 @@ from pydantic import Field
 
 from .adapters import Capture
 from .calibration import Rig, fit
-from .sources import Calibration, Contract, Intrinsics, MAX_SKEW_MS
-
+from .sources import MAX_SKEW_MS, Calibration, Contract, Intrinsics
 
 FRAME = struct.Struct("<iidi")
 GRID = (7, 6)

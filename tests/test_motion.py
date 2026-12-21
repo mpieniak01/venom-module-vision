@@ -6,6 +6,7 @@ from math import cos, radians, sin
 import cv2
 import numpy as np
 import pytest
+
 from venom_module_vision.motion import Tracker
 
 

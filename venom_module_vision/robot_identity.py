@@ -38,14 +38,15 @@ def save_reference(label: str, rgb: np.ndarray, bbox: list[int]) -> Path:
         raise ValueError("Use a textured, well-lit crop of 24–512 pixels per side")
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     data = cv2.imencode(".png", template)[1].tobytes()
-    out = NamedTemporaryFile(dir=path.parent, delete=False)
-    tmp = Path(out.name)
+    tmp = None
     try:
-        with out:
+        with NamedTemporaryFile(dir=path.parent, delete=False) as out:
+            tmp = Path(out.name)
             out.write(data)
         tmp.replace(path)
     finally:
-        tmp.unlink(missing_ok=True)
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
     return path
 
 

@@ -5,21 +5,21 @@ from PIL import Image
 
 from scripts import calibrate
 from venom_module_vision.adapters import Capture
-from venom_module_vision.calibration import Rig, Camera, fit
+from venom_module_vision.calibration import Camera, Rig, fit
+from venom_module_vision.depth import stereo
 from venom_module_vision.frames import unpack
 from venom_module_vision.sources import SOURCES, Packet
-from venom_module_vision.depth import stereo
 
 
 def rig(kind="stereo", **kwargs):
     cam = Camera(width=320, height=180, fx=200, fy=200, cx=160, cy=90)
-    values = dict(
-        kind=kind,
-        first=cam,
-        second=cam,
-        rotation=tuple(map(tuple, np.eye(3))),
-        translation_m=(-0.08, 0.0, 0.0),
-    )
+    values = {
+        "kind": kind,
+        "first": cam,
+        "second": cam,
+        "rotation": tuple(map(tuple, np.eye(3))),
+        "translation_m": (-0.08, 0.0, 0.0),
+    }
     return Rig(**(values | kwargs))
 
 

@@ -9,30 +9,30 @@ from venom_module_vision.sources import Camera2Pair, Packet
 
 
 def pair():
-    lens = dict(
-        width=1280,
-        height=1280,
-        intrinsics=(866.0, 866.0, 639.5, 639.5, 0.0),
-        rotation=(-1.0, 0.0, 0.0, 0.0),
-    )
-    return dict(
-        left=lens | dict(translation=(-0.032, 0.0, 0.0)),
-        right=lens | dict(translation=(0.032, 0.0, 0.0)),
-    )
+    lens = {
+        "width": 1280,
+        "height": 1280,
+        "intrinsics": (866.0, 866.0, 639.5, 639.5, 0.0),
+        "rotation": (-1.0, 0.0, 0.0, 0.0),
+    }
+    return {
+        "left": lens | {"translation": (-0.032, 0.0, 0.0)},
+        "right": lens | {"translation": (0.032, 0.0, 0.0)},
+    }
 
 
 def packet(dy=0, skew=0):
     image = np.random.default_rng(42).integers(0, 255, (320, 320, 3), dtype=np.uint8)
-    return dict(
-        source_id="quest",
-        session_id="quest",
-        sequence=1,
-        captured_ms=100,
-        timestamps={"right": 100 + skew},
-        rgb=encoded(image),
-        right=encoded(np.roll(image, (dy, -14), axis=(0, 1))),
-        camera2=pair(),
-    )
+    return {
+        "source_id": "quest",
+        "session_id": "quest",
+        "sequence": 1,
+        "captured_ms": 100,
+        "timestamps": {"right": 100 + skew},
+        "rgb": encoded(image),
+        "right": encoded(np.roll(image, (dy, -14), axis=(0, 1))),
+        "camera2": pair(),
+    }
 
 
 def test_range():
@@ -62,5 +62,5 @@ def test_reject_invalid_geometry():
         Packet(**(packet() | {"source_id": "usb"}))
     with pytest.raises(ValidationError):
         Camera2Pair(
-            left=p["left"] | dict(rotation=(0.0, 0.0, 0.0, 0.0)), right=p["right"]
+            left=p["left"] | {"rotation": (0.0, 0.0, 0.0, 0.0)}, right=p["right"]
         )

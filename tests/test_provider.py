@@ -1,6 +1,6 @@
+import re
 from io import BytesIO
 from types import SimpleNamespace
-import re
 
 import numpy as np
 import pytest

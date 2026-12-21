@@ -155,7 +155,5 @@ class Pipeline:
             intrinsics=lens.model_dump() if lens else None,
         )
         for obj in tracks["objects"]:
-            obj["distance_m"] = (
-                depth.distance(values, obj["bbox"]) if metric else None
-            )
+            obj["distance_m"] = depth.distance(values, obj["bbox"]) if metric else None
         return result, tracks, kind, values, stereo, inference_ms

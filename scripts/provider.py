@@ -161,6 +161,9 @@ def _camera(args, session):
                 ended = True
                 ready.notify()
 
+    def frame_ready():
+        return latest is not None or ended
+
     if not capture.isOpened():
         capture.release()
         raise RuntimeError("Cannot open input")
@@ -170,7 +173,7 @@ def _camera(args, session):
         seq = 0
         while True:
             with ready:
-                ready.wait_for(lambda: latest is not None or ended, timeout=8)
+                ready.wait_for(frame_ready, timeout=8)
                 if latest is None:
                     raise RuntimeError("Input stopped")
                 timestamp, bgr = latest

@@ -13,14 +13,14 @@ URL = "/api/vision/v1/live"
 VIEW = "/api/vision/v1/view"
 KEY = {"X-Vision-View": "a" * 32}
 AUTH = {"X-Vision-Automation": "b" * 32}
-BODY = dict(
-    source_id="usb",
-    session_id="station",
-    sequence=1,
-    captured_ms=1,
-    profile="hog",
-    rgb=encoded(np.full((180, 320, 3), 110, np.uint8), jpeg=True),
-)
+BODY = {
+    "source_id": "usb",
+    "session_id": "station",
+    "sequence": 1,
+    "captured_ms": 1,
+    "profile": "hog",
+    "rgb": encoded(np.full((180, 320, 3), 110, np.uint8), jpeg=True),
+}
 
 
 @pytest.fixture
@@ -41,7 +41,7 @@ def test_live_preferences(client, monkeypatch):
     url = "/api/vision/v1/live-profile"
 
     def select(source, profile):
-        return client.put(url, json=dict(source=source, profile=profile))
+        return client.put(url, json={"source": source, "profile": profile})
 
     for source in ("recording", "other"):
         assert select(source, "raw").status_code == 422
@@ -60,7 +60,7 @@ def test_live_preferences(client, monkeypatch):
     assert client.post(VIEW, headers=KEY).json()["profile"] == "raw"
     assert client.post(URL, json=BODY).status_code == 409
     assert client.post(URL, json=BODY | {"rgb": None}).status_code == 422
-    monkeypatch.setattr(routes.pipeline.engine, "catalog", lambda: [])
+    monkeypatch.setattr(routes.pipeline.engine, "catalog", list)
     assert select("usb", "scene").status_code == 422
 
 
@@ -85,7 +85,7 @@ def test_live_contract(client, monkeypatch):
         client.post(URL, headers={"X-Vision-View": "invalid"}, json=BODY).status_code
         == 422
     )
-    monkeypatch.setattr(routes.pipeline.engine, "catalog", lambda: [])
+    monkeypatch.setattr(routes.pipeline.engine, "catalog", list)
     response = client.post(URL, json=BODY | {"profile": "auto"})
     assert response.status_code == 200 and response.json()["profile"] == "hog"
     assert response.json()["origin"] == "upload"
@@ -99,7 +99,7 @@ def test_paired_view_expiry(client, monkeypatch):
     monkeypatch.setattr(live, "VIEW_TTL", 0.15)
     for i, headers in enumerate([KEY, KEY, {"X-Vision-View": "c" * 32}], start=1):
         assert client.post(
-            URL, json=BODY | dict(sequence=i, captured_ms=i), headers=headers
+            URL, json=BODY | {"sequence": i, "captured_ms": i}, headers=headers
         ).is_success
         res = client.post(VIEW, headers=headers)
         assert (
@@ -119,17 +119,17 @@ def test_blind_frames_invalidate_rules_and_need_new_confirmation(
     signal = "vision." + source
 
     def send(seq, value):
-        body = BODY | dict(
-            sequence=seq,
-            captured_ms=seq,
-            source_id=source,
-            rgb=encoded(
+        body = BODY | {
+            "sequence": seq,
+            "captured_ms": seq,
+            "source_id": source,
+            "rgb": encoded(
                 value
                 if isinstance(value, np.ndarray)
                 else np.full((180, 320, 3), value, np.uint8),
                 jpeg=True,
             ),
-        )
+        }
         response = client.post(URL, headers=AUTH, json=body)
         assert response.is_success
         return response.json()["quality"]["state"]
@@ -168,16 +168,16 @@ def test_only_authenticated_samples_feed_rules(client, monkeypatch):
     assert client.post(URL, headers=AUTH, json=BODY).is_success
     assert not live.reading("vision.usb", "vision.person")
     assert client.post(
-        URL, headers=AUTH, json=BODY | dict(sequence=2, captured_ms=2)
+        URL, headers=AUTH, json=BODY | {"sequence": 2, "captured_ms": 2}
     ).is_success
     assert live.reading("vision.usb", "vision.person")[0] is False
-    result = dict(
-        source_id="usb",
-        session_id="station",
-        objects=[dict(label="person", motion="moving", score=0.94)],
-    )
+    result = {
+        "source_id": "usb",
+        "session_id": "station",
+        "objects": [{"label": "person", "motion": "moving", "score": 0.94}],
+    }
     for seq in [3, 4, 4]:
-        live.observe(result | dict(sequence=seq))
+        live.observe(result | {"sequence": seq})
     assert live.reading("vision.usb", "vision.person")[0] is True
     assert live.reading("vision.usb", "vision.motion")[0] is True
     assert live.reading("vision.usb", "vision.objects")[0] == 1
@@ -190,19 +190,19 @@ def test_stable_object_signals_require_continuous_semantic_frames(client, monkey
     clock = [0.0]
     monkeypatch.setattr(live, "monotonic", lambda: clock[0])
     objects = [
-        dict(label="television receiver", motion="new", score=0.9),
-        dict(label="chair", motion="new", score=0.59),
+        {"label": "television receiver", "motion": "new", "score": 0.9},
+        {"label": "chair", "motion": "new", "score": 0.59},
     ]
 
     def send(seq, session="a", profile="segformer"):
         live.observe(
-            dict(
-                source_id="xiaomi",
-                session_id=session,
-                sequence=seq,
-                objects=objects,
-                profile=profile,
-            )
+            {
+                "source_id": "xiaomi",
+                "session_id": session,
+                "sequence": seq,
+                "objects": objects,
+                "profile": profile,
+            }
         )
 
     def read(name):
@@ -240,15 +240,15 @@ def test_unconfirmed_changes_never_extend_ttl(client, monkeypatch):
     monkeypatch.setattr(live, "monotonic", lambda: clock[0])
 
     def sample(seq, present):
-        obj = dict(label="chair", score=0.8, motion="still")
+        obj = {"label": "chair", "score": 0.8, "motion": "still"}
         live.observe(
-            dict(
-                source_id="usb",
-                session_id="one",
-                sequence=seq,
-                profile="segformer",
-                objects=[obj] if present else [],
-            )
+            {
+                "source_id": "usb",
+                "session_id": "one",
+                "sequence": seq,
+                "profile": "segformer",
+                "objects": [obj] if present else [],
+            }
         )
         return live.reading("vision.usb", "vision.chair")
 
