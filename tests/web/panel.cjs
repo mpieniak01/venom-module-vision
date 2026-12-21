@@ -144,6 +144,9 @@ async function run() {
     const base = origin || "http://127.0.0.1:12345";
     let img;
     let fail = false;
+    let disconnectQuest = false;
+    let freezeDepth = false;
+    let seq = 0;
     await page.route("**/*", async (route) => {
       const req = route.request();
       if (req.url() === base + "/")
@@ -159,6 +162,32 @@ async function run() {
         ].includes(req.url())
       )
         return route.abort();
+      if (!origin && req.url() === base + "/api/vision/v1/view") {
+        const code = req.headers()["x-vision-view"];
+        const source =
+          code === "a".repeat(32)
+            ? "quest"
+            : code === "b".repeat(32)
+              ? "rgbd"
+              : null;
+        if (!source || (source === "quest" && disconnectQuest))
+          return route.fulfill({
+            status: 404,
+            json: { detail: "view_inactive" },
+          });
+        return route.fulfill({
+          json: mock(
+            {
+              source_id: source,
+              session_id: "remote-" + source,
+              sequence: freezeDepth && source === "rgbd" ? seq : ++seq,
+              profile: "hog",
+              rgb: "frame",
+            },
+            img,
+          ),
+        });
+      }
       const body = req.postDataJSON();
       if (body) requests.push(body);
       if (fail && body)
@@ -195,6 +224,13 @@ async function run() {
         .click();
     await page.getByText("Oczekiwanie na obraz z panelu").waitFor();
     assert.equal(requests.length, 0);
+    assert.equal(await page.locator("[data-slot]").count(), 7);
+    assert.equal(
+      await page.locator("[data-slot=recording], [data-slot] img").count(),
+      0,
+    );
+    await page.locator("[data-slot=quest] summary").click();
+    await page.locator("[data-slot=quest] details[open]").waitFor();
     const liveFrame = mock(
       {
         source_id: "rider",
@@ -205,9 +241,24 @@ async function run() {
       },
       img,
     );
-    liveFrame.quality = { state: "low_light", luma_median: 21, enhanced: true, rejected: 3 };
+    liveFrame.quality = {
+      state: "low_light",
+      luma_median: 21,
+      enhanced: true,
+      rejected: 3,
+    };
     await page.evaluate((frame) => {
       window.channel = new BroadcastChannel("venom-vision-live-v1");
+      window.channel.postMessage({
+        ...frame,
+        session_id: "bad-layer",
+        images: { ...frame.images, depth: "https://invalid.local/frame" },
+      });
+      window.channel.postMessage({
+        ...frame,
+        session_id: "bad-depth",
+        depth_kind: "invalid",
+      });
       window.channel.postMessage(frame);
     }, liveFrame);
     await page.locator("[data-live=rider] img").waitFor();
@@ -217,6 +268,78 @@ async function run() {
       window.channel.postMessage({ session_id: "abc", ended: true }),
     );
     await page.getByText("Oczekiwanie na obraz z panelu").waitFor();
+    if (!origin) {
+      await page.evaluate((frame) => {
+        const publish = () => {
+          for (const id of ["rider", "loona", "xiaomi", "usb", "rtsp"])
+            window.channel.postMessage({
+              ...frame,
+              source_id: id,
+              session_id: "local-" + id,
+              sequence: ++frame.sequence,
+            });
+        };
+        publish();
+        window.publisher = setInterval(publish, 300);
+      }, liveFrame);
+      const pair = async (code) => {
+        await page.locator("input[name=code]").fill(code);
+        await click("Połącz");
+      };
+      await pair("AAAA ".repeat(8).trim());
+      await page.locator("[data-live=quest] img").waitFor();
+      await pair("a".repeat(32));
+      await page.getByText("Ten kod już dodano.").waitFor();
+      await pair("b".repeat(32));
+      await page.locator("[data-live=rgbd] img").waitFor();
+      assert.equal(await page.locator("[data-live] img").count(), 7);
+      await page.locator("[data-live=quest]").getByText("Powiększ").click();
+      assert.equal(await page.locator("[data-live]").count(), 1);
+      await layer("right");
+      await click("Wszystkie kamery");
+      assert.equal(await page.locator("[data-live]").count(), 7);
+      await page.setViewportSize({ width: 375, height: 800 });
+      assert(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth,
+        ),
+        "mobile wall overflow",
+      );
+      await page.setViewportSize({ width: 1440, height: 960 });
+      disconnectQuest = true;
+      await page.locator("[data-live=quest]").waitFor({ state: "detached" });
+      assert.equal(await page.locator("[data-live]").count(), 6);
+      await page.getByLabel("Tylko aktywne").check();
+      assert.equal(await page.locator("[data-slot]").count(), 6);
+      freezeDepth = true;
+      await page
+        .locator("[data-live=rgbd]")
+        .waitFor({ state: "detached", timeout: 5000 });
+      await page.waitForResponse(
+        (response) =>
+          response.request().headers()["x-vision-view"] === "b".repeat(32),
+      );
+      await page.evaluate(
+        () =>
+          new Promise((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+          ),
+      );
+      assert.equal(await page.locator("[data-live]").count(), 5);
+      freezeDepth = false;
+      await page.locator("[data-live=rgbd] img").waitFor();
+      await click("Rozłącz");
+      await click("Rozłącz");
+      assert.equal(await page.locator("[data-live]").count(), 5);
+      await page.evaluate(() => clearInterval(window.publisher));
+      await page
+        .locator("[data-live]")
+        .first()
+        .waitFor({ state: "detached", timeout: 5000 });
+      console.log(
+        "Camera wall OK: 5 tabs + 2 codes, focus, mobile, isolation, expiry, frozen feed recovery",
+      );
+    }
     if (origin) {
       const code = "f".repeat(32);
       const response = await page.request.post(origin + "/api/vision/v1/live", {

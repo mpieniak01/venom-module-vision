@@ -35,9 +35,10 @@ import {
   type StreamConfig,
   type Frame,
   type Catalog,
+  type Source,
   type Layer,
 } from "./stream";
-import { useLive } from "./live";
+import { useLive, type Pair } from "./live";
 import styles from "./vision.module.css";
 
 const icons = {
@@ -144,17 +145,23 @@ function Viewer({ frame, t }: Readonly<{ frame: Frame; t: Translate }>) {
 
 function Results({ frame, t }: Readonly<{ frame: Frame; t: Translate }>) {
   const { camera, objects, quality } = frame;
-  const blind = quality?.limited_view || quality?.state === "too_dark" || quality?.state === "overexposed";
+  const blind =
+    quality?.limited_view ||
+    quality?.state === "too_dark" ||
+    quality?.state === "overexposed";
   return (
     <>
       <div className={styles.metrics}>
         {quality && (
           <>
             <span>
-              {t("quality")} · <b>{t(quality.state)}</b> · {quality.luma_median}/255
+              {t("quality")} · <b>{t(quality.state)}</b> · {quality.luma_median}
+              /255
               {quality.enhanced && " · " + t("enhanced")}
             </span>
-            <span>{t("rejected")} · {quality.rejected}</span>
+            <span>
+              {t("rejected")} · {quality.rejected}
+            </span>
           </>
         )}
         <span>
@@ -304,51 +311,259 @@ const panels = [
   ["Loona", "/loona"],
   ["Venom XR", "/xr"],
 ];
+const routes: Record<string, string> = {
+  xiaomi: "/smart-life",
+  usb: "/smart-life",
+  rider: "/rider",
+  loona: "/loona",
+  quest: "/xr",
+};
+
+function capabilities(source: Source, t: Translate) {
+  return [
+    ...source.streams.map((key) => layerLabel(key as Layer, t)),
+    ...source.capabilities.map((key) => {
+      switch (key) {
+        case "pose":
+        case "pan":
+        case "tilt":
+        case "metric_depth":
+        case "frame_identity":
+          return t(key);
+        case "stereo":
+          return "Stereo";
+        default:
+          return key;
+      }
+    }),
+  ];
+}
+
 function LiveViews({
   catalog,
   request,
   language,
-  viewKey,
-}: Readonly<WorkspaceProps & { viewKey: string }>) {
+  uuid,
+}: Readonly<WorkspaceProps>) {
   const t = translate(language);
-  const { frames, missing } = useLive(request, viewKey);
-  if (!frames.length)
-    return (
-      <div className={styles.card} role="status">
-        <p>{missing ? t("noView") : viewKey ? t("loading") : t("waiting")}</p>
-      </div>
-    );
+  const [pairs, setPairs] = useState<Pair[]>([]);
+  const [issue, setIssue] = useState<"invalidKey" | "duplicate">();
+  const [onlyLive, setOnlyLive] = useState(false);
+  const [focus, setFocus] = useState("");
+  const { frames, missing, disconnect } = useLive(request, pairs);
+  const sources = catalog.sources.filter((source) => source.id !== "recording");
+  const feeds = frames.flatMap(({ frame, id }) => {
+    const source = sources.find((item) => item.id === frame.source_id);
+    return source ? [{ source, frame, id }] : [];
+  });
+  const selected = feeds.find((row) => row.id === focus);
+  const models = catalog.models.filter(
+    (model) =>
+      model.available &&
+      model.id !== "demo" &&
+      model.features.includes("objects"),
+  );
+  const slots: { source: Source; frame?: Frame; id: string }[] = selected
+    ? [selected]
+    : [
+        ...feeds,
+        ...(onlyLive
+          ? []
+          : sources
+              .filter((item) => !feeds.some((row) => row.source.id === item.id))
+              .map((source) => ({ source, id: "idle-" + source.id }))),
+      ];
+
   return (
-    <div className={styles.views}>
-      {frames.map(({ frame }) => (
-        <article
-          key={frame.session_id}
-          data-live={frame.source_id}
-          className={styles.card}
-        >
-          <header>
-            <h2>
-              {catalog.sources.find((item) => item.id === frame.source_id)
-                ?.name ?? frame.source_id}
-            </h2>
-            <small>
-              {frame.profile} · {frame.diagnostics.device.toUpperCase()} ·{" "}
-              {frame.diagnostics.elapsed_ms.toFixed(1)} ms · #{frame.sequence}
-            </small>
-          </header>
-          <Viewer frame={frame} t={t} />
-          <Results frame={frame} t={t} />
-        </article>
-      ))}
-    </div>
+    <>
+      <section className={styles.sources}>
+        <header>
+          <h2>
+            <Video size={18} />
+            {t("active")} · {feeds.length}
+          </h2>
+          <label>
+            <input
+              type="checkbox"
+              checked={onlyLive}
+              onChange={(event) => {
+                setFocus("");
+                setOnlyLive(event.target.checked);
+              }}
+            />
+            {t("onlyLive")}
+          </label>
+        </header>
+        <div className={styles.dock}>
+          {pairs.length < 4 && (
+            <form
+              className={styles.pair}
+              onSubmit={(event) => {
+                event.preventDefault();
+                const form = event.currentTarget;
+                const code = String(new FormData(form).get("code"))
+                  .replace(/\s/g, "")
+                  .toLowerCase();
+                if (!/^[0-9a-f]{32}$/.test(code)) return setIssue("invalidKey");
+                if (pairs.some((row) => row.code === code))
+                  return setIssue("duplicate");
+                setPairs([...pairs, { code, id: "pair-" + uuid() }]);
+                setIssue(undefined);
+                form.reset();
+              }}
+            >
+              <label>
+                {t("key")}
+                <input
+                  type="password"
+                  autoComplete="off"
+                  name="code"
+                  maxLength={64}
+                  required
+                  onChange={() => setIssue(undefined)}
+                />
+              </label>
+              <button type="submit">{t("connect")}</button>
+            </form>
+          )}
+          {issue && <small role="alert">{t(issue)}</small>}
+          <small>{t(catalog.automation ? "automatic" : "private")}</small>
+        </div>
+        {pairs.map(({ id }, index) => {
+          const feed = feeds.find((item) => item.id === id);
+          return (
+            <div key={id} className={styles.connection}>
+              <span>
+                {t("paired")} {index + 1} ·{" "}
+                {feed?.source.name ??
+                  t(missing.includes(id) ? "noView" : "loading")}
+              </span>
+              <button
+                onClick={() => {
+                  disconnect(id);
+                  setPairs(pairs.filter((pair) => pair.id !== id));
+                  setIssue(undefined);
+                }}
+              >
+                {t("disconnect")}
+              </button>
+            </div>
+          );
+        })}
+      </section>
+      {!feeds.length && <p role="status">{t("waiting")}</p>}
+      <div
+        className={styles.wall}
+        data-focus={!!selected}
+        aria-label={t("wall")}
+      >
+        {slots.map(({ source, frame, id }) => {
+          const Icon = icons[source.id as keyof typeof icons] ?? Camera;
+          const href = routes[source.id];
+          const same = feeds.filter((feed) => feed.source.id === source.id);
+          const info = capabilities(source, t);
+          return (
+            <article
+              className={styles.card}
+              key={id}
+              data-slot={source.id}
+              data-live={frame && source.id}
+            >
+              <header>
+                <h2>
+                  <Icon size={18} />
+                  {source.name}
+                  {frame && same.length > 1
+                    ? " · " + (same.findIndex((feed) => feed.id === id) + 1)
+                    : ""}
+                </h2>
+                {frame && <span className={styles.onAir}>{t("live")}</span>}
+              </header>
+              {frame ? (
+                <>
+                  <Viewer frame={frame} t={t} />
+                  <div className={styles.connection}>
+                    <small>
+                      {frame.profile} · {frame.diagnostics.device.toUpperCase()}{" "}
+                      · {frame.diagnostics.elapsed_ms.toFixed(1)} ms · #
+                      {frame.sequence}
+                    </small>
+                    <button onClick={() => setFocus(selected ? "" : id)}>
+                      {t(selected ? "restore" : "enlarge")}
+                    </button>
+                  </div>
+                  <Results frame={frame} t={t} />
+                </>
+              ) : (
+                <div className={styles.standby}>
+                  <Icon size={29} strokeWidth={1.5} />
+                  <strong>{t("idle")}</strong>
+                  {source.id === "quest" && <small>{t("headset")}</small>}
+                  {["usb", "rgbd", "rtsp"].includes(source.id) && (
+                    <small>{t("provider")}</small>
+                  )}
+                </div>
+              )}
+              <div className={styles.tags}>
+                {info.map((label) => (
+                  <span key={label}>{label}</span>
+                ))}
+              </div>
+              <details>
+                <summary>
+                  {t("features")}
+                  <ChevronDown size={16} />
+                </summary>
+                <p>
+                  {t("recognition")} ·{" "}
+                  {models.map((m) => m.name).join(" / ") || t("missing")}
+                </p>
+                <p>
+                  {t("tracking")} · {t("camera")} · {t("quality")}
+                </p>
+              </details>
+              {href && (
+                <a
+                  className={styles.openPanel}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  href={href}
+                >
+                  {t("open")} ·{" "}
+                  {source.id === "quest"
+                    ? "Venom XR"
+                    : href === "/smart-life"
+                      ? "Smart Life"
+                      : source.name}{" "}
+                  ↗
+                </a>
+              )}
+            </article>
+          );
+        })}
+      </div>
+      <details className={styles.sources}>
+        <summary>
+          {t("panels")}
+          <ChevronDown size={16} />
+        </summary>
+        <div className={styles.links}>
+          {panels.map(([title, url]) => (
+            <a key={url} target="_blank" rel="noopener noreferrer" href={url}>
+              {title} ↗
+            </a>
+          ))}
+        </div>
+      </details>
+    </>
   );
 }
 
 function Workspace(props: Readonly<WorkspaceProps>) {
-  const { language, catalog } = props;
+  const { language } = props;
   const t = translate(language);
   const [live, setLive] = useState(true);
-  const [key, setKey] = useState("");
+
   return (
     <>
       <div className={styles.bar}>
@@ -365,7 +580,6 @@ function Workspace(props: Readonly<WorkspaceProps>) {
           <button
             aria-pressed={!live}
             onClick={() => {
-              setKey("");
               setLive(false);
             }}
           >
@@ -373,56 +587,7 @@ function Workspace(props: Readonly<WorkspaceProps>) {
           </button>
         </div>
       </div>
-      {live ? (
-        <>
-          <section className={styles.sources}>
-            <header>
-              <h2>{t("panels")}</h2>
-              <small>{t(catalog.automation ? "automatic" : "private")}</small>
-            </header>
-            <div className={styles.links}>
-              {panels.map(([title, url]) => (
-                <a
-                  href={url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  key={url}
-                >
-                  {title} ↗
-                </a>
-              ))}
-            </div>
-            {key ? (
-              <button onClick={() => setKey("")}>{t("disconnect")}</button>
-            ) : (
-              <form
-                className={styles.settings}
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  setKey(String(new FormData(event.currentTarget).get("code")));
-                }}
-              >
-                <label>
-                  {t("key")}
-                  <input
-                    type="password"
-                    autoComplete="off"
-                    name="code"
-                    minLength={32}
-                    maxLength={32}
-                    pattern="[0-9a-f]{32}"
-                    required
-                  />
-                </label>
-                <button type="submit">{t("connect")}</button>
-              </form>
-            )}
-          </section>
-          <LiveViews key={key} viewKey={key} {...props} />
-        </>
-      ) : (
-        <Library {...props} />
-      )}
+      {live ? <LiveViews {...props} /> : <Library {...props} />}
     </>
   );
 }

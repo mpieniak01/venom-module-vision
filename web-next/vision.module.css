@@ -318,7 +318,7 @@
   margin: 16px 0;
 }
 .links a,
-.settings input[type="password"] {
+.pair input[type="password"] {
   border: 1px solid var(--line);
   border-radius: 8px;
   padding: 9px 12px;
@@ -331,7 +331,122 @@
   border-color: var(--teal);
   color: var(--teal);
 }
-.settings input[type="password"] {
-  width: clamp(120px, 24vw, 280px);
+.wall {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  align-items: start;
+  gap: 14px;
+}
+.wall[data-focus="true"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+.wall .card {
+  padding: 15px;
+}
+.wall .card[data-live] {
+  border-color: #22756d;
+}
+.wall h2,
+.sources h2,
+.onAir,
+.connection,
+.dock,
+.pair,
+.tags {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.onAir,
+.openPanel {
+  color: var(--teal);
+  font-size: 13px;
+}
+.onAir::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.standby {
+  margin: 12px 0;
+  background: radial-gradient(ellipse at center, #102940, #071524 82%);
+  color: var(--text);
+  border: 1px solid #1c344b;
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 12px;
+  min-height: 130px;
+  text-align: center;
+}
+.standby svg {
+  color: #6992b4;
+}
+.standby strong {
+  font-weight: 500;
+}
+.tags {
+  gap: 6px;
+  margin-top: 12px;
+}
+.tags span {
+  font-size: 12px;
+  background: #122d43;
+  color: #c1def6;
+  padding: 3px 8px;
+  border-radius: 5px;
+}
+.wall summary {
+  cursor: pointer;
+}
+.wall details p {
+  margin-top: 8px;
+}
+.openPanel {
+  display: inline-flex;
+  margin-top: 12px;
+  text-decoration: none;
+}
+.openPanel:hover {
+  text-decoration: underline;
+}
+.dock,
+.connection {
+  justify-content: space-between;
+  margin-top: 12px;
+}
+.connection {
+  margin-bottom: 10px;
+  overflow-wrap: anywhere;
+}
+.pair label {
+  flex-direction: column;
+  align-items: flex-start;
+}
+.dock .pair {
+  align-items: flex-end;
+}
+.pair input[type="password"] {
+  font: inherit;
+  width: 250px;
   max-width: 100%;
+}
+.dock [role="alert"] {
+  color: #ffd096;
+}
+@media (max-width: 540px) {
+  .pair label,
+  .pair input[type="password"],
+  .pair button {
+    width: 100%;
+  }
+  .pair button {
+    justify-content: center;
+  }
 }

@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, type Frame, type Transport } from "./stream";
 
-type Sample = { frame: Frame; received: number };
+type Sample = { id: string; frame: Frame; received: number };
 const lifetime = 2200;
 
 function validFrame(frame: Frame) {
@@ -9,88 +9,167 @@ function validFrame(frame: Frame) {
   return (
     (quality === undefined ||
       (quality != null &&
-        ["ok", "too_dark", "overexposed", "low_contrast", "low_light"].includes(quality.state) &&
+        ["ok", "too_dark", "overexposed", "low_contrast", "low_light"].includes(
+          quality.state,
+        ) &&
         Number.isInteger(quality.luma_median) &&
-        quality.luma_median >= 0 && quality.luma_median <= 255 &&
+        quality.luma_median >= 0 &&
+        quality.luma_median <= 255 &&
         typeof quality.enhanced === "boolean" &&
-        (quality.limited_view === undefined || typeof quality.limited_view === "boolean") &&
-        Number.isInteger(quality.rejected) && quality.rejected >= 0)) &&
+        (quality.limited_view === undefined ||
+          typeof quality.limited_view === "boolean") &&
+        Number.isInteger(quality.rejected) &&
+        quality.rejected >= 0)) &&
     frame?.origin === "upload" &&
-    frame.profile !== "demo" &&
+    ["segformer", "hog", "scene"].includes(frame.profile) &&
+    ["none", "estimated", "sensor", "stereo"].includes(frame.depth_kind) &&
+    typeof frame.source_id === "string" &&
+    Number.isInteger(frame.sequence) &&
+    Number.isInteger(frame.width) &&
+    frame.width > 0 &&
+    Number.isInteger(frame.height) &&
+    frame.height > 0 &&
     typeof frame.session_id === "string" &&
     Array.isArray(frame.objects) &&
-    frame.images?.rgb?.startsWith("data:image/") &&
+    frame.objects.every(
+      (o) =>
+        o &&
+        Array.isArray(o.bbox) &&
+        o.bbox.length === 4 &&
+        o.bbox.every(Number.isFinite) &&
+        Number.isFinite(o.score) &&
+        Number.isInteger(o.track_id) &&
+        typeof o.motion === "string" &&
+        typeof o.label === "string" &&
+        (o.distance_m == null || Number.isFinite(o.distance_m)),
+    ) &&
+    typeof frame.images?.rgb === "string" &&
+    Object.values(frame.images).every(
+      (value) =>
+        typeof value === "string" &&
+        /^data:image\/(?:png|jpeg|webp);base64,/.test(value),
+    ) &&
+    typeof frame.camera?.state === "string" &&
+    Number.isFinite(frame.camera?.dx_px) &&
+    Number.isFinite(frame.camera?.dy_px) &&
+    Number.isFinite(frame.diagnostics?.elapsed_ms) &&
+    typeof frame.diagnostics.device === "string" &&
     frame.camera &&
     frame.diagnostics
   );
 }
 
-export function useLive(request: Transport["request"], key: string) {
+export type Pair = { id: string; code: string };
+
+export function useLive(request: Transport["request"], pairs: Pair[]) {
   const [frames, setFrames] = useState<Sample[]>([]);
-  const [missing, setMissing] = useState(false);
+  const [missing, setMissing] = useState<string[]>([]);
+  // Keep the cursor even after the corresponding image has expired.
+  const cursors = useRef(
+    new Map<string, { session: string; sequence: number; received: number }>(),
+  );
+
   useEffect(() => {
+    function drop(id: string) {
+      setFrames((rows) => rows.filter((row) => row.id !== id));
+    }
+    function add(id: string, frame: Frame) {
+      const received = performance.now();
+      setFrames((rows) => {
+        const old = rows.find((row) => row.id === id);
+        if (
+          old &&
+          old.frame.session_id === frame.session_id &&
+          old.frame.sequence >= frame.sequence
+        )
+          return rows;
+        const sample = { id, frame, received };
+        if (old) return rows.map((row) => (row === old ? sample : row));
+        if (rows.length >= 12) return rows;
+        return [...rows, sample];
+      });
+    }
+    const channel =
+      typeof BroadcastChannel === "undefined"
+        ? undefined
+        : new BroadcastChannel("venom-vision-live-v1");
+    if (channel)
+      channel.onmessage = ({ data }) => {
+        if (typeof data?.session_id !== "string") return;
+        const id = "tab-" + data.session_id;
+        if (data.ended) drop(id);
+        else if (validFrame(data)) add(id, data);
+      };
+
+    // Each private feed has its own poll loop. Never mix viewer keys with
+    // broadcast session IDs or refresh a frozen frame on a repeated response.
     const abort = new AbortController();
-    const { signal } = abort;
-    const cache = new Map<string, Sample>();
-    let channel: BroadcastChannel | undefined;
-    function refresh() {
-      const now = performance.now();
-      for (const [id, value] of cache)
-        if (now - value.received > lifetime) cache.delete(id);
-      setFrames([...cache.values()]);
-    }
-    function add(frame: Frame) {
-      if (!validFrame(frame)) return;
-      const old = cache.get(frame.session_id);
-      if (old && old.frame.sequence >= frame.sequence) return;
-      if (!old && cache.size >= 4) return;
-      cache.set(frame.session_id, { frame, received: performance.now() });
-      refresh();
-    }
-    let timer: ReturnType<typeof setTimeout>;
-    async function read() {
+    const timers = new Map<string, ReturnType<typeof setTimeout>>();
+    async function read(pair: Pair) {
+      const { id, code } = pair;
+      let delay = 1500;
       try {
         const frame = await request<Frame>(api + "/view", {
           method: "POST",
           cache: "no-store",
-          signal,
+          signal: AbortSignal.any([abort.signal, AbortSignal.timeout(3500)]),
           redirect: "error",
-          headers: { "X-Vision-View": key },
+          headers: { "X-Vision-View": code },
         });
-        if (signal.aborted) return;
+        if (abort.signal.aborted) return;
         if (!validFrame(frame)) throw Error("frame");
-        setMissing(false);
-        add(frame);
-      } catch {
-        if (!signal.aborted) {
-          cache.clear();
-          refresh();
-          setMissing(true);
+        const last = cursors.current.get(id);
+        const received = performance.now();
+        if (
+          last?.session === frame.session_id &&
+          last.sequence >= frame.sequence
+        ) {
+          if (received - last.received > lifetime) throw Error("stale");
+          delay = 350;
+          return;
         }
+        cursors.current.set(id, {
+          session: frame.session_id,
+          sequence: frame.sequence,
+          received,
+        });
+        setMissing((ids) =>
+          ids.includes(id) ? ids.filter((item) => item !== id) : ids,
+        );
+        add(id, frame);
+        delay = 350;
+      } catch {
+        if (abort.signal.aborted) return;
+        drop(id);
+        setMissing((ids) => (ids.includes(id) ? ids : [...ids, id]));
       } finally {
-        if (!signal.aborted)
-          timer = setTimeout(() => void read(), cache.size ? 300 : 1500);
+        if (!abort.signal.aborted)
+          timers.set(
+            id,
+            setTimeout(() => void read(pair), delay),
+          );
       }
     }
-    if (key) void read();
-    else if (typeof BroadcastChannel !== "undefined") {
-      channel = new BroadcastChannel("venom-vision-live-v1");
-      channel.onmessage = ({ data }) => {
-        if (data?.ended) {
-          cache.delete(data.session_id);
-          refresh();
-        } else add(data);
-      };
-    }
+    pairs.forEach((pair) => void read(pair));
     const expiry = setInterval(() => {
-      if (cache.size) refresh();
-    }, 500);
+      const now = performance.now();
+      setFrames((rows) =>
+        rows.some((row) => now - row.received > lifetime)
+          ? rows.filter((row) => now - row.received <= lifetime)
+          : rows,
+      );
+    }, 250);
     return () => {
       abort.abort();
-      clearTimeout(timer);
+      timers.forEach((timer) => clearTimeout(timer));
       clearInterval(expiry);
       channel?.close();
     };
-  }, [key, request]);
-  return { frames, missing };
+  }, [pairs, request]);
+  function disconnect(id: string) {
+    cursors.current.delete(id);
+    setFrames((rows) => rows.filter((row) => row.id !== id));
+    setMissing((ids) => ids.filter((item) => item !== id));
+  }
+  return { frames, missing, disconnect };
 }
