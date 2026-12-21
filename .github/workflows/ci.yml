@@ -1,0 +1,42 @@
+name: Vision
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.14'
+      - run: python -m pip install '.[test]'
+      - run: python -m ruff check .
+      - run: python -m ruff format --check .
+      - run: python -m pytest -q tests --cov=venom_module_vision --cov-fail-under=90
+  panel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: mpieniak01/Venom
+          ref: b7797d605b0029b31d56c5426cb043997b1cc8c3
+          path: host
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          path: host/modules/venom-module-vision
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.0'
+      - run: npm ci --ignore-scripts
+        working-directory: host/web-next
+      - run: node_modules/.bin/playwright install --with-deps chromium --only-shell
+        working-directory: host/web-next
+      - run: node tests/web/panel.cjs
+        working-directory: host/modules/venom-module-vision

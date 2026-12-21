@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "module_id": "vision",
+  "display_name": "Venom Vision",
+  "backend": {
+    "router_import": "venom_module_vision.api.routes:router",
+    "module_api_version": "1.0.0",
+    "min_core_version": "1.12.0",
+    "data_policy": {
+      "storage_mode": "core_prefixed",
+      "mutation_guard": "core_environment_policy",
+      "state_files": []
+    }
+  },
+  "frontend": {
+    "nav_path": "/vision",
+    "feature_flag": "NEXT_PUBLIC_FEATURE_VISION",
+    "nav_label": "Venom Vision",
+    "nav_labels": {
+      "pl": "Venom Vision",
+      "en": "Venom Vision",
+      "de": "Venom Vision"
+    },
+    "component_import": "../../../modules/venom-module-vision/web-next/page"
+  },
+  "enabled_by_default": false
+}

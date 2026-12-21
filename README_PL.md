@@ -1,0 +1,49 @@
+# Venom Vision
+
+[Wyniki kamer i prace do wznowienia](docs/field-checks-pl.md)
+
+[English](README.md) · [Adaptery](docs/adapters.md) · [Modele](docs/models.md) · [Śledzenie](docs/motion.md) · [Wydajność](docs/performance.md) · [USB RGB + IR](docs/usb-ir.md) · [Pomiar z Questa](docs/calibration.md#native-quest-3-capture) · [Xiaomi](docs/providers.md#xiaomi-through-smart-life)
+
+Moduł rozpoznaje obiekty, dzieli obraz na obszary, analizuje głębię i uwzględnia ruch kamery. W symulacji można porównać do czterech źródeł, zatrzymać odtwarzanie i przechodzić klatka po klatce. Otwiera zdjęcia JPG i PNG oraz pliki MP4 i WebM obsługiwane przez przeglądarkę. Przeglądarka pobiera próbki co 200 ms nagrania i przesyła wybrane klatki do skonfigurowanego API Venoma.
+
+W zakładce **Symulacja i pliki** przyciski źródeł uruchamiają symulację. Dostępne są Xiaomi C500 Pro, USB RGB, USB RGB-D z podczerwienią, stereo Questa, Rider-Pi, Loona, zdekodowany obraz IP i nagrania. Adaptery przyjmują gotowe klatki w pamięci. Smart Life obsługuje obrót kamery, XR dostęp do kamer gogli, a moduły robotów odpowiadają za napęd. Vision nie wysyła poleceń ruchu.
+
+## Jakość obrazu i śledzenie
+
+Panel podaje medianę jasności w skali 0–255, stan oświetlenia, użycie korekcji i liczbę odrzuconych detekcji. Przy zbyt ciemnym lub prześwietlonym obrazie nie można potwierdzić nieobecności obiektów. Oryginalny obraz służy do pomiaru ruchu i głębi. Korekcja jasności dotyczy rozpoznawania i segmentacji.
+
+Przesunięcie ramki wymaga potwierdzenia zmianą treści obrazu. Przy jednej brakującej detekcji nieruchomy obiekt może odzyskać ID po porównaniu obu sąsiednich klatek. W czasie przerwy panel nie rysuje zastępczej ramki. Identyfikator ma znaczenie tylko w bieżącej sesji i nie potwierdza poprawności nazwy obiektu.
+
+## Uruchomienie
+
+1. Umieść repozytorium w `modules/venom-module-vision`. Użyj środowiska Venoma z Pythonem od 3.13 i zależnościami z `pyproject.toml`. Do analizy semantycznej potrzebne są dodatkowo grupa `models` i lokalne wagi opisane w dokumentacji modeli.
+2. Do istniejącej listy `API_OPTIONAL_MODULES` dopisz po przecinku `manifest:/home/ubuntu/venom/modules/venom-module-vision/module.json`. Przy innej lokalizacji dostosuj ścieżkę bezwzględną. Ustaw `NEXT_PUBLIC_FEATURE_VISION=true` przed przygotowaniem frontendu.
+3. W katalogu `web-next` głównego Venoma wykonaj `npm run prepare`, przebuduj frontend i przeładuj API zgodnie z procedurą hosta. Panel znajduje się pod `/vision`. Domyślnie moduł jest wyłączony.
+
+## Obraz na żywo
+
+Otwórz **Venom Vision → Na żywo** pod adresem `/vision`. Wybierz **Włącz Xiaomi**, aby użyć jedynej kamery z podglądem skonfigurowanym w Smart Life. Zatrzymaj ją w Vision lub opuść widok na żywo, aby zamknąć strumień. Widoczny panel co 15 sekund sprawdza ostatnie klatki w Venomie bez odpytywania urządzeń. Uśpienie Questa kończy udostępnianie. Po wybudzeniu wprowadź nowy kod.
+
+Nad siatką wybierz domyślny tryb obrazu, a na karcie źródła ustaw własny model lub wybierz tryb domyślny. Tryb surowy pomija w Vision analizę, wyznaczanie głębi i śledzenie. Opcja „Analiza · według źródła” respektuje model wskazany przez nadawcę. Ustawienie obejmuje wszystkie sesje danego źródła. API zapisuje wybór w `~/.config/venom/vision-live.json`. Pliki, zaufane automatyzacje i ustawienia na urządzeniach działają niezależnie.
+
+Aby skorzystać z istniejącego podglądu, w drugiej karcie tej samej przeglądarki, pod tym samym adresem Venoma, otwórz Smart Life, Pilota, Rider-Pi, Loonę lub Venom XR. Uruchom podgląd i naciśnij **Vision**. Panel pobiera klatki z istniejącego obrazu i wysyła po jednym JPEG do `POST /api/vision/v1/live`. Pozostałe karty tej samej witryny mogą odbierać wyniki przez BroadcastChannel. Zamknięcie podglądu lub wyłączenie Vision kończy udostępnianie. Samo otwarcie zakładki nie uruchamia kamer. Śledzenie w Xiaomi wymaga wyboru obiektu w Smart Life lub Pilocie. Gogle mają własną nakładkę XR. Ich przeglądarka nie współdzieli kart z PC.
+
+Siatka pokazuje najpierw aktywne obrazy. Mieści do 12 podglądów na żywo, w tym do czterech połączonych kodem. Pozostałe karty opisują obsługiwane kamery i ich możliwości. Możesz powiększyć obraz lub zaznaczyć **Tylko aktywne**. Gdy jedno źródło przestaje przesyłać nowe klatki, pozostałe nadal działają. W Venom XR 1.2 uruchom kamery gogli, wybierz **Udostępnij w Vision** i wpisz wyświetlony kod na PC w panelu tego samego serwera Venom. Panel pamięta kody tylko do zamknięcia widoku na żywo. Zatrzymanie kamer lub wyjście z ich ekranu kończy udostępnianie.
+
+Dla [USB, RTSP i pakietów](docs/providers.md) uruchom dostawcę z opcją `--remote`. Wprowadź tymczasowy kod podglądu na stronie `/vision`. API przechowuje ostatni udostępniony wynik w pamięci do 2,5 s. Odczyt przez `POST /api/vision/v1/view` wymaga nagłówka `X-Vision-View`. Analiza na żywo wymaga obrazu RGB. Profil automatyczny dobiera lokalny SegFormer, a przy braku wag używa HOG. Zmienna `VISION_DEVICE` obsługuje `auto`, `cpu` i `cuda`. Pomiar odległości przez stereo lub RGB-D wymaga [kalibracji](docs/calibration.md). Jeden obraz z WebXR nie wystarcza do pomiaru stereo.
+
+Reguły Smart Life mogą odbierać metadane od zaufanych dostawców. Ustaw wspólny, prywatny `VISION_AUTOMATION_TOKEN` o długości co najmniej 32 znaków ASCII w środowisku API i dostawcy USB, Xiaomi lub RTSP. Uruchom dostawcę z `--automation`. Zachowaj sekret poza przeglądarką. Podglądy paneli, symulacja i pliki nie uruchamiają reguł.
+
+## Jak odczytać wyniki
+
+- `demo` wykrywa kolorowe pola. Do zdjęć i filmów wybierz `segformer` albo `scene`. Profil `hog` wykrywa sylwetki ludzi. Profil `depth` szacuje głębię na podstawie pojedynczego obrazu.
+- Odległość w metrach wymaga wyrównanej mapy głębi albo skalibrowanej pary stereo. Brak pomiaru pozostawia pustą wartość. Kolory głębi z AI służą do porównań. W symulacji odległości dotyczą wyłącznie wygenerowanej sceny.
+- Identyfikator obiektu służy do kojarzenia kolejnych klatek w ramach jednej sesji. Utrata punktów odniesienia lub skok pozycji kamery przerywa śledzenie. Pole `center_offset` określa przesunięcie środka obiektu względem środka kadru.
+- Dodatkowe strumienie wymagają własnych znaczników czasu na wspólnym zegarze. Maksymalna różnica między nimi i obrazem RGB wynosi 35 ms. Parametry i ograniczenia udostępnia opis [API i testów](README.md).
+
+## Weryfikacja bez sprzętu
+
+W środowisku Venoma wykonaj w katalogu modułu `python -m pytest -q tests`. Zmienna `VISION_TEST_LOCAL_MODELS=1` wymusza sprawdzenie obu lokalnych modeli. Polecenie `python -m scripts.check_host` sprawdza rejestry Venoma i panel w Chromium z odizolowanym API. Wymaga zależności frontendu i FFmpeg z libvpx. Po zakończeniu zamyka tymczasowe API i zostawia podgląd w `test-results/panel.png`.
+
+
+Rozpoznawanie robotów porównuje obraz z lokalnymi wzorcami zapisanymi przez `save_reference(label, rgb, bbox)` w `~/.local/share/venom/vision/robots`. Wynik określa podobieństwo do zapisanego widoku. Samo dopasowanie nie potwierdza tożsamości urządzenia.

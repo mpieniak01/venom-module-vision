@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "venom-module-vision"
+version = "0.1.0"
+requires-python = ">=3.13"
+dependencies = ["fastapi>=0.115", "pydantic>=2.10", "numpy>=2", "opencv-python-headless>=4.10,<5", "pillow>=11"]
+
+[project.optional-dependencies]
+models = ["torch>=2.6", "transformers>=4.48", "safetensors>=0.5"]
+test = ["httpx>=0.28", "pytest>=8", "pytest-cov>=6", "ruff>=0.11", "uvicorn>=0.34"]
+
+[tool.setuptools.packages.find]
+include = ["venom_module_vision*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
