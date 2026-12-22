@@ -312,81 +312,131 @@ type PanelProps = Transport & {
   startCamera?: typeof import("@/lib/optional-modules/vision-stream").startVisionStream;
 };
 
-function WifiCamera({ startCamera, request, language }: Readonly<PanelProps>) {
-  const t = translate(language);
-  const [running, setRunning] = useState(false);
+type WifiPreview = { entity_id: string; active: boolean };
+type WifiConnection = { entity_id: string; existingOnly: boolean };
+
+function useWifiCamera(
+  { startCamera, request }: PanelProps,
+  checked: string,
+  receiving: boolean,
+) {
+  const [cameras, setCameras] = useState<WifiPreview[]>([]);
+  const [connection, setConnection] = useState<WifiConnection>();
+  const [ready, setReady] = useState(false);
   const [message, setMessage] = useState<
     "loading" | "wifiFailed" | "wifiMultiple" | "wifiStale" | "received"
   >();
+  const image = useRef<HTMLImageElement>(null);
+  const disabled = useRef(false);
+  const receivingRef = useRef(receiving);
+  const previewRef = useRef({ connection, ready });
+  useEffect(() => { receivingRef.current = receiving; }, [receiving]);
   useEffect(() => {
-    if (!running || !startCamera) return;
+    previewRef.current = { connection, ready };
+  }, [connection, ready]);
+
+  useEffect(() => {
+    if (!startCamera) return;
     const controller = new AbortController();
-    const image = new Image();
-    let stop: (() => void) | undefined;
-    const fail = () => {
-      if (controller.signal.aborted) return;
-      setMessage("wifiFailed");
-      setRunning(false);
-    };
-    const timeout = window.setTimeout(fail, 20000);
-    image.onerror = fail;
-    request<{ entity_id: string; camera_live: boolean }[]>(
-      "/api/v1/smart-home/devices",
-      { signal: controller.signal, cache: "no-store" },
-    )
+    request<WifiPreview[]>("/api/v1/smart-home/camera-previews", {
+      signal: controller.signal,
+      cache: "no-store",
+    })
       .then((devices) => {
         if (controller.signal.aborted) return;
-        const cameras = devices.filter(
-          (d) =>
-            d.camera_live &&
-            /^(camera|switch)\.[a-z0-9_]{1,100}$/.test(d.entity_id),
+        const configured = devices.filter((d) =>
+          /^(camera|switch)\.[a-z0-9_]{1,100}$/.test(d.entity_id),
         );
-        if (cameras.length !== 1) {
-          setMessage(cameras.length ? "wifiMultiple" : "wifiFailed");
-          setRunning(false);
+        setCameras(configured);
+        const active = configured.filter((d) => d.active);
+        const preview = previewRef.current;
+        if (preview.ready && preview.connection &&
+            !active.some((d) => d.entity_id === preview.connection?.entity_id)) {
+          setReady(false);
+          setConnection(undefined);
+          setMessage("wifiFailed");
           return;
         }
-        image.src =
-          "/api/v1/smart-home/devices/" +
-          cameras[0].entity_id +
-          "/camera-analysis/live";
-        stop = startCamera({
-          source: "xiaomi",
-          getFrame: () => image,
-          onResult: (result) => {
-            if (controller.signal.aborted) return;
-            if (result) {
-              window.clearTimeout(timeout);
-              setMessage("received");
-            } else setMessage((old) => (old === "loading" ? old : "wifiStale"));
-          },
-        });
+        if (!disabled.current && !receivingRef.current && active.length === 1) {
+          setConnection((old) =>
+            old ?? { entity_id: active[0].entity_id, existingOnly: true },
+          );
+        }
       })
-      .catch(fail);
+      .catch(() => {
+        if (!controller.signal.aborted) setCameras([]);
+      });
+    return () => controller.abort();
+  }, [checked, request, startCamera]);
+
+  useEffect(() => {
+    if (!connection || !startCamera) return;
+    setReady(false);
+    setMessage("loading");
+    let active = true;
+    const element = image.current;
+    const monitor = window.setInterval(() => {
+      if (element?.naturalWidth && element.naturalHeight) setReady(true);
+    }, 100);
+    const timeout = window.setTimeout(() => {
+      if (!element?.naturalWidth) {
+        setMessage("wifiFailed");
+        setConnection(undefined);
+      }
+    }, 20000);
+    const stop = startCamera({
+      source: "xiaomi",
+      getFrame: () => image.current,
+      onResult: (result) => {
+        if (!active) return;
+        if (result) setMessage("received");
+        else setMessage((old) =>
+          old === "received" ? "wifiStale" : old,
+        );
+      },
+    });
     return () => {
-      controller.abort();
+      active = false;
+      window.clearInterval(monitor);
       window.clearTimeout(timeout);
-      stop?.();
-      image.onerror = null;
-      image.removeAttribute("src");
+      stop();
+      element?.removeAttribute("src");
     };
-  }, [running, request, startCamera]);
-  return (
-    <div className={styles.connection}>
-      <button
-        type="button"
-        aria-pressed={running}
-        onClick={() => {
-          setMessage(running ? undefined : "loading");
-          setRunning(!running);
-        }}
-      >
-        <Wifi size={16} /> {t(running ? "wifiStop" : "wifiStart")}
-      </button>
-      <small role="status">{message && t(message)}</small>
-    </div>
-  );
+  }, [connection, startCamera]);
+
+  function toggle() {
+    if (connection) {
+      disabled.current = true;
+      setConnection(undefined);
+      setReady(false);
+      setMessage(undefined);
+    } else if (cameras.length === 1) {
+      disabled.current = false;
+      setConnection({ entity_id: cameras[0].entity_id, existingOnly: false });
+    } else {
+      setMessage(cameras.length ? "wifiMultiple" : "wifiFailed");
+    }
+  }
+
+  const url = connection
+    ? "/api/v1/smart-home/devices/" + connection.entity_id +
+      "/camera-analysis/live" + (connection.existingOnly ? "?existing_only=true" : "")
+    : undefined;
+  return {
+    url,
+    image,
+    ready: ready && !!connection,
+    message,
+    toggle,
+    loaded: () => setReady(true),
+    failed: () => {
+      setMessage("wifiFailed");
+      setReady(false);
+      setConnection(undefined);
+    },
+  };
 }
+
 type WorkspaceProps = PanelProps & {
   catalog: Catalog;
   refresh: () => void;
@@ -464,11 +514,23 @@ function LiveViews({
       document.removeEventListener("visibilitychange", update);
     };
   }, [refresh]);
+  const wifi = useWifiCamera(
+    { startCamera, request, language, uuid },
+    checked,
+    frames.some(({ frame }) => frame.source_id === "xiaomi"),
+  );
+  if (wifi.ready) recent.add("xiaomi");
   const feeds = frames.flatMap(({ frame, id }) => {
     const source = sources.find((item) => item.id === frame.source_id);
     return source ? [{ source, frame, id }] : [];
   });
-  const selected = feeds.find((row) => row.id === focus);
+  const wifiId = "wifi-xiaomi";
+  const xiaomiFeed = wifi.url ? feeds.find((row) => row.source.id === "xiaomi") : undefined;
+  const displayedFeeds = feeds.map((row) =>
+    row === xiaomiFeed ? { ...row, id: wifiId } : row,
+  );
+  const selected = displayedFeeds.find((row) => row.id === focus);
+
   const models = catalog.models.filter(
     (model) =>
       model.available &&
@@ -533,15 +595,21 @@ function LiveViews({
       </label>
     );
   }
-  const slots: { source: Source; frame?: Frame; id: string }[] = selected
-    ? [selected]
-    : [
-        ...feeds,
-        ...sources
-          .filter((item) => !onlyLive || recent.has(item.id))
-          .filter((item) => !feeds.some((row) => row.source.id === item.id))
-          .map((source) => ({ source, id: "idle-" + source.id })),
-      ];
+  const allSlots: { source: Source; frame?: Frame; id: string }[] = [
+    ...displayedFeeds,
+    ...sources
+      .filter((item) => !onlyLive || recent.has(item.id) || (item.id === "xiaomi" && wifi.url))
+      .filter((item) => !feeds.some((row) => row.source.id === item.id))
+      .map((source) => ({
+        source,
+        id: source.id === "xiaomi" && wifi.url ? wifiId : "idle-" + source.id,
+      })),
+  ];
+  const slots = selected
+    ? allSlots.filter((slot) => slot.id === selected.id || (wifi.url && slot.id === wifiId))
+    : allSlots;
+  const activeCount = feeds.length + Number(wifi.ready && !xiaomiFeed);
+
 
   return (
     <>
@@ -549,7 +617,7 @@ function LiveViews({
         <header>
           <h2>
             <Video size={18} />
-            {t("active")} · {feeds.length}
+            {t("active")} · {activeCount}
           </h2>
           <span>
             {t("recent")} · {catalog.recent_sources ? recent.size : "—"}
@@ -576,7 +644,12 @@ function LiveViews({
         {saveError && <p role="alert">{t("saveFailure")}</p>}
         <div className={styles.dock}>
           {startCamera && (
-            <WifiCamera {...{ startCamera, request, language, uuid }} />
+            <div className={styles.connection}>
+              <button type="button" aria-pressed={!!wifi.url} onClick={wifi.toggle}>
+                <Wifi size={16} /> {t(wifi.url ? "wifiStop" : "wifiStart")}
+              </button>
+              <small role="status">{wifi.message && t(wifi.message)}</small>
+            </div>
           )}
           {pairs.length < 4 && (
             <form
@@ -634,7 +707,7 @@ function LiveViews({
           );
         })}
       </section>
-      {!feeds.length && <p role="status">{t("waiting")}</p>}
+      {!activeCount && <p role="status">{t("waiting")}</p>}
       <div
         className={styles.wall}
         data-focus={!!selected}
@@ -643,15 +716,19 @@ function LiveViews({
         {slots.map(({ source, frame, id }) => {
           const Icon = icons[source.id as keyof typeof icons] ?? Camera;
           const href = routes[source.id];
-          const same = feeds.filter((feed) => feed.source.id === source.id);
+          const same = displayedFeeds.filter((feed) => feed.source.id === source.id);
+          const localWifi = id === wifiId;
+          const live = !!frame || (localWifi && wifi.ready);
+          const hidden = !!selected && selected.id !== id;
           const info = capabilities(source, t);
           return (
             <article
               className={styles.card}
               key={id}
-              data-slot={source.id}
+              data-slot={hidden ? undefined : source.id}
               data-effective={frame?.profile}
-              data-live={frame && source.id}
+              data-live={!hidden && live ? source.id : undefined}
+              style={hidden ? { display: "none" } : undefined}
             >
               <header>
                 <h2>
@@ -661,9 +738,23 @@ function LiveViews({
                     ? " · " + (same.findIndex((feed) => feed.id === id) + 1)
                     : ""}
                 </h2>
-                {frame && <span className={styles.onAir}>{t("live")}</span>}
+                {live && <span className={styles.onAir}>{t("live")}</span>}
               </header>
               {source.id==="rider"&&riderMode?riderMode(catalog.rider_owner,refresh):mode(source.id, source.name)}
+              {localWifi && (
+                <div className={styles.scene} style={frame || !wifi.ready ? { display: "none" } : undefined}>
+                  <div className={styles.viewport}>
+                    {/* eslint-disable-next-line @next/next/no-img-element -- shared multipart JPEG preview */}
+                    <img
+                      ref={wifi.image}
+                      src={wifi.url}
+                      alt={source.name}
+                      onLoad={wifi.loaded}
+                      onError={wifi.failed}
+                    />
+                  </div>
+                </div>
+              )}
               {frame ? (
                 <>
                   <Viewer frame={frame} t={t} />
@@ -683,6 +774,8 @@ function LiveViews({
                   </div>
                   {frame.profile !== "raw" && <Results frame={frame} t={t} />}
                 </>
+              ) : localWifi && wifi.ready ? (
+                <small className={styles.connection}>{t("wifiStale")}</small>
               ) : (
                 <div className={styles.standby}>
                   <Icon size={29} strokeWidth={1.5} />
