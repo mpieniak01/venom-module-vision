@@ -151,6 +151,8 @@ async function run() {
     let fail = false;
     let disconnectQuest = false;
     let freezeDepth = false;
+    let sharedPreviewActive = false;
+    const previewRequests = [];
     let seq = 0;
     await page.route("**/*", async (route) => {
       const req = route.request();
@@ -161,19 +163,22 @@ async function run() {
         else status.live_profiles[source] = profile;
         return route.fulfill({ json: status.live_profiles });
       }
-      if (!origin && req.url() === base + "/api/v1/smart-home/devices")
+      if (!origin && req.url() === base + "/api/v1/smart-home/camera-previews")
         return route.fulfill({
-          json: [{ entity_id: "switch.camera", camera_live: true }],
+          json: [{ entity_id: "switch.camera", active: sharedPreviewActive }],
         });
       if (
         !origin &&
-        req.url() ===
-          base + "/api/v1/smart-home/devices/switch.camera/camera-analysis/live"
-      )
+        req.url().startsWith(
+          base + "/api/v1/smart-home/devices/switch.camera/camera-analysis/live",
+        )
+      ) {
+        previewRequests.push(req.url());
         return route.fulfill({
           contentType: "image/png",
           body: Buffer.from(img.split(",")[1], "base64"),
         });
+      }
       if (req.url() === base + "/")
         return route.fulfill({
           contentType: "text/html",
@@ -268,10 +273,26 @@ async function run() {
         );
       }
       assert.equal(await page.evaluate(() => !!window.cameraImage), false);
-      await click("Włącz Xiaomi");
+      assert.equal(previewRequests.length, 0);
+      sharedPreviewActive = true;
+      await page.waitForTimeout(1100);
+      await click("Odśwież status");
       await page.waitForFunction(
         () => window.cameraImage?.naturalWidth === 320,
       );
+      await page.getByRole("heading", { name: "Aktywne podglądy · 1" }).waitFor();
+      assert.equal(previewRequests.length, 1);
+      assert(previewRequests[0].endsWith("?existing_only=true"));
+      await click("Zatrzymaj Xiaomi w Vision");
+      await page.waitForFunction(
+        () => window.cameraStopped && !window.cameraImage.hasAttribute("src"),
+      );
+      await click("Otwórz podgląd Xiaomi");
+      await page.waitForFunction(
+        () => window.cameraImage?.naturalWidth === 320,
+      );
+      assert.equal(previewRequests.length, 2);
+      assert(previewRequests[1].endsWith("/camera-analysis/live"));
       await click("Zatrzymaj Xiaomi w Vision");
       await page.waitForFunction(
         () => window.cameraStopped && !window.cameraImage.hasAttribute("src"),

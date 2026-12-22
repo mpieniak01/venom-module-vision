@@ -26,20 +26,20 @@ const messages = {
     "Simulation und Dateien",
   ],
   liveHint: [
-    "Włącz Xiaomi tutaj. Dla Questa wybierz w goglach „Udostępnij w Vision” i wpisz poniżej kod. Ustawienia podglądu obowiązują wszystkich widzów od następnej klatki.",
-    "Start Xiaomi here. For Quest, select “Share with Vision” in the headset and enter the code below. Preview settings apply to all viewers from the next frame.",
-    "Xiaomi hier starten. Im Quest „In Vision teilen“ wählen und unten den Code eingeben. Die Vorschau gilt ab dem nächsten Bild für alle Zuschauer.",
+    "Otwórz tutaj podgląd Xiaomi. Dla Questa wybierz w goglach „Udostępnij w Vision” i wpisz poniżej kod. Ustawienia podglądu obowiązują wszystkich widzów od następnej klatki.",
+    "Open the Xiaomi preview here. For Quest, select “Share with Vision” in the headset and enter the code below. Preview settings apply to all viewers from the next frame.",
+    "Xiaomi-Vorschau hier öffnen. Im Quest „In Vision teilen“ wählen und unten den Code eingeben. Die Vorschau gilt ab dem nächsten Bild für alle Zuschauer.",
   ],
-  wifiStart: ["Włącz Xiaomi", "Start Xiaomi", "Xiaomi starten"],
+  wifiStart: ["Otwórz podgląd Xiaomi", "Open Xiaomi preview", "Xiaomi-Vorschau öffnen"],
   wifiStop: [
     "Zatrzymaj Xiaomi w Vision",
     "Stop Xiaomi in Vision",
     "Xiaomi in Vision stoppen",
   ],
   wifiFailed: [
-    "Brak obrazu lub analizy. Sprawdź kamerę i konfigurację Smart Life.",
-    "No video or analysis. Check camera and Smart Life settings.",
-    "Kein Bild oder keine Analyse. Kamera und Smart Life prüfen.",
+    "Brak obrazu z Xiaomi. Sprawdź kamerę i konfigurację Smart Life.",
+    "No Xiaomi video. Check camera and Smart Life settings.",
+    "Kein Xiaomi-Bild. Kamera und Smart Life prüfen.",
   ],
   wifiMultiple: [
     "Kilka kamer Wi-Fi. Wybierz źródło w Smart Life.",
@@ -71,9 +71,9 @@ const messages = {
     "Vorschau in diesem Tab nicht freigegeben",
   ],
   passive: [
-    "Status pochodzi z Venoma. Kamery włączone poza Vision mogą być tu niewidoczne.",
-    "Status comes from Venom. Cameras running outside Vision may not appear here.",
-    "Status von Venom. Kameras außerhalb von Vision sind hier eventuell nicht sichtbar.",
+    "Status pochodzi z Venoma. Aktywny podgląd Xiaomi w Smart Life jest wykrywany automatycznie.",
+    "Status comes from Venom. Active Xiaomi previews in Smart Life are detected automatically.",
+    "Status von Venom. Aktive Xiaomi-Vorschauen in Smart Life werden automatisch erkannt.",
   ],
   open: ["Otwórz panel", "Open panel", "Panel öffnen"],
   provider: [
