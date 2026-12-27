@@ -252,3 +252,28 @@ def test_tracked_candidate_provider(monkeypatch):
         ).kind
         == "camera_unavailable"
     )
+
+
+def test_real_w1_memory_loss_to_handoff():
+    from venom_module_vision.object_memory import ObjectMemory
+
+    memory = ObjectMemory(
+        source_id="rider", session_id="s", epoch="epoch", profile="segformer"
+    )
+    (seed,) = memory.update(
+        sequence=1,
+        captured_ms=900,
+        quality="good",
+        objects=[{"label": "box", "track_id": 7, "bbox": [0, 0, 30, 30], "score": 0.9}],
+    )
+    target = Target.from_memory(seed, zone="A", host_seen_ms=900)
+    (missing,) = memory.update(sequence=2, captured_ms=1000, quality="good", objects=[])
+    loss = Loss.from_memory(target, missing, host_loss_ms=1000)
+    assert loss.kind == "target_unobserved"
+    policy = Handoff(loss, deadline_ms=3000, max_age_ms=500)
+    decision = policy.step(1180, evidence())
+    assert decision.instance_id == seed["instance_id"] and decision.action == "CONFIRM"
+    (stale,) = memory.snapshot(at_ms=1100)
+    assert (
+        Loss.from_memory(target, stale, host_loss_ms=1100).kind == "camera_unavailable"
+    )
