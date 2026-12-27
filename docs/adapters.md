@@ -40,3 +40,7 @@ The session key includes the camera session, transport epoch and pipeline revisi
 ## Replay
 
 Write `packet.model_dump_json()` followed by a newline for each frame. Keep one source and session per stream and use strictly increasing sequence numbers and timestamps. The iterator assigns the recording source and a fresh caller-selected session. A line with no RGB payload is rejected, so a recorded frame cannot silently turn into a generated demo. Validation of the decoded image happens when the packet enters the analysis pipeline.
+
+For native Rider and Loona observation exports with uncertain capture time, use
+[offline tabletop calibration](observation-replay.md). This separate reader keeps
+the original JPEG digest and time domain without fabricating a Packet timestamp.

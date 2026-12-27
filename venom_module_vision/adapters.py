@@ -190,12 +190,18 @@ def rider(
     )
 
 
-def replay(stream: BinaryIO, *, session_id: str) -> Iterator[Packet]:
-    """Stream one recorded sequence. Each line is a Packet with actual image data."""
-    previous = None
+def records(stream: BinaryIO) -> Iterator[bytes]:
+    """Read bounded JSONL records without accepting paths or network targets."""
     while line := stream.readline(MAX_BODY + 1):
         if len(line) > MAX_BODY:
             raise ValueError("record_too_large")
+        yield line
+
+
+def replay(stream: BinaryIO, *, session_id: str) -> Iterator[Packet]:
+    """Stream one recorded sequence. Each line is a Packet with actual image data."""
+    previous = None
+    for line in records(stream):
         sample = Packet.model_validate_json(line)
         sample.validate_source(SOURCES)
         if not sample.rgb:
