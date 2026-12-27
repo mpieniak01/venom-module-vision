@@ -20,14 +20,15 @@ def benchmark(
     profile: str = "demo",
     warmup: int = 1,
     device: str | None = None,
+    object_memory: bool = False,
 ) -> dict:
     """Serialize round-robin packets, without sleeping or acquiring any devices."""
     if not 1 <= count <= len(SOURCES) or frames < 1 or warmup < 0:
         raise ValueError("Invalid source count or frame count")
-    pipe = Pipeline(device=device)
+    pipe = Pipeline(device=device, object_memory=object_memory)
     source_ids = list(SOURCES)[:count]
 
-    def process(i: int, source_id: str) -> None:
+    def process(i: int, source_id: str) -> float:
         packet = Packet(
             source_id=source_id,
             session_id="bench",
@@ -35,7 +36,7 @@ def benchmark(
             captured_ms=i * 100,
             profile=profile,
         )
-        pipe.analyze(packet)
+        return pipe.analyze(packet)["diagnostics"]["inference_ms"]
 
     for i in range(warmup):
         for source_id in source_ids:
@@ -45,17 +46,19 @@ def benchmark(
 
         torch.cuda.reset_peak_memory_stats()
     samples = []
+    inference = []
     cpu_start = time.process_time()
     start = time.perf_counter()
     for i in range(warmup, warmup + frames):
         for source_id in source_ids:
             tick = time.perf_counter()
-            process(i, source_id)
+            inference.append(process(i, source_id))
             samples.append(1000 * (time.perf_counter() - tick))
     elapsed = time.perf_counter() - start
     cpu_seconds = time.process_time() - cpu_start
     peak_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     p50, p95 = np.percentile(samples, (50, 95))
+    inference_p50, inference_p95 = np.percentile(inference, (50, 95))
     gpu = {}
     if pipe.engine.device == "cuda":
         import torch
@@ -68,6 +71,9 @@ def benchmark(
         **pipe.engine.diagnostics(),
         **gpu,
         "profile": profile,
+        "object_memory": object_memory,
+        "inference_p50_ms": round(float(inference_p50), 3),
+        "inference_p95_ms": round(float(inference_p95), 3),
         "sources": count,
         "frames": len(samples),
         "warmup_per_source": warmup,
@@ -101,12 +107,20 @@ def main(argv=None):
     profiles = [entry["id"] for entry in Engine().catalog() if entry["available"]]
     parser.add_argument("--profile", default="demo", choices=profiles)
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"))
+    parser.add_argument("--object-memory", action="store_true")
     args = parser.parse_args(argv)
     if args.frames < 1 or args.warmup < 0:
         parser.error("Use --frames >= 1 and --warmup >= 0")
     cv2.setNumThreads(2)
     results = [
-        benchmark(count, args.frames, args.profile, args.warmup, args.device)
+        benchmark(
+            count,
+            args.frames,
+            args.profile,
+            args.warmup,
+            args.device,
+            args.object_memory,
+        )
         for count in args.sources
     ]
     print(
