@@ -10,11 +10,26 @@ from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
 
+from .handoff_features import MIN_PLAUSIBLE_APPEARANCE
+from .object_memory import FRESH_MS
 from .sources import Contract, Millis
 
 Zone = Literal["A", "B", "C"]
-Name = Annotated[str, Field(min_length=1, max_length=256)]
+Name = Annotated[str, Field(min_length=1, max_length=256, pattern=r"\S")]
 Unit = Annotated[float, Field(ge=0, le=1)]
+
+
+class MemoryStamp(Contract):
+    """Last confirmation in W1 capture time, separate from the host clock."""
+
+    profile: Name
+    track_id: Annotated[int, Field(ge=1)] | Name
+    last_sequence: int = Field(ge=1)
+    last_seen_ms: Millis
+
+    @classmethod
+    def from_memory(cls, row: dict):
+        return cls.model_validate({key: row.get(key) for key in cls.model_fields})
 
 
 class Target(Contract):
@@ -24,6 +39,7 @@ class Target(Contract):
     track_id: Name
     zone: Zone
     last_seen_ms: Millis
+    memory_stamp: MemoryStamp | None = None
 
     @classmethod
     def from_memory(cls, row: dict, *, zone: Zone, host_seen_ms: float):
@@ -37,6 +53,7 @@ class Target(Contract):
             track_id=str(row["track_id"]),
             zone=zone,
             last_seen_ms=host_seen_ms,
+            memory_stamp=MemoryStamp.from_memory(row),
         )
 
 
@@ -60,6 +77,9 @@ class Loss(Contract):
             or row["instance_id"] != target.instance_id
             or row["epoch"] != target.epoch
             or row["session_id"] != target.session_id
+            or target.memory_stamp is None
+            or MemoryStamp.from_memory(row) != target.memory_stamp
+            or str(row["track_id"]) != target.track_id
         ):
             raise ValueError("loss must refer to the same memory instance")
         if row["status"] == "unobserved":
@@ -150,9 +170,9 @@ class Handoff:
     ):
         if not loss.lost_ms < deadline_ms or not 0 < max_age_ms <= 1000:
             raise ValueError("invalid research window")
-        if not 0 <= min_zone_step_ms or not 0 <= analysis_cost:
+        if min_zone_step_ms < 0 or analysis_cost < 0:
             raise ValueError("invalid research thresholds")
-        if not 1 <= max_evidence <= 1024:
+        if type(max_evidence) is not int or not 1 <= max_evidence <= 1024:
             raise ValueError("invalid evidence bound")
         if not all(map(isfinite, (deadline_ms, min_zone_step_ms, analysis_cost))):
             raise ValueError("nonfinite research threshold")
@@ -173,11 +193,11 @@ class Handoff:
         exp = frame.exposure
         if not exp or not frame.calibrated or frame.quality != "good":
             return "unqualified_evidence"
-        if frame.received_ms > now or exp.min_ms < self.loss.lost_ms:
+        if exp.min_ms < self.loss.lost_ms:
             return "outside_loss_window"
         if now - exp.min_ms > self.max_age_ms or (
             frame.age_floor_ms is not None
-            and frame.age_floor_ms > frame.received_ms - exp.min_ms
+            and exp.max_ms > frame.received_ms - frame.age_floor_ms
         ):
             return "stale_or_inconsistent_exposure"
         if frame.zone is None or frame.track_id is None:
@@ -191,8 +211,10 @@ class Handoff:
             return "unavailable_candidate_features"
         if features.candidate_count != 1:
             return "ambiguous_or_missing_candidate"
-        if features.appearance_match < 0.85 or (
-            features.appearance_match - features.competitor_match < 0.15
+        if (
+            features.appearance_match < 0.85
+            or features.competitor_match >= MIN_PLAUSIBLE_APPEARANCE
+            or features.appearance_match - features.competitor_match < 0.15
         ):
             return "appearance_not_unique"
         # IDs are meaningful only in their local camera. After interruption
@@ -211,10 +233,16 @@ class Handoff:
         origins = ()
         if now_ms > self.deadline_ms:
             reason, action = "deadline", "ABSTAIN"
+        elif self.loss.kind != "target_unobserved":
+            reason, action = self.loss.kind, "ABSTAIN"
+        elif self.loss.lost_ms - self.loss.target.last_seen_ms > FRESH_MS:
+            reason, action = "stale_target", "ABSTAIN"
         elif len(self._seen) >= self.max_evidence:
             reason, action = "evidence_limit", "ABSTAIN"
         elif frame is None:
             reason, action = "awaiting_evidence", "WAIT"
+        elif frame.received_ms > now_ms:
+            reason, action = "outside_loss_window", "WAIT"
         elif frame.origin_id in self._seen:
             reason, action = "duplicate_evidence", "WAIT"
         else:

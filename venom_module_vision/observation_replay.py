@@ -53,12 +53,12 @@ class Native(Contract):
             "pipeline_revision",
             "clock",
             "time_kind",
+            "profile",
         )
         return (
             all(getattr(self, k) == getattr(previous, k) for k in fields)
             and self.sequence > previous.sequence
             and self.received_ms >= previous.received_ms
-            and self.frame_id != previous.frame_id
         )
 
 
@@ -147,14 +147,20 @@ def replay(
     timing = Timing()
     previous = None
     seen = set()
+    frame_ids = set()
     x, y, w, h = table.marker_xywh
     for line in records(stream):
         sample = Sample.model_validate_json(line)
         obs = sample.observation
-        if (previous and not obs.follows(previous)) or obs.origin_id in seen:
+        if (
+            (previous and not obs.follows(previous))
+            or obs.origin_id in seen
+            or obs.frame_id in frame_ids
+        ):
             raise ValueError("record_discontinuity")
         previous = obs
         seen.add(obs.origin_id)
+        frame_ids.add(obs.frame_id)
         rgb = sample.pixels(table)
         start = perf_counter_ns()
         code = read_marker(rgb[y : y + h, x : x + w])
@@ -169,6 +175,7 @@ def replay(
             obs.quality != "poor"
             and not diagnostics["limited_view"]
             and diagnostics["state"] != "low_contrast"
+            and (candidate_provider is None or diagnostics["state"] == "ok")
         )
         zone = None
         if not exposure:

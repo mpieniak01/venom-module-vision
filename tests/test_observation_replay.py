@@ -200,6 +200,7 @@ def test_loona_publication_upper_bound_and_missing_pose():
     [
         ({"code": 40}, "record_discontinuity"),
         ({"epoch": "2"}, "record_discontinuity"),
+        ({"profile": "other"}, "record_discontinuity"),
         ({"seq": 1}, "record_discontinuity"),
         ({"source_ms": 90000}, "inconsistent_capture_clock"),
         ({"source_ms": 49000}, "time_reversal"),
@@ -278,3 +279,70 @@ def test_candidate_enrichment_respects_calibration():
         replay(lines(record), cfg, **(args | {"candidate_provider": lambda *_: []}))
     )
     assert out["reason"] == "uncertain_zone" and out["observation"]["zone"] is None
+
+
+def test_nonconsecutive_frame_id_replay():
+    cfg = setup()
+    stream = lines(
+        sample(cfg),
+        sample(cfg, code=41, seq=2, source_ms=50050, received_ms=1130),
+        sample(cfg, code=42, seq=3, source_ms=50100, received_ms=1180, frame_id="f1"),
+    )
+    with pytest.raises(ValueError, match="record_discontinuity"):
+        list(replay(stream, cfg))
+
+
+def test_low_light_cannot_promote_a_handoff_candidate():
+    from venom_module_vision.frames import decode
+    from venom_module_vision.handoff_features import Reference
+    from venom_module_vision.quality import prepare
+
+    cfg = setup("loona")
+    record = sample(cfg)
+    rgb = decode(record["jpeg"], "rgb")
+    rgb[20:] = np.random.default_rng(42).integers(
+        18, 76, rgb[20:].shape, dtype=np.uint8
+    )
+    record["jpeg"] = encoded(rgb, jpeg=True)
+    record["observation"]["origin_id"] = sha256(b64decode(record["jpeg"])).hexdigest()
+    rgb = decode(record["jpeg"], "rgb")
+    assert prepare(rgb)[1]["state"] == "low_light"
+    ref = Reference.enroll(
+        label="box",
+        rgb=rgb,
+        bbox=[220, 50, 266, 106],
+        distinguishing_bbox=[2, 2, 38, 43],
+    )
+    output = next(
+        replay(
+            lines(record),
+            cfg,
+            candidate_provider=lambda *_: pytest.fail("low light"),
+            reference=ref,
+            model_version="test",
+        )
+    )
+    assert output["reason"] == "poor_view"
+    assert output["observation"]["quality"] == "poor"
+    assert not output["observation"]["features"]
+
+
+@pytest.mark.parametrize(
+    "bbox",
+    [
+        [24, 30, 96, 101],  # Both ends in A, but marker inside the edge.
+        [122, 30, 172, 101],  # Left endpoint exactly on B's inner margin.
+        [90, 30, 145, 101],  # Crosses A and B.
+    ],
+)
+def test_uncertain_ground_contact_cannot_assign_zone(bbox):
+    from venom_module_vision.handoff_features import Reference, enrich_observation
+
+    cfg = setup(marker_xywh=(28, 96, 64, 16))
+    rgb = np.random.default_rng(42).integers(0, 256, (160, 320, 3), dtype=np.uint8)
+    obj = {"label": "box", "track_id": 1, "bbox": bbox}
+    ref = Reference.enroll(
+        label="box", rgb=rgb, bbox=bbox, distinguishing_bbox=[3, 3, 33, 33]
+    )
+    result = enrich_observation(rgb, {}, "uncertain_zone", cfg.table, [obj], ref)
+    assert result["zone"] is None

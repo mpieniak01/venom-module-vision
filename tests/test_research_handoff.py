@@ -30,6 +30,9 @@ def memory_row(status="observed"):
         "instance_id": "instance-1",
         "track_id": 17,
         "status": status,
+        "profile": "segformer",
+        "last_seen_ms": 40000,
+        "last_sequence": 1,
     }
 
 
@@ -64,7 +67,10 @@ def evidence(**changes):
 
 def test_memory_loss_and_missing_frame():
     seed = Target.from_memory(memory_row(), zone="A", host_seen_ms=900)
-    assert seed == target()
+    assert seed.model_dump(exclude={"memory_stamp"}) == target().model_dump(
+        exclude={"memory_stamp"}
+    )
+    assert seed.memory_stamp.last_seen_ms == 40000
     for row, kind in [
         (memory_row("unobserved"), "target_unobserved"),
         (memory_row("unknown"), "target_uncertain"),
@@ -184,6 +190,8 @@ def test_research_bounds_and_bad_clock():
         {"min_zone_step_ms": -1},
         {"analysis_cost": -1},
         {"max_evidence": 0},
+        {"max_evidence": 1.5},
+        {"max_evidence": True},
         {"deadline_ms": float("inf")},
     ):
         with pytest.raises(ValueError):
@@ -247,7 +255,7 @@ def test_tracked_candidate_provider(monkeypatch):
     assert provider(rgb, native)[0]["track_id"] == 1
     assert (
         Loss.from_memory(
-            target(),
+            Target.from_memory(memory_row(), zone="A", host_seen_ms=900),
             memory_row("uncertain") | {"reason": "no_frame"},
             host_loss_ms=1000,
         ).kind
@@ -278,3 +286,98 @@ def test_real_w1_memory_loss_to_handoff():
     assert (
         Loss.from_memory(target, stale, host_loss_ms=1100).kind == "camera_unavailable"
     )
+
+
+def test_scaled_constant_template_cannot_confirm_a_shuffled_lookalike():
+    # The five-pixel pattern vanishes at scale 0.8. A normalized
+    # coefficient from that scale would falsely match any permutation.
+    row = (128 + np.array([3, -21, 35, -21, 3]) * 3).astype(np.uint8)
+    pattern = np.tile(row, (40, 8))
+    rgb = np.repeat(pattern[:, :, None], 3, axis=2)
+    obj = {"label": "box", "bbox": [0, 0, 40, 40], "track_id": 1}
+    ref = Reference.enroll(
+        label="box", rgb=rgb, bbox=obj["bbox"], distinguishing_bbox=obj["bbox"]
+    )
+    shuffled = np.random.default_rng(42).permutation(pattern.ravel()).reshape(40, 40)
+    _, features = candidate_features(
+        np.repeat(shuffled[:, :, None], 3, axis=2), [obj], ref
+    )
+    assert features["appearance_match"] == 1
+    assert features["distinguishing_match"] < 0.9
+    assert policy().step(1180, evidence(features=features)).action == "WAIT"
+
+
+def test_reject_outdated_seed_when_same_instance_changed_zone():
+    from venom_module_vision.object_memory import ObjectMemory
+
+    memory = ObjectMemory(
+        source_id="rider", session_id="s", epoch="e", profile="segformer"
+    )
+    obj = {"label": "box", "track_id": 7, "bbox": [0, 0, 30, 30], "score": 0.9}
+    (initial,) = memory.update(
+        sequence=1, captured_ms=10800, quality="good", objects=[obj]
+    )
+    (recent,) = memory.update(
+        sequence=2,
+        captured_ms=10980,
+        quality="good",
+        objects=[obj | {"bbox": [25, 0, 55, 30]}],
+    )
+    (missing,) = memory.update(
+        sequence=3, captured_ms=11000, quality="good", objects=[]
+    )
+    assert initial["instance_id"] == missing["instance_id"]
+    old = Target.from_memory(initial, zone="A", host_seen_ms=800)
+    with pytest.raises(ValueError, match="same memory"):
+        Loss.from_memory(old, missing, host_loss_ms=1000)
+    latest = Target.from_memory(recent, zone="B", host_seen_ms=980)
+    loss = Loss.from_memory(latest, missing, host_loss_ms=1000)
+    p = Handoff(loss, deadline_ms=3000, max_age_ms=500, min_zone_step_ms=200)
+    assert p.step(1180, evidence(zone="A")).reason == "impossible_transition"
+    for change in (
+        {"profile": "hog"},
+        {"last_sequence": 1},
+        {"last_seen_ms": 10800},
+        {"track_id": "7"},
+    ):
+        with pytest.raises(ValueError, match="same memory"):
+            Loss.from_memory(latest, missing | change, host_loss_ms=1000)
+
+
+@pytest.mark.parametrize(
+    "row,reason",
+    [
+        (None, "camera_unavailable"),
+        (memory_row("uncertain") | {"reason": "camera_lost"}, "camera_unavailable"),
+        (memory_row("uncertain") | {"reason": "ambiguous"}, "target_uncertain"),
+        (memory_row("unknown") | {"reason": "expired"}, "target_uncertain"),
+    ],
+)
+def test_unqualified_loss_cannot_confirm_even_with_good_evidence(row, reason):
+    seed = Target.from_memory(memory_row(), zone="A", host_seen_ms=900)
+    loss = Loss.from_memory(seed, row, host_loss_ms=1000)
+    p = Handoff(loss, deadline_ms=3000, max_age_ms=500)
+    decision = p.step(1180, evidence())
+    assert decision.action == "ABSTAIN" and decision.reason == reason
+    assert decision.cost == 0 and not decision.origins
+    assert p.last_seen_team == p.last_seen_rider == 900
+
+
+def test_stale_host_target_and_future_evidence():
+    loss = Loss(target=target(), lost_ms=1901, kind="target_unobserved")
+    p = Handoff(loss, deadline_ms=3000, max_age_ms=500)
+    assert p.step(1901).reason == "stale_target"
+    p = policy(max_evidence=1)
+    frame = evidence()
+    before = p.step(1100, frame)
+    assert before.action == "WAIT" and not before.origins and before.cost == 0
+    assert not p.history
+    assert p.step(frame.received_ms, frame).action == "CONFIRM"
+
+
+def test_consistency_of_external_candidate_and_exposure_bounds():
+    frame = evidence()
+    inconsistent = frame.features | {"competitor_match": 0.7}
+    assert policy().step(1180, evidence(features=inconsistent)).action == "WAIT"
+    assert policy().step(1180, evidence(age_floor_ms=31)).action == "WAIT"
+    assert policy().step(1180, evidence(age_floor_ms=30)).action == "CONFIRM"

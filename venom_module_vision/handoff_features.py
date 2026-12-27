@@ -5,6 +5,8 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+MIN_PLAUSIBLE_APPEARANCE = 0.7
+
 
 def _tight_crop(rgb: np.ndarray, bbox) -> np.ndarray:
     x, y, right, bottom = bbox
@@ -25,6 +27,10 @@ def _gray(rgb):
     return cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
 
 
+def _textured(patch):
+    return patch.std() >= 12 and cv2.Canny(patch, 40, 100).mean() >= 4
+
+
 @dataclass(frozen=True)
 class Reference:
     """Pre-loss appearance and a distinctive, textured local patch."""
@@ -37,7 +43,7 @@ class Reference:
     def enroll(cls, *, label: str, rgb: np.ndarray, bbox, distinguishing_bbox):
         crop = _tight_crop(rgb, bbox)
         patch = _gray(_tight_crop(crop, distinguishing_bbox))
-        if patch.std() < 12 or cv2.Canny(patch, 40, 100).mean() < 4:
+        if not _textured(patch):
             raise ValueError("distinguishing patch lacks texture")
         histogram = _hist(crop)
         for array in (histogram, patch):
@@ -52,6 +58,10 @@ def _matching_patch(gray, patch):
         if w > gray.shape[1] or h > gray.shape[0]:
             continue
         template = cv2.resize(patch, (w, h))
+        # Downsampling can erase the pattern. OpenCV reports a perfect
+        # normalized coefficient for a constant template against any crop.
+        if not _textured(template):
+            continue
         matches = cv2.matchTemplate(gray, template, cv2.TM_CCOEFF_NORMED)
         _, best, _, (x, y) = cv2.minMaxLoc(matches)
         if gray[y : y + h, x : x + w].std() >= 12:
@@ -85,7 +95,9 @@ def candidate_features(rgb: np.ndarray, objects: list[dict], reference: Referenc
     rows.sort(key=lambda row: (row[0], row[1]), reverse=True)
     appearance, distinguishing, obj = rows[0]
     features = {
-        "candidate_count": float(sum(score >= 0.7 for score, _, _ in rows)),
+        "candidate_count": float(
+            sum(score >= MIN_PLAUSIBLE_APPEARANCE for score, _, _ in rows)
+        ),
         "appearance_match": appearance,
         "distinguishing_match": distinguishing,
         "competitor_match": max((row[0] for row in rows[1:]), default=0.0),
@@ -105,9 +117,22 @@ def enrich_observation(rgb, observation, reason, table, objects, reference):
     candidate, features = candidate_features(rgb, objects, reference)
     if candidate is None or candidate.get("track_id") is None:
         return result
+    # The neutral mask can also suppress the apparent score of a competitor.
+    u, v, w, h = table.marker_xywh
+    for obj in objects:
+        if obj["label"] == reference.label:
+            x, y, right, bottom = obj["bbox"]
+            if x < u + w and u < right and y < v + h and v < bottom:
+                return result
     x, _y, right, bottom = candidate["bbox"]
     # Ground contact on the plane; the full bottom edge must fit a zone.
-    zones = {table.zone((float(u), float(bottom - 1))) for u in (x, right - 1)}
+    # Include the half-pixel extent of both endpoints. Rounding a projected
+    # centre at an exact margin must not turn it into a confident match.
+    zones = {
+        table.zone((px, py))
+        for px in (x - 0.5, right - 0.5)
+        for py in (bottom - 1.5, bottom - 0.5)
+    }
     zone = zones.pop() if len(zones) == 1 else None
     result.update(track_id=str(candidate["track_id"]), zone=zone, features=features)
     return result
