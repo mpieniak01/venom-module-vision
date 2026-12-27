@@ -232,6 +232,7 @@ def test_candidate_features_and_competitor():
 
 def test_tracked_candidate_provider(monkeypatch):
     from types import SimpleNamespace
+
     from venom_module_vision.handoff_features import TrackedCandidates
     from venom_module_vision.inference import Engine
 

@@ -260,7 +260,7 @@ def test_candidate_enrichment_respects_calibration():
         seen.append(native.origin_id)
         return [{"label": "box", "bbox": bbox, "track_id": 5}]
 
-    args = dict(candidate_provider=candidates, reference=ref, model_version="test")
+    args = {"candidate_provider": candidates, "reference": ref, "model_version": "test"}
     output = next(replay(lines(record | {"point": None}), cfg, **args))
     obs = output["observation"]
     assert seen == [record["observation"]["origin_id"]]

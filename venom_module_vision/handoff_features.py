@@ -105,7 +105,7 @@ def enrich_observation(rgb, observation, reason, table, objects, reference):
     candidate, features = candidate_features(rgb, objects, reference)
     if candidate is None or candidate.get("track_id") is None:
         return result
-    x, y, right, bottom = candidate["bbox"]
+    x, _y, right, bottom = candidate["bbox"]
     # Ground contact on the plane; the full bottom edge must fit a zone.
     zones = {table.zone((float(u), float(bottom - 1))) for u in (x, right - 1)}
     zone = zones.pop() if len(zones) == 1 else None
