@@ -18,17 +18,17 @@ def setup(source="rider", **changes):
     if source == "loona":
         corners = ((310, 150), (10, 150), (30, 30), (290, 30))
         controls = ((260, 90), (160, 90), (60, 90))
-    data = dict(
-        source=source,
-        calibration_id=source + "_1",
-        width=320,
-        height=160,
-        corners=corners,
-        controls=controls,
-        margin=0.04,
-        pose_tolerance_px=2.0,
-        marker_xywh=(0, 0, 160, 20),
-    )
+    data = {
+        "source": source,
+        "calibration_id": source + "_1",
+        "width": 320,
+        "height": 160,
+        "corners": corners,
+        "controls": controls,
+        "margin": 0.04,
+        "pose_tolerance_px": 2.0,
+        "marker_xywh": (0, 0, 160, 20),
+    }
     table = Table(**(data | changes))
     clock = DisplayClock(
         clock="host_monotonic",
@@ -55,36 +55,36 @@ def sample(config, code=40, seq=1, dark=False, **changes):
         )[:, :, None]
     jpeg = encoded(rgb, jpeg=True)
     rider = config.table.source == "rider"
-    obs = dict(
-        version=1,
-        episode_id="e",
-        source=config.table.source,
-        session_id="s",
-        epoch="1",
-        pipeline_revision="2",
-        frame_id=f"f{seq}",
-        origin_id=sha256(b64decode(jpeg)).hexdigest(),
-        sequence=seq,
-        clock="pi_monotonic" if rider else "host_monotonic",
-        time_kind="capture" if rider else "publication",
-        source_ms=50000 if rider else 1070,
-        received_ms=1080,
-        age_floor_ms=10,
-        exposure=None,
-        quality="unknown",
-        profile=None,
-        model_version=None,
-        calibration_id=None,
-        track_id=None,
-        zone=None,
-        features={},
-    )
-    return dict(
-        observation=obs | changes,
-        jpeg=jpeg,
-        references=config.table.corners,
-        point=config.table.controls[0],
-    )
+    obs = {
+        "version": 1,
+        "episode_id": "e",
+        "source": config.table.source,
+        "session_id": "s",
+        "epoch": "1",
+        "pipeline_revision": "2",
+        "frame_id": f"f{seq}",
+        "origin_id": sha256(b64decode(jpeg)).hexdigest(),
+        "sequence": seq,
+        "clock": "pi_monotonic" if rider else "host_monotonic",
+        "time_kind": "capture" if rider else "publication",
+        "source_ms": 50000 if rider else 1070,
+        "received_ms": 1080,
+        "age_floor_ms": 10,
+        "exposure": None,
+        "quality": "unknown",
+        "profile": None,
+        "model_version": None,
+        "calibration_id": None,
+        "track_id": None,
+        "zone": None,
+        "features": {},
+    }
+    return {
+        "observation": obs | changes,
+        "jpeg": jpeg,
+        "references": config.table.corners,
+        "point": config.table.controls[0],
+    }
 
 
 def lines(*records):
@@ -95,13 +95,16 @@ def lines(*records):
 def test_distinct_calibrations_and_age(source):
     cfg = setup(source)
     for point, zone in zip(cfg.table.controls, "ABC", strict=True):
-        row = next(replay(lines(sample(cfg) | dict(point=point)), cfg))
+        row = next(replay(lines(sample(cfg) | {"point": point}), cfg))
         out = row["observation"]
         assert row["reason"] == "ok" and row["marker_read_ns"] >= 0
         assert out["zone"] == zone and out["quality"] == "good"
-        assert out["exposure"] == dict(
-            min_ms=998, max_ms=1063, method="optical", uncertainty_ms=5
-        )
+        assert out["exposure"] == {
+            "min_ms": 998,
+            "max_ms": 1063,
+            "method": "optical",
+            "uncertainty_ms": 5,
+        }
         assert out["calibration_id"] == source + "_1" and out["features"] == {}
         assert "jpeg" not in row
 
@@ -111,7 +114,7 @@ def test_distinct_calibrations_and_age(source):
 )
 def test_boundaries_and_missing_point(point):
     cfg = setup()
-    result = next(replay(lines(sample(cfg) | dict(point=point)), cfg))
+    result = next(replay(lines(sample(cfg) | {"point": point}), cfg))
     assert (
         result["observation"]["zone"] is None and result["reason"] == "uncertain_zone"
     )
@@ -120,11 +123,11 @@ def test_boundaries_and_missing_point(point):
 @pytest.mark.parametrize(
     "changes",
     [
-        dict(marker_xywh=(0, 0, 160, 6)),
-        dict(width=300),
-        dict(corners=((1, 2),) * 4),
-        dict(controls=((60, 90),) * 3),
-        dict(marker_xywh=(0, 0, 160, 100)),
+        {"marker_xywh": (0, 0, 160, 6)},
+        {"width": 300},
+        {"corners": ((1, 2),) * 4},
+        {"controls": ((60, 90),) * 3},
+        {"marker_xywh": (0, 0, 160, 100)},
     ],
 )
 def test_bad_calibration(changes):
@@ -146,12 +149,12 @@ def test_complement_and_transition(code):
 @pytest.mark.parametrize(
     "changes",
     [
-        dict(clock="unknown"),
-        dict(swaps_ms=(1000, 1051, 1102, 1153)),
-        dict(swaps_ms=(1000, 1070)),
-        dict(first_code=65535),
-        dict(delay_min_ms=20),
-        dict(tolerance_ms=50),
+        {"clock": "unknown"},
+        {"swaps_ms": (1000, 1051, 1102, 1153)},
+        {"swaps_ms": (1000, 1070)},
+        {"first_code": 65535},
+        {"delay_min_ms": 20},
+        {"tolerance_ms": 50},
     ],
 )
 def test_bad_log(changes):
@@ -162,15 +165,15 @@ def test_bad_log(changes):
 @pytest.mark.parametrize(
     "changes,reason",
     [
-        (dict(code=None), "unverified_time"),
-        (dict(code=43), "unverified_time"),
-        (dict(received_ms=1200), "too_old"),
-        (dict(quality="poor"), "poor_view"),
-        (dict(dark=True), "poor_view"),
-        (dict(dark="flat"), "poor_view"),
-        (dict(clock="unknown"), "unverified_time"),
-        (dict(age_floor_ms=90), "unverified_time"),
-        (dict(source_ms=None), "unverified_time"),
+        ({"code": None}, "unverified_time"),
+        ({"code": 43}, "unverified_time"),
+        ({"received_ms": 1200}, "too_old"),
+        ({"quality": "poor"}, "poor_view"),
+        ({"dark": True}, "poor_view"),
+        ({"dark": "flat"}, "poor_view"),
+        ({"clock": "unknown"}, "unverified_time"),
+        ({"age_floor_ms": 90}, "unverified_time"),
+        ({"source_ms": None}, "unverified_time"),
     ],
 )
 def test_abstain(changes, reason):
@@ -183,7 +186,7 @@ def test_loona_publication_upper_bound_and_missing_pose():
     cfg = setup("loona")
     for refs in (None, ((1, 1),) * 4):
         row = next(
-            replay(lines(sample(cfg, source_ms=1030) | dict(references=refs)), cfg)
+            replay(lines(sample(cfg, source_ms=1030) | {"references": refs}), cfg)
         )
         assert row["reason"] == "unverified_pose"
         assert row["observation"]["exposure"]["max_ms"] == 1030
@@ -195,18 +198,19 @@ def test_loona_publication_upper_bound_and_missing_pose():
 @pytest.mark.parametrize(
     "changes,reason",
     [
-        (dict(code=40), "record_discontinuity"),
-        (dict(epoch="2"), "record_discontinuity"),
-        (dict(seq=1), "record_discontinuity"),
-        (dict(source_ms=90000), "inconsistent_capture_clock"),
-        (dict(source_ms=49000), "time_reversal"),
-        (dict(origin_id="f" * 64), "unmatched_export"),
+        ({"code": 40}, "record_discontinuity"),
+        ({"epoch": "2"}, "record_discontinuity"),
+        ({"seq": 1}, "record_discontinuity"),
+        ({"source_ms": 90000}, "inconsistent_capture_clock"),
+        ({"source_ms": 49000}, "time_reversal"),
+        ({"origin_id": "f" * 64}, "unmatched_export"),
     ],
 )
 def test_discontinuity(changes, reason):
     cfg = setup()
     later = sample(
-        cfg, **(dict(code=41, seq=2, source_ms=50050, received_ms=1130) | changes)
+        cfg,
+        **({"code": 41, "seq": 2, "source_ms": 50050, "received_ms": 1130} | changes),
     )
     it = replay(lines(sample(cfg), later), cfg)
     assert next(it)["reason"] == "ok"

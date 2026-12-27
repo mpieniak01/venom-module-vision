@@ -149,9 +149,9 @@ class DisplayClock(Contract):
         )
         if low < 0 or high < low:
             return None
-        return dict(
-            min_ms=low,
-            max_ms=high,
-            uncertainty_ms=self.uncertainty_ms,
-            method="optical",
-        )
+        return {
+            "min_ms": low,
+            "max_ms": high,
+            "uncertainty_ms": self.uncertainty_ms,
+            "method": "optical",
+        }

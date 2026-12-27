@@ -25,13 +25,20 @@ Each subsequent line combines the original producer metadata, the exact JPEG and
 import base64
 import json
 
+
 def record(metadata, jpeg, references, point):
-    return json.dumps({
-        "observation": metadata,
-        "jpeg": base64.b64encode(jpeg).decode("ascii"),
-        "references": references,
-        "point": point,
-    }, allow_nan=False).encode() + b"\n"
+    return (
+        json.dumps(
+            {
+                "observation": metadata,
+                "jpeg": base64.b64encode(jpeg).decode("ascii"),
+                "references": references,
+                "point": point,
+            },
+            allow_nan=False,
+        ).encode()
+        + b"\n"
+    )
 ```
 
 Use the pair from `RiderObservationReader.latest()` or `(sample.metadata, sample.jpeg)` from `LoonaObservationReader.read()`. Pass null for unavailable reference or candidate measurements. Separate manual measurements from detector results. Do not supply an expected zone, a scene label or a later frame. Start a fresh run for each episode, epoch or pipeline change. Keep the original origin ID through transformations. A digest alone cannot detect externally re-encoded copies.

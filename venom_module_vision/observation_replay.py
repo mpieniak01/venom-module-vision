@@ -2,9 +2,10 @@
 
 import sys
 from base64 import b64decode
+from collections.abc import Iterator
 from hashlib import sha256
 from time import perf_counter_ns
-from typing import Annotated, BinaryIO, Iterator, Literal
+from typing import Annotated, BinaryIO, Literal
 
 import numpy as np
 from pydantic import Field
@@ -179,6 +180,7 @@ def replay(stream: BinaryIO, setup: Setup) -> Iterator[dict]:
 
 def main():
     import json
+
     from .sources import MAX_BODY
 
     stream = sys.stdin.buffer
