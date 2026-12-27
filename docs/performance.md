@@ -14,6 +14,10 @@ python -m scripts.benchmark --profile scene --sources 1 --frames 20
 
 The runner accepts any available `--profile`, counts between 1 and 8 in `--sources`, positive `--frames` per source and nonnegative `--warmup` per source. A default warmup of one frame per source excludes initial model loading. Set `--warmup 0` in a fresh process for a cold run.
 
+Repeat the same command with `--object-memory` to measure the cost of retaining
+object state on a detection profile. Compare `p50_ms` and `p95_ms` for the whole
+pipeline and `inference_p50_ms` and `inference_p95_ms` for the engine alone.
+
 ## Results
 
 Intel Core i5-14400F, Ubuntu-Venom under WSL, OpenCV set to two threads. The engine used CPU only. These are the initial CPU baselines.

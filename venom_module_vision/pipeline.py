@@ -1,6 +1,7 @@
 """One bounded tracker per input. The API never owns a camera or a motor."""
 
 from dataclasses import dataclass, field
+from itertools import count
 from threading import Lock
 from time import monotonic, perf_counter
 
@@ -8,6 +9,7 @@ from . import camera2, depth
 from .frames import preview, unpack
 from .inference import Engine
 from .motion import Tracker
+from .object_memory import ObjectMemory
 from .sources import SOURCES, Packet, Source
 
 MAX_SESSIONS = 24
@@ -24,15 +26,22 @@ class Session:
     captured_ms: float = -1
     used: float = field(default_factory=monotonic)
     tracker: Tracker = field(default_factory=Tracker)
+    memory: ObjectMemory | None = None
 
 
 class Pipeline:
     def __init__(
-        self, sources: dict[str, Source] | None = None, *, device: str | None = None
+        self,
+        sources: dict[str, Source] | None = None,
+        *,
+        device: str | None = None,
+        object_memory: bool = False,
     ):
         self.sources = SOURCES if sources is None else sources
         self.engine = Engine(device)
         self._lock = Lock()
+        self._object_memory = object_memory
+        self._epochs = count(1)
         self._sessions: dict[tuple, Session] = {}
 
     def status(self):
@@ -59,11 +68,51 @@ class Pipeline:
             raise StaleFrame("stale_frame")
         return current
 
+    @staticmethod
+    def _key(packet, channel):
+        origin = "demo" if packet.rgb is None else "upload"
+        return (packet.source_id, packet.session_id, packet.profile, origin, channel)
+
+    def object_states(
+        self, packet: Packet, *, at_ms: float, channel: str = "offline"
+    ) -> list[dict]:
+        """Read without advancing the stream or keeping an idle session alive."""
+        with self._lock:
+            session = self._sessions.get(self._key(packet, channel))
+            if (
+                session is None
+                or session.memory is None
+                or monotonic() - session.used >= IDLE_SECONDS
+            ):
+                return []
+            return session.memory.snapshot(at_ms=at_ms)
+
+    def _remember(self, session, packet, result, tracks):
+        if not self._object_memory or packet.profile in ("raw", "depth"):
+            return {}
+        if session.memory is None:
+            session.memory = ObjectMemory(
+                source_id=packet.source_id,
+                session_id=packet.session_id,
+                profile=packet.profile,
+                epoch=str(next(self._epochs)),
+            )
+        quality = result.get("quality", {})
+        state = quality.get("state", "demo" if packet.profile == "demo" else "unknown")
+        states = session.memory.update(
+            sequence=packet.sequence,
+            captured_ms=packet.captured_ms,
+            objects=tracks["objects"],
+            quality="limited_view" if quality.get("limited_view") else state,
+            camera_state=tracks["camera"]["state"],
+        )
+        return {"object_states": states}
+
     def analyze(self, packet: Packet, channel: str = "offline") -> dict:
         start = perf_counter()
         source = packet.validate_source(self.sources)
-        origin = "demo" if packet.rgb is None else "upload"
-        key = (packet.source_id, packet.session_id, packet.profile, origin, channel)
+        key = self._key(packet, channel)
+        origin = key[3]
         with self._lock:
             session = self._session(key, packet)
             frame = unpack(packet, source)
@@ -91,6 +140,7 @@ class Pipeline:
             ):
                 if array is not None:
                     images[name] = preview(array, jpeg=name == "right")
+            memory = self._remember(session, packet, result, tracks)
             session.sequence, session.captured_ms, session.used = (
                 packet.sequence,
                 packet.captured_ms,
@@ -122,6 +172,7 @@ class Pipeline:
                     "skew_ms": round(max(times) - min(times), 3),
                     **({"device": "none"} if raw else self.engine.diagnostics()),
                     **stereo,
+                    **memory,
                     "source_motion": source.motion,
                 },
             }

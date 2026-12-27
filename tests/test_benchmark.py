@@ -7,12 +7,17 @@ from scripts import benchmark
 
 def test_synthetic_round_robin(monkeypatch):
     packets = []
-    monkeypatch.setattr(
-        benchmark.Pipeline, "analyze", lambda self, packet: packets.append(packet)
-    )
+
+    def analyze(self, packet):
+        packets.append(packet)
+        return {"diagnostics": {"inference_ms": 1.0}}
+
+    monkeypatch.setattr(benchmark.Pipeline, "analyze", analyze)
     results = benchmark.benchmark(4, frames=3, warmup=1, profile="hog")
     assert results["frames"] == 12
     assert len(packets) == 16
+    assert not results["object_memory"]
+    assert results["inference_p50_ms"] == results["inference_p95_ms"] == 1
     assert {packet.source_id for packet in packets} == set(list(benchmark.SOURCES)[:4])
     assert [packet.sequence for packet in packets] == [1] * 4 + [2] * 4 + [3] * 4 + [
         4
@@ -22,12 +27,13 @@ def test_synthetic_round_robin(monkeypatch):
 
 def test_benchmark_actual_pipeline(capsys, monkeypatch):
     monkeypatch.setattr(benchmark.cv2, "setNumThreads", lambda threads: None)
-    benchmark.main(["--frames", "2"])
+    benchmark.main(["--frames", "2", "--object-memory"])
     output = json.loads(capsys.readouterr().out)
     assert output["device"] == "cpu"
     assert output["input"] == "synthetic"
     assert [result["sources"] for result in output["results"]] == [1, 4, 8]
     for result in output["results"]:
+        assert result["object_memory"]
         assert result["frames"] == result["sources"] * 2
         assert result["fps"] >= result["fps_per_source"] > 0
         assert result["p95_ms"] >= result["p50_ms"] > 0
