@@ -7,13 +7,19 @@ from json import dumps
 import pytest
 
 from venom_module_vision import pipeline
-from venom_module_vision.adapters import Capture, replay as replay_packets
+from venom_module_vision.adapters import Capture
+from venom_module_vision.adapters import replay as replay_packets
 from venom_module_vision.frames import encoded, scene
 from venom_module_vision.object_memory import ObjectMemory, replay
 from venom_module_vision.pipeline import Pipeline, StaleFrame
 from venom_module_vision.sources import SOURCES, Packet
 
-STREAM = dict(source_id="xiaomi", session_id="run", profile="segformer", epoch="a")
+STREAM = {
+    "source_id": "xiaomi",
+    "session_id": "run",
+    "profile": "segformer",
+    "epoch": "a",
+}
 
 
 def box(track=1, x=10):
