@@ -233,3 +233,48 @@ def test_cli(monkeypatch, capsys):
     ]
     with pytest.raises(ValueError, match="calibration_size"):
         next(replay(lines(sample(cfg)), setup(width=321)))
+
+
+def test_candidate_enrichment_respects_calibration():
+    from venom_module_vision.frames import decode
+    from venom_module_vision.handoff_features import Reference
+
+    cfg = setup()
+    record = sample(cfg)
+    rgb = decode(record["jpeg"], "rgb")
+    rgb[40:105, 35:85] = np.random.default_rng(42).integers(
+        0, 256, (65, 50, 3), dtype=np.uint8
+    )
+    record["jpeg"] = encoded(rgb, jpeg=True)
+    record["observation"]["origin_id"] = sha256(b64decode(record["jpeg"])).hexdigest()
+    bbox = [35, 40, 85, 105]
+    ref = Reference.enroll(
+        label="box",
+        rgb=decode(record["jpeg"], "rgb"),
+        bbox=bbox,
+        distinguishing_bbox=[5, 5, 35, 40],
+    )
+    seen = []
+
+    def candidates(image, native):
+        seen.append(native.origin_id)
+        return [{"label": "box", "bbox": bbox, "track_id": 5}]
+
+    args = dict(candidate_provider=candidates, reference=ref, model_version="test")
+    output = next(replay(lines(record | {"point": None}), cfg, **args))
+    obs = output["observation"]
+    assert seen == [record["observation"]["origin_id"]]
+    assert output["reason"] == "ok" and obs["zone"] == "A" and obs["track_id"] == "5"
+    assert obs["features"]["distinguishing_match"] > 0.99
+    assert obs["model_version"] == "test"
+    row = next(replay(lines(record | {"references": None}), cfg, **args))
+    assert len(seen) == 1
+    assert row["reason"] == "unverified_pose" and row["observation"]["features"] == {}
+    with pytest.raises(ValueError):
+        next(replay(lines(record), cfg, candidate_provider=candidates))
+    with pytest.raises(ValueError):
+        next(replay(lines(record), cfg, reference=ref))
+    out = next(
+        replay(lines(record), cfg, **(args | {"candidate_provider": lambda *_: []}))
+    )
+    assert out["reason"] == "uncertain_zone" and out["observation"]["zone"] is None

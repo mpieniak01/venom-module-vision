@@ -2,7 +2,7 @@
 
 import sys
 from base64 import b64decode
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from hashlib import sha256
 from time import perf_counter_ns
 from typing import Annotated, BinaryIO, Literal
@@ -12,6 +12,7 @@ from pydantic import Field
 
 from .adapters import records
 from .frames import decode
+from .handoff_features import Reference, enrich_observation
 from .quality import prepare
 from .sources import Contract, Image64, Millis, Positive
 from .tabletop import Corners, DisplayClock, Point, Table, read_marker
@@ -127,8 +128,21 @@ class Timing:
         return window
 
 
-def replay(stream: BinaryIO, setup: Setup) -> Iterator[dict]:
+def replay(
+    stream: BinaryIO,
+    setup: Setup,
+    *,
+    candidate_provider: Callable[[np.ndarray, Native], list[dict]] | None = None,
+    reference: Reference | None = None,
+    model_version: str | None = None,
+) -> Iterator[dict]:
     """Output an ObservationV1 and separate diagnostics, without the JPEG or code."""
+    if candidate_provider is not None and (reference is None or not model_version):
+        raise ValueError("candidate reference and model version required")
+    if candidate_provider is None and (
+        reference is not None or model_version is not None
+    ):
+        raise ValueError("candidate provider required")
     table = setup.table
     timing = Timing()
     previous = None
@@ -175,6 +189,13 @@ def replay(stream: BinaryIO, setup: Setup) -> Iterator[dict]:
             calibration_id=table.calibration_id,
             exposure=exposure,
         )
+        if candidate_provider is not None:
+            output.update(model_version=model_version, zone=None)
+            if reason in ("ok", "uncertain_zone"):
+                output = enrich_observation(
+                    rgb, output, reason, table, candidate_provider(rgb, obs), reference
+                )
+                reason = "ok" if output["zone"] else "uncertain_zone"
         yield {"observation": output, "reason": reason, "marker_read_ns": elapsed}
 
 
