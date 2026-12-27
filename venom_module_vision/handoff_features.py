@@ -147,8 +147,13 @@ class TrackedCandidates:
 
         self.engine = Engine(device)
         self.tracker = Tracker()
+        self._previous = None
 
     def __call__(self, rgb, native):
+        # A caller may replay each camera separately with a shared provider.
+        # Never pass another stream's frame to the existing tracker.
+        if self._previous is not None and not native.follows(self._previous):
+            raise ValueError("candidate_stream_changed")
         result = self.engine.analyze(rgb, "segformer")
         # The tracker only compares local times. No cross-clock identity.
         tracks = self.tracker.update(
@@ -157,4 +162,5 @@ class TrackedCandidates:
             sequence=native.sequence,
             captured_ms=native.source_ms,
         )
+        self._previous = native
         return tracks["objects"]

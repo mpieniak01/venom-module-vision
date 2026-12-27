@@ -13,6 +13,7 @@ from pydantic import Field, model_validator
 from .handoff_features import MIN_PLAUSIBLE_APPEARANCE
 from .object_memory import FRESH_MS
 from .sources import Contract, Millis
+from .tabletop import SECONDARY_SOURCES, SecondarySource, TableSource
 
 Zone = Literal["A", "B", "C"]
 Name = Annotated[str, Field(min_length=1, max_length=256, pattern=r"\S")]
@@ -110,7 +111,7 @@ class Exposure(Contract):
 
 
 class Evidence(Contract):
-    source: Literal["rider", "loona"]
+    source: TableSource
     origin_id: Name
     received_ms: Millis
     age_floor_ms: Millis | None
@@ -167,6 +168,7 @@ class Handoff:
         min_zone_step_ms: float = 100.0,
         analysis_cost: float = 1.0,
         max_evidence: int = 128,
+        secondary_source: SecondarySource = "loona",
     ):
         if not loss.lost_ms < deadline_ms or not 0 < max_age_ms <= 1000:
             raise ValueError("invalid research window")
@@ -176,6 +178,9 @@ class Handoff:
             raise ValueError("invalid evidence bound")
         if not all(map(isfinite, (deadline_ms, min_zone_step_ms, analysis_cost))):
             raise ValueError("nonfinite research threshold")
+        if secondary_source not in SECONDARY_SOURCES:
+            raise ValueError("invalid secondary source")
+        self.secondary_source = secondary_source
         self.loss = loss
         self.deadline_ms = deadline_ms
         self.max_age_ms = max_age_ms
@@ -243,6 +248,8 @@ class Handoff:
             reason, action = "awaiting_evidence", "WAIT"
         elif frame.received_ms > now_ms:
             reason, action = "outside_loss_window", "WAIT"
+        elif frame.source not in ("rider", self.secondary_source):
+            reason, action = "unexpected_source", "WAIT"
         elif frame.origin_id in self._seen:
             reason, action = "duplicate_evidence", "WAIT"
         else:

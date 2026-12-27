@@ -15,6 +15,8 @@ from venom_module_vision.tabletop import DisplayClock, Table, marker, read_marke
 def setup(source="rider", **changes):
     corners = ((10, 30), (310, 30), (310, 150), (10, 150))
     controls = ((60, 90), (160, 90), (260, 90))
+    if source == "xiaomi":
+        corners = ((30, 30), (290, 30), (310, 150), (10, 150))
     if source == "loona":
         corners = ((310, 150), (10, 150), (30, 30), (290, 30))
         controls = ((260, 90), (160, 90), (60, 90))
@@ -91,7 +93,7 @@ def lines(*records):
     return BytesIO(b"".join(json.dumps(r).encode() + b"\n" for r in records))
 
 
-@pytest.mark.parametrize("source", ["rider", "loona"])
+@pytest.mark.parametrize("source", ["rider", "loona", "xiaomi"])
 def test_distinct_calibrations_and_age(source):
     cfg = setup(source)
     for point, zone in zip(cfg.table.controls, "ABC", strict=True):
@@ -182,8 +184,9 @@ def test_abstain(changes, reason):
     assert row["reason"] == reason and row["observation"]["zone"] is None
 
 
-def test_loona_publication_upper_bound_and_missing_pose():
-    cfg = setup("loona")
+@pytest.mark.parametrize("source", ["loona", "xiaomi"])
+def test_publication_upper_bound_and_missing_pose(source):
+    cfg = setup(source)
     for refs in (None, ((1, 1),) * 4):
         row = next(
             replay(lines(sample(cfg, source_ms=1030) | {"references": refs}), cfg)
@@ -236,11 +239,12 @@ def test_cli(monkeypatch, capsys):
         next(replay(lines(sample(cfg)), setup(width=321)))
 
 
-def test_candidate_enrichment_respects_calibration():
+@pytest.mark.parametrize("source", ["rider", "xiaomi"])
+def test_candidate_enrichment_respects_calibration(source):
     from venom_module_vision.frames import decode
     from venom_module_vision.handoff_features import Reference
 
-    cfg = setup()
+    cfg = setup(source)
     record = sample(cfg)
     rgb = decode(record["jpeg"], "rgb")
     rgb[40:105, 35:85] = np.random.default_rng(42).integers(
@@ -268,6 +272,8 @@ def test_candidate_enrichment_respects_calibration():
     assert output["reason"] == "ok" and obs["zone"] == "A" and obs["track_id"] == "5"
     assert obs["features"]["distinguishing_match"] > 0.99
     assert obs["model_version"] == "test"
+    assert obs["source"] == source and obs["calibration_id"] == source + "_1"
+    assert obs["origin_id"] == record["observation"]["origin_id"]
     row = next(replay(lines(record | {"references": None}), cfg, **args))
     assert len(seen) == 1
     assert row["reason"] == "unverified_pose" and row["observation"]["features"] == {}
@@ -346,3 +352,75 @@ def test_uncertain_ground_contact_cannot_assign_zone(bbox):
     )
     result = enrich_observation(rgb, {}, "uncertain_zone", cfg.table, [obj], ref)
     assert result["zone"] is None
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"code": None},
+        {"clock": "pi_monotonic"},
+        {"time_kind": "capture"},
+        {"time_kind": "unknown"},
+        {"source_ms": None},
+        {"source_ms": 997},
+        {"source_ms": 1081},
+    ],
+)
+def test_xiaomi_publication_cannot_establish_exposure(changes):
+    cfg = setup("xiaomi")
+    row = next(replay(lines(sample(cfg, **changes)), cfg))
+    assert row["reason"] == "unverified_time"
+    assert row["observation"]["exposure"] is None
+    assert row["observation"]["zone"] is None
+
+
+def test_xiaomi_delayed_publication_keeps_original_optical_age():
+    cfg = setup("xiaomi")
+    row = next(replay(lines(sample(cfg, source_ms=1190, received_ms=1200)), cfg))
+    obs = row["observation"]
+    assert row["reason"] == "too_old" and obs["zone"] is None
+    assert obs["time_kind"] == "publication" and obs["source_ms"] == 1190
+    assert obs["exposure"]["min_ms"] == 998
+    assert obs["exposure"]["max_ms"] == 1063
+    no_clock = cfg.model_copy(update={"display": None})
+    row = next(replay(lines(sample(cfg)), no_clock))
+    assert row["reason"] == "unverified_time"
+    assert row["observation"]["exposure"] is None
+
+
+def test_xiaomi_rejects_foreign_calibration_mixed_sources_and_reused_time():
+    cfg = setup("xiaomi")
+    first = sample(cfg)
+    with pytest.raises(ValueError, match="unmatched_export"):
+        next(replay(lines(first), setup("loona")))
+    for changes in ({"source": "loona"}, {"epoch": "new"}, {"session_id": "other"}):
+        second = sample(
+            cfg, code=41, seq=2, source_ms=1120, received_ms=1130, **changes
+        )
+        with pytest.raises(ValueError, match="record_discontinuity"):
+            list(replay(lines(first, second), cfg))
+    blind = sample(cfg, code=None, seq=2, source_ms=1120, received_ms=1130)
+    repeated = sample(cfg, code=41, seq=3, source_ms=1120, received_ms=1140)
+    with pytest.raises(ValueError, match="time_reversal"):
+        list(replay(lines(first, blind, repeated), cfg))
+
+
+def test_tracked_candidates_cannot_carry_history_into_another_camera(monkeypatch):
+    from venom_module_vision.handoff_features import TrackedCandidates
+    from venom_module_vision.observation_replay import Native
+
+    provider = TrackedCandidates(device="cpu")
+    processed = []
+
+    def infer(_image, profile):
+        processed.append(profile)
+        return {"objects": []}
+
+    monkeypatch.setattr(provider.engine, "analyze", infer)
+    rgb = np.zeros((160, 320, 3), dtype=np.uint8)
+    first = Native(**sample(setup("loona"))["observation"])
+    other = Native(**sample(setup("xiaomi"), seq=2, source_ms=1075)["observation"])
+    provider(rgb, first)
+    with pytest.raises(ValueError, match="candidate_stream_changed"):
+        provider(rgb, other)
+    assert processed == ["segformer"]

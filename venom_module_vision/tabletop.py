@@ -1,7 +1,7 @@
 """Calibrate a fixed, planar workspace and an optically observed host clock."""
 
 from math import dist
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 
 import cv2
 import numpy as np
@@ -14,13 +14,16 @@ Pixel = Annotated[float, Field(ge=0, lt=1920)]
 Point = tuple[Pixel, Pixel]
 Corners = tuple[Point, Point, Point, Point]
 Zone = Literal["A", "B", "C"]
+SecondarySource = Literal["loona", "xiaomi"]
+SECONDARY_SOURCES = get_args(SecondarySource)
+TableSource = Literal["rider", SecondarySource]
 _UNIT = np.float32([[0, 0], [1, 0], [1, 1], [0, 1]])
 
 
 class Table(Contract):
     """Native image coordinates, in the same physical corner order on both views."""
 
-    source: Literal["rider", "loona"]
+    source: TableSource
     calibration_id: Id
     width: int
     height: int

@@ -1,6 +1,14 @@
 # Offline hand-off research (V05)
 
-This path is isolated from live camera APIs, overlays and motor control. It is an experimental procedure for a fixed tabletop with separately qualified Rider and Loona views. F1 qualification and independent ground truth are required for physical claims.
+This path is isolated from live camera APIs, overlays and motor control. It is an experimental procedure for a fixed tabletop with a qualified Rider view and one separately calibrated secondary view. F1 qualification and independent ground truth are required for physical claims.
+
+Choose the second camera before each run. Use
+`Handoff(loss, deadline_ms=deadline, max_age_ms=age, secondary_source="xiaomi")`
+for Xiaomi. The default secondary source is `"loona"`. Either configuration
+accepts a Rider return. An observation from the other camera consumes no
+evidence slot or analysis cost. Use a fresh `TrackedCandidates` provider per
+stream. The [calibration procedure](observation-replay.md) applies to both
+secondary sources.
 
 ## Data and decision
 
