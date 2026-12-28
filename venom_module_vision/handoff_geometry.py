@@ -33,7 +33,7 @@ class _Features:
     height: int
 
 
-def _crop(rgb, bbox):
+def _crop(rgb, bbox, *, min_side=24):
     if not isinstance(rgb, np.ndarray) or rgb.dtype != np.uint8:
         raise ValueError("RGB uint8 image required")
     if rgb.ndim != 3 or rgb.shape[2] != 3:
@@ -47,7 +47,7 @@ def _crop(rgb, bbox):
     h, w = rgb.shape[:2]
     if not (0 <= x < right <= w and 0 <= y < bottom <= h):
         raise ValueError("invalid candidate rectangle")
-    if min(right - x, bottom - y) < 24:
+    if min(right - x, bottom - y) < min_side:
         raise ValueError("candidate too small")
     return rgb[y:bottom, x:right]
 
@@ -58,35 +58,62 @@ def _area(points):
     return float(cv2.contourArea(cv2.convexHull(points.astype(np.float32))))
 
 
-def _describe(rgb):
+@dataclass(frozen=True)
+class _Description:
+    reason: str
+    features: _Features | None = None
+    luminance_std: float | None = None
+    edge_density: float | None = None
+    keypoints: int | None = None
+
+
+def _inspect_crop(rgb, *, allow_upsampling=True):
     height, width = rgb.shape[:2]
     # Check bounds before grayscale conversion and the raw texture gate.
     if width * height > MAX_INPUT_PIXELS:
-        raise ValueError("input_work_limit")
-    # Give small, genuinely textured patches enough support for SIFT's pyramid.
-    # A thin crop whose shorter axis disappears cannot support geometry.
-    scale = min(
-        MAX_SIDE / max(height, width), max(1.0, min(2.0, 64 / min(height, width)))
-    )
+        return _Description("input_work_limit")
+    # Give small, genuinely textured patches enough support for I2's SIFT
+    # pyramid. I4 can instead measure support without interpolation.
+    upsampling = max(1.0, min(2.0, 64 / min(height, width)))
+    scale = min(MAX_SIDE / max(height, width), upsampling if allow_upsampling else 1.0)
     described_size = round(width * scale), round(height * scale)
     if min(described_size) < MIN_DESCRIBED_SIDE:
-        raise ValueError("candidate_shape_unsupported")
+        return _Description("candidate_shape_unsupported")
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
-    if gray.std() < 12 or cv2.Canny(gray, 40, 100).mean() < 4:
-        raise ValueError("weak_texture")
+    luminance_std = float(gray.std())
+    if allow_upsampling and luminance_std < 12:
+        return _Description("weak_texture", luminance_std=luminance_std)
+    edge_mean = float(cv2.Canny(gray, 40, 100).mean())
+    metrics = {"luminance_std": luminance_std, "edge_density": edge_mean / 255}
+    if luminance_std < 12 or edge_mean < 4:
+        return _Description("weak_texture", **metrics)
     if scale != 1.0:
         method = cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR
         gray = cv2.resize(gray, described_size, interpolation=method)
     sift = cv2.SIFT_create(nfeatures=MAX_FEATURES, contrastThreshold=0.025)
     keypoints, descriptors = sift.detectAndCompute(gray, None)
+    # SIFT can retain ties beyond nfeatures. Refuse them for I4 instead of
+    # arbitrarily discarding possible competing occurrences.
+    if not allow_upsampling and len(keypoints) > MAX_FEATURES:
+        return _Description("feature_work_limit", keypoints=len(keypoints), **metrics)
     if descriptors is None or len(keypoints) < MIN_INLIERS:
-        raise ValueError("insufficient_features")
+        return _Description(
+            "insufficient_features", keypoints=len(keypoints), **metrics
+        )
     points = np.asarray([keypoint.pt for keypoint in keypoints], dtype=np.float32)
     # SIFT may return several orientations for one location. The matcher
     # separately limits geometric support from such coincident keypoints.
     for array in (points, descriptors):
         array.setflags(write=False)
-    return _Features(points, descriptors, gray.shape[1], gray.shape[0])
+    features = _Features(points, descriptors, gray.shape[1], gray.shape[0])
+    return _Description("described", features, keypoints=len(keypoints), **metrics)
+
+
+def _describe(rgb):
+    description = _inspect_crop(rgb)
+    if description.features is None:
+        raise ValueError(description.reason)
+    return description.features
 
 
 @dataclass(frozen=True)
@@ -325,6 +352,10 @@ def geometry_candidates(
         raise ValueError("too many detector objects")
     candidates = [obj for obj in objects if obj["label"] == reference.label]
     matches = tuple(match_geometry(reference, rgb, obj["bbox"]) for obj in candidates)
+    return _select_geometries(candidates, matches)
+
+
+def _select_geometries(candidates, matches):
     qualified = [
         index for index, result in enumerate(matches) if result.status == "matched"
     ]
