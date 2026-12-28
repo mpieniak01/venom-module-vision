@@ -22,3 +22,15 @@ The initial thresholds (0.85 histogram appearance, 0.15 lead over the next crop,
 This is a deterministic pilot for visibly distinguishable targets. A similar-looking substitution, a change of viewing angle or inadequate segmentation can make image matching unreliable. The thresholds and reference method require validation on F1/F2 material before coverage of physical scenarios can be assessed. The replay analyzes retained images or supplied detections, so a simulated decision cost does not measure CPU/GPU, stream traffic or actual savings. Ground truth remains in the evaluator, separate from the policy.
 
 See [selective acquisition](selective-handoff.md) for the optional offline scheduling experiment.
+
+## Experimental geometry-only comparison
+
+The independent handoff_geometry module supports offline comparisons with the V05 appearance baseline. Enroll a GeometryReference with a known, textured, distinctive patch relative to the reference object's RGB crop. The geometry_candidates function evaluates all detections in the reference class, returning a selection or an abstention and the per-candidate evidence. The match_geometry function is also available for inspecting an individual crop.
+
+The matcher uses bounded SIFT features, reciprocal ratio matches, distinct point locations, a RANSAC homography, coverage of the reference and projection, bidirectional reprojection error and ambiguity checks. Its score measures local geometric support. It may return abstain even when a physical target is present, for example when a small crop cannot furnish enough distinct points. A single copied pattern can also be present on different physical instances. Independent instance labels and a genuinely distinguishing patch are required to assess identity accuracy.
+
+Evaluate the geometry variant alongside the existing appearance method on frozen regions and candidate sets. Include positive and negative instances, changes of scale, viewpoint and natural illumination, repeated textures and multiple plausible candidates. Measure exact matches, wrong matches, abstentions, enrollment coverage and runtime. Use separate ground truth; local track numbers have no cross-camera identity semantics.
+
+The experiment is isolated from live APIs and the V05 decision policy. A geometry match does not establish exposure age, zone calibration, freshness or source identity, and is insufficient to confirm a physical handoff.
+
+A second independent variant, handoff_normalized, uses crop-local CLAHE on the Lab luminance channel with clip limit 2.0 and a 4 × 4 tile grid. It exposes enroll_normalized and normalized_candidate_features and retains the V05 evidence calculation and ambiguity thresholds. Enroll a reference and compare candidates using the same fixed transform; the output has the existing V05 feature shape. Any target-class crop that cannot be evaluated leaves the frame unqualified. Compare this inexpensive normalization with unmodified V05 and the geometry-only matcher, with the same frozen inputs and separately prepared labels.
