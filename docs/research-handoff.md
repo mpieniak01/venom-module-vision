@@ -44,3 +44,70 @@ The exploratory quality gate requires a shortest native crop axis of at least 48
 Region support reports native and described dimensions, luminance standard deviation, edge fraction, SIFT keypoint count, distinct locations and feature spread where available. Unavailable measurements are null. A valid crop can fail the observability gate. Report enrollment and candidate support separately, including failures and their reasons. Match scores retain the same geometric thresholds as I2. If a target-class detection lacks adequate support, it cannot be ruled out as a competitor.
 
 The wider region can include contextual background or texture shared between distinct object instances. I4 measures available image support and remains an offline research comparison. Physical identity, freshness and the F2 decision depend on separately qualified evidence and independent ground truth.
+
+## V10 planar overlap qualification and passive proposal
+
+A global cross-camera image match is a different question from instance identity.
+The offline `cross_view_calibration` module separates explicit landmark
+qualification from an automatic whole-view feature diagnostic.
+
+For actual calibration, an operator independently identifies the same stable,
+planar surface in both cameras and supplies two disjoint sets of landmarks to
+`fit_planar_calibration(fit_pairs, heldout_pairs)`. Each pair is
+`((source_x, source_y), (target_x, target_y))` in normalized frame coordinates
+within [0, 1], where the last pixel has coordinate 1 along each axis. Record
+source and camera profile, pair exposure qualification, plane identifier,
+observation session and landmarks separately. Never reuse automatic proposals
+as independent manual truth. The caller must ensure that the camera poses,
+optics and surface remain valid. A mapping qualified for one plane cannot be
+extrapolated to floor, wall or objects at different depths.
+
+The initial manual thresholds are fixed before evaluation.
+
+- 4–128 landmarks in **each** set. Landmarks at either end must be distinct
+  across both partitions (minimum separation 0.003 in normalized coordinates).
+- Convex-hull coverage in each view must be at least 0.01 of frame area on the
+  fit set and 0.005 on the separately held-out set.
+- Fit a homography using the fit landmarks alone. Every fit and held-out
+  correspondence must have normalized symmetric reprojection error at most
+  0.02, and each set must have median error at most 0.012. The error for one
+  pair is the larger of the forward and inverse Euclidean errors, so neither
+  view can hide large geometric disagreement. These dimensionless errors are
+  fractions of the normalized image axes; they are not physical distances.
+- Reject degeneracy, excessive condition number (>10,000), mirrored
+  projection, a projective horizon inside the observed support, or projection
+  outside either image.
+
+Only a qualified manual result exposes a matrix and support hulls.
+`project_planar_roi(result, (x, y, right, bottom))` returns the four projected
+normalized target corners if the source ROI lies inside both the fit and
+held-out hulls and its projected corners lie inside both target hulls.
+Otherwise it returns `None`. This is conservative interpolation for the
+specified plane, not a way to label a detector region or confirm visibility.
+
+`inspect_cross_view(first_rgb, second_rgb)` is an alternative diagnostic
+for passive paired RGB frames whose landmark truth is unavailable. It reports
+only aggregate numbers and reasons. It uses bounded native SIFT input (minimum
+axis 48 px, maximum 1920 × 1080 pixels), the existing texture gates, no
+upsampling, longest described axis at most 512 px and at most 640 detected
+features. Reciprocal ratio matches (0.75) are deduplicated in 3 px cells in
+both described views and ordered by normalized source position. Alternating
+rows form disjoint fit and held-out feature partitions of at least eight
+matches each. RANSAC fits the first partition only, at a normalized threshold
+of 0.02 and at most 2,000 iterations. The second partition is evaluated against
+that fixed fit. Each partition must supply at least eight geometrically
+supported matches, at least 65% inliers by symmetric error (at most 0.02), a
+median symmetric error of at most 0.012 across all pairs, and the same spatial
+coverage thresholds as the manual route. Refuse a competing coherent
+one-way correspondence group in either view and implausible projections.
+
+For diagnostic results, fit/held-out counts are the tentative partition sizes.
+Coverage describes the tentative convex hull where no valid fit was available,
+and the inlier hull when errors were measured. Error fields for both partitions
+include outliers; unavailable measurements are null. A supported proposal can
+be associated with a shared textured plane, but held-out keypoints from the
+same images are not independently annotated landmarks. A failed proposal
+cannot prove that the views are disjoint. The result has no matrix, calibration
+qualification or identity assertion, and cannot be passed to
+`project_planar_roi`. Neither route changes the V05/F2 decision policy, live
+APIs, camera configurations, motor controls or image retention.
