@@ -87,6 +87,18 @@ def _prepare_mask(rgb, bbox, mask):
     return (mask, "provided_mask") if mask.any() else (None, "unavailable")
 
 
+def _support_distance(mask_u8):
+    return cv2.distanceTransform(np.pad(mask_u8, 1), cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
+
+
+def _has_strict_support(distance, keypoint):
+    # OpenCV SIFT's descriptor sampling radius is about 5.3 times its
+    # keypoint size. Exclude support near mask/window boundaries with an
+    # additional pixel of margin.
+    x, y = map(round, keypoint.pt)
+    return distance[y + 1, x + 1] >= 5.4 * keypoint.size + 1.0
+
+
 def _masked_description(rgb, mask):
     """Describe only keypoints with descriptor support safely inside the mask."""
     height, width = mask.shape
@@ -120,17 +132,14 @@ def _masked_description(rgb, mask):
     if descriptors is None:
         return None, 0, "insufficient_features"
 
-    # OpenCV SIFT's descriptor sampling radius is about 5.3 times its
-    # keypoint size. Exclude support near mask/window boundaries with an
-    # additional pixel of margin. Detection uses the original image, so
-    # synthetic edges at mask boundaries cannot supply descriptors.
-    padded = np.pad(mask_u8, 1)
-    distance = cv2.distanceTransform(padded, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
-    keep = []
-    for index, keypoint in enumerate(keypoints):
-        x, y = map(round, keypoint.pt)
-        if distance[y + 1, x + 1] >= 5.4 * keypoint.size + 1.0:
-            keep.append(index)
+    # Detection uses the original image, so synthetic edges at mask
+    # boundaries cannot supply descriptors.
+    distance = _support_distance(mask_u8)
+    keep = [
+        index
+        for index, keypoint in enumerate(keypoints)
+        if _has_strict_support(distance, keypoint)
+    ]
     if len(keep) < MIN_INLIERS:
         return None, len(keep), "insufficient_features"
     points = np.float32([keypoints[index].pt for index in keep])

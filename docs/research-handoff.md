@@ -216,3 +216,51 @@ existing V11 I5 API and its independently bounded 100-hypothesis evaluation
 remain available for paired comparisons. Foreground correspondence is an
 experimental geometric proposal and does not qualify synchronization,
 visibility, identity, freshness or actuation.
+
+## V13 instance-region estimation and feature-support audit
+
+The offline helper `instance_masks.estimate_instance_mask(rgb, bbox,
+semantic_hint=None, *, refine=False)` returns a read-only native bbox-local
+binary mask for use in I6. It also reports its status, provenance strategy,
+reason, area fraction, largest processing region in pixels, evaluated
+rectangle count, requested refinement iterations and elapsed time. The mask
+is a segmentation hypothesis whose accuracy must be evaluated separately.
+Caller-supplied semantic hints use the same local binary contract as I6.
+
+The low-cost path searches at most ten distinct row and column edge
+positions on a crop resized to at most 384 pixels per side. It requires a
+closed rectangular hypothesis with distributed edge support. A valid
+semantic hint can instead provide a single connected foreground component
+without running the image-boundary search in low-cost mode. Multiple
+significant components or separated cores and competing closed boundaries
+produce explicit abstention. Competing disjoint closed regions are also
+compared independently of the size bonus in rectangle ranking.
+Rectangular evidence may fit some objects poorly, including partial views
+and irregular silhouettes.
+
+An explicit refinement request expands the search to at most sixteen edge
+positions and 512 pixels per side. If the boundary is unresolved, two
+fixed-seed GrabCut trials each request two iterations. Their regions must
+agree, have independent border contrast and contain a single component.
+Neither refinement nor a semantic hint establishes physical identity.
+Refinement compares a valid semantic hint with independently detected
+boundary or refined evidence when available. Region disagreement is an
+ambiguous result, with no supplied foreground mask. Cheap and refined
+status can therefore differ. Weak or unsupported evidence can remain
+unavailable. A failed refinement can retain a valid semantic hint with its original strategy
+reported. No implicit model loading or camera operation occurs.
+
+Each native crop is limited to one million pixels. Rectangle enumeration
+has a hard combinatorial bound of 2,025 cheap or 14,400 refined hypotheses.
+The caller owns the per-query candidate budget and the decision to request
+refinement, with I6's existing four-candidate and 200 matching-hypothesis
+limits unchanged. Keep mask arrays in memory.
+
+For independently generated synthetic truth,
+`measure_feature_support(rgb, bbox, mask, truth_mask)` compares a common
+SIFT feature cohort using I6's conservative descriptor-footprint margin.
+It returns counts of retained, true-supported, falsely retained and
+truth-supported features. Its independent truth is never passed into the
+estimator. This diagnostic reports aggregate counts only. Identification
+accuracy, negative controls, selective invocation costs and physical
+qualification are separate empirical measurements.
