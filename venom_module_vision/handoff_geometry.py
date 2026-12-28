@@ -250,13 +250,13 @@ def _match(reference, candidate):
     ratio = inliers / count
     coverage = _area(first[keep]) / (reference.width * reference.height)
     candidate_coverage = _area(second[keep]) / (candidate.width * candidate.height)
-    metrics = dict(
-        tentative_matches=count,
-        inliers=inliers,
-        inlier_ratio=ratio,
-        reference_coverage=coverage,
-        candidate_coverage=candidate_coverage,
-    )
+    metrics = {
+        "tentative_matches": count,
+        "inliers": inliers,
+        "inlier_ratio": ratio,
+        "reference_coverage": coverage,
+        "candidate_coverage": candidate_coverage,
+    }
     if inliers < MIN_INLIERS or ratio < MIN_INLIER_RATIO:
         return GeometryMatch("abstain", "insufficient_geometric_support", **metrics)
     if coverage < MIN_REFERENCE_COVERAGE:
