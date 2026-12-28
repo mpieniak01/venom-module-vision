@@ -368,8 +368,17 @@ def inspect_cross_view(
     and partitioned before fitting. Heldout proposals are a disjoint feature
     set from the same images, not independently annotated landmarks.
     """
-    first, first_count, first_reason = _describe_view(first_rgb)
-    second, second_count, second_reason = _describe_view(second_rgb)
+    return _inspect_described_views(
+        _describe_view(first_rgb), _describe_view(second_rgb)
+    )
+
+
+def _inspect_described_views(
+    first_description, second_description
+) -> CrossViewProposal:
+    """Reuse the same V10 decision with locally cached feature descriptions."""
+    first, first_count, first_reason = first_description
+    second, second_count, second_reason = second_description
     result = CrossViewProposal(first_features=first_count, second_features=second_count)
     if first is None:
         return replace(result, reason=f"first_{first_reason}")

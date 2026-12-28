@@ -111,3 +111,65 @@ cannot prove that the views are disjoint. The result has no matrix, calibration
 qualification or identity assertion, and cannot be passed to
 `project_planar_roi`. Neither route changes the V05/F2 decision policy, live
 APIs, camera configurations, motor controls or image retention.
+
+## V11 bounded automatic region proposals (I5)
+
+The offline region search compares the frozen pre-loss Rider detection and
+every detection of the same class in a paired secondary frame. Use
+`region_search.inspect_region_candidates(reference_rgb, reference_bbox,
+candidate_rgb, candidates, max_hypotheses=100)`. Both images are native
+RGB uint8 arrays. The reference bbox and each member of the sequence
+`[(candidate_id, bbox), ...]` are half-open integer pixel rectangles
+`(left, top, right, bottom)` in their respective full image. Candidate IDs
+must be unique nonempty strings. The caller is responsible for a complete
+same-class candidate set and must preserve the frozen detector inputs.
+
+I5 declares at most five windows per bbox before inspecting any image:
+the full rectangle and four corner-anchored tiles, each 75% of the bbox
+width and height, rounded up to native pixels. If the tiles would have an
+axis shorter than 48 native pixels, use the whole rectangle alone. An
+invalid or smaller whole rectangle prevents evaluation. The Cartesian
+product of reference and candidate windows defines at most 25 hypotheses
+per candidate. The hard limit is four candidates and 100 total hypotheses.
+An optional lower limit must be a positive integer no greater than 100.
+If the complete plan exceeds the requested budget, I5 returns an abstention
+without evaluating any hypothesis. It never truncates the competitor set.
+
+Each window description is computed only once per bbox. V10's identical
+feature and fit/held-out diagnostic is evaluated on all declared window
+pairs. The maximum query performs 25 window description attempts and 100
+pair comparisons, including failed texture gates. A full-crop input or SIFT
+work-limit can be recovered by all four tiles. A tile work-limit, unexpected
+OpenCV failure or candidate with no evaluable pair leaves its region
+unresolved. Candidate ordering is canonical by ID, and acceptance requires
+the complete search. Two or more supported candidates, or any V10 competing
+feature mapping, cause ambiguity. A single supported candidate can be
+proposed only if every other candidate has completed an evaluable search.
+No supported candidate leads to abstention.
+
+The result is a dataclass suitable for `dataclasses.asdict`. Its status
+is `proposal_supported`, `ambiguous` or `abstain`. Only the first has
+a selected `candidate_id`. Each candidate diagnostic includes its ID and
+status (`proposal_supported`, `ambiguous`, `unavailable` or `abstain`),
+reason, planned/executed/evaluable hypothesis counts, count of supporting
+hypotheses and counts grouped by V10 reason. `reference_roi` and
+`candidate_roi` are the first supporting window pair in fixed full,
+top-left, top-right, bottom-left, bottom-right iteration order, or null if
+none supported. They are normalized half-open rectangle edges by full
+image width and height, distinct from V10's normalized keypoint coordinates.
+These windows are diagnostic bounds for the supporting hypothesis, not a
+localized object or a qualified planar projection. The query also reports
+the planned and attempted hypotheses, window description attempts and
+elapsed wall time in milliseconds. Failed preflight performs zero feature
+work. No pixels, raw feature descriptors or homographies are returned.
+
+Compare I5 against V10 whole-bbox diagnostics on exactly the same paired
+observations and separate physical truth. Report both successes and
+abstentions, candidate ambiguity, description and hypothesis counts, and
+elapsed runtime. Searching multiple windows increases opportunities for
+coincidental geometric support. Holdout features in each V10 hypothesis
+remain disjoint features from the same images, and the hypotheses themselves
+are correlated because the windows overlap. A supporting region can be
+background, copied texture or a shared surface. This offline experiment
+does not qualify physical identity, freshness or the F2 policy and has no
+connection to live camera acquisition or actuation.
