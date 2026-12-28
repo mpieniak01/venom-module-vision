@@ -28,19 +28,19 @@ def policy(kind="target_unobserved", **changes):
     return SelectiveHandoff(
         loss,
         Window.model_validate(
-            dict(
-                episode_id="ep",
-                request_id="q",
-                rider=RIDER,
-                secondary=SECONDARY,
-                partner="xiaomi",
-                deadline_ms=3000,
-                response_ms=400,
-                max_frames=20,
-                max_cost=20,
-                probe_cost=0.125,
-                ask_cost=0.25,
-            )
+            {
+                "episode_id": "ep",
+                "request_id": "q",
+                "rider": RIDER,
+                "secondary": SECONDARY,
+                "partner": "xiaomi",
+                "deadline_ms": 3000,
+                "response_ms": 400,
+                "max_frames": 20,
+                "max_cost": 20,
+                "probe_cost": 0.125,
+                "ask_cost": 0.25,
+            }
             | changes
         ),
     )
@@ -48,15 +48,15 @@ def policy(kind="target_unobserved", **changes):
 
 def header(source="xiaomi", at=1400, seq=1, **changes):
     return Header.model_validate(
-        dict(
-            episode_id="ep",
-            request_id="q",
-            source=source,
-            stream=RIDER if source == "rider" else SECONDARY,
-            sequence=seq,
-            origin_id=f"{source}-{seq}",
-            received_ms=at,
-        )
+        {
+            "episode_id": "ep",
+            "request_id": "q",
+            "source": source,
+            "stream": RIDER if source == "rider" else SECONDARY,
+            "sequence": seq,
+            "origin_id": f"{source}-{seq}",
+            "received_ms": at,
+        }
         | changes
     )
 
@@ -77,13 +77,13 @@ def evidence(h, **features):
         calibrated=True,
         zone="B",
         track_id="8",
-        features=dict(
-            candidate_count=1,
-            appearance_match=0.95,
-            distinguishing_match=0.97,
-            competitor_match=0.15,
-            continuity=0,
-        )
+        features={
+            "candidate_count": 1,
+            "appearance_match": 0.95,
+            "distinguishing_match": 0.97,
+            "competitor_match": 0.15,
+            "continuity": 0,
+        }
         | features,
     )
 
