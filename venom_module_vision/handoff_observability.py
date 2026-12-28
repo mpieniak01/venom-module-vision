@@ -54,7 +54,7 @@ def _inspect_region(rgb, bbox) -> tuple[RegionSupport, _Features | None]:
     except (ValueError, TypeError):
         return RegionSupport("invalid_candidate"), None
     height, width = crop.shape[:2]
-    native = dict(native_width=width, native_height=height)
+    native = {"native_width": width, "native_height": height}
     if width * height > MAX_INPUT_PIXELS:
         return RegionSupport("input_work_limit", **native), None
     if min(width, height) < MIN_NATIVE_SIDE:

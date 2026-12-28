@@ -1,8 +1,8 @@
 import cv2
 import numpy as np
 import pytest
-
 from test_handoff_geometry import bbox, pattern, target
+
 from venom_module_vision.handoff_observability import (
     enroll_observability,
     observability_candidates,

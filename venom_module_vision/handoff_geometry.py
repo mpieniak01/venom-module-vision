@@ -84,7 +84,7 @@ def _inspect_crop(rgb, *, allow_upsampling=True):
     if allow_upsampling and luminance_std < 12:
         return _Description("weak_texture", luminance_std=luminance_std)
     edge_mean = float(cv2.Canny(gray, 40, 100).mean())
-    metrics = dict(luminance_std=luminance_std, edge_density=edge_mean / 255)
+    metrics = {"luminance_std": luminance_std, "edge_density": edge_mean / 255}
     if luminance_std < 12 or edge_mean < 4:
         return _Description("weak_texture", **metrics)
     if scale != 1.0:
