@@ -173,3 +173,46 @@ are correlated because the windows overlap. A supporting region can be
 background, copied texture or a shared surface. This offline experiment
 does not qualify physical identity, freshness or the F2 policy and has no
 connection to live camera acquisition or actuation.
+
+## V12 foreground and background proposals (I6)
+
+I6 adds an offline diagnostic over the same detector candidate list used by
+I5. Each bbox can carry a native, bbox-local binary foreground mask (bool or
+uint8 with values 0/1 or 0/255). The complement inside the bbox defines the
+separate background channel. Both channels are measured from the unmodified
+RGB image. The mask is a spatial prior supplied by the caller, which can
+come from semantic segmentation or independent annotation; its provenance and
+accuracy must be recorded externally. Semantic regions can cover multiple
+physical instances.
+
+`inspect_foreground_candidates(reference_rgb, reference_bbox, candidate_rgb,
+candidates, reference_mask=..., candidate_masks=...)` returns per-candidate
+foreground and background diagnostics using the V10 geometric fit/holdout
+checks and the bounded five-window enumeration from V11. Native scale and
+input/feature limits apply. The image is never altered to draw a new boundary:
+SIFT keypoint support near a mask border is excluded with a conservative
+descriptor-radius margin. Each channel uses its own normalized support extent.
+
+A supported foreground proposal must be unique across the full candidate set.
+Background-only correspondence, an unevaluable foreground or a competing
+foreground proposal cannot select a candidate. If the background has no
+observable texture, it remains explicitly unavailable; processing failures or
+uncovered work limits in the background diagnostic block selection. Identical
+background can coexist with independent foreground evidence. A caller mask
+that covers the wrong surface can still give a false proposal, so independent
+negative controls and truth remain necessary.
+
+Without a supplied mask the central bbox inset is measured as a
+`bbox_proxy`. A proxy is strictly diagnostic and cannot support or rule out a
+candidate. I6 reports the mask mode for the reference and for each candidate,
+and separate channel outcomes, reasons, aggregate hypothesis counts, normalized
+window bounds and elapsed time. It does not expose RGB frames, masks, point
+coordinates, descriptor arrays or a new identity confidence score.
+
+The input cap remains four candidates and up to five predeclared windows for
+each bbox. I6 allows at most 200 total hypotheses (100 foreground and 100
+background), refusing an incomplete planned budget before description. The
+existing V11 I5 API and its independently bounded 100-hypothesis evaluation
+remain available for paired comparisons. Foreground correspondence is an
+experimental geometric proposal and does not qualify synchronization,
+visibility, identity, freshness or actuation.
