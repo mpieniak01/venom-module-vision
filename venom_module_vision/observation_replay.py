@@ -15,7 +15,15 @@ from .frames import decode
 from .handoff_features import Reference, enrich_observation
 from .quality import prepare
 from .sources import Contract, Image64, Millis, Positive
-from .tabletop import Corners, DisplayClock, Point, Table, read_marker
+from .tabletop import (
+    SECONDARY_SOURCES,
+    Corners,
+    DisplayClock,
+    Point,
+    Table,
+    TableSource,
+    read_marker,
+)
 
 Name = Annotated[str, Field(min_length=1, pattern=r"\S")]
 
@@ -23,7 +31,7 @@ Name = Annotated[str, Field(min_length=1, pattern=r"\S")]
 class Native(Contract):
     version: int = Field(ge=1, le=1)
     episode_id: Name
-    source: Literal["rider", "loona"]
+    source: TableSource
     session_id: Name
     epoch: Name
     pipeline_revision: Name
@@ -97,11 +105,16 @@ class Timing:
         self.last_source = -1.0
 
     def estimate(self, obs: Native, display: DisplayClock | None, code: int | None):
+        # A missing marker does not reset a known publication sequence.
+        if obs.source_ms is not None:
+            if obs.source_ms <= self.last_source:
+                raise ValueError("time_reversal")
+            self.last_source = obs.source_ms
         if display is None or code is None or obs.source_ms is None:
             return None
-        if code < self.code or obs.source_ms <= self.last_source:
+        if code < self.code:
             raise ValueError("time_reversal")
-        self.code, self.last_source = code, obs.source_ms
+        self.code = code
         window = display.exposure(code, obs.received_ms, obs.age_floor_ms or 0)
         if not window:
             return None
@@ -115,11 +128,11 @@ class Timing:
             if lo > hi:
                 raise ValueError("inconsistent_capture_clock")
             self.offset = lo, hi
-        elif (obs.source, obs.clock, obs.time_kind) == (
-            "loona",
+        elif obs.source in SECONDARY_SOURCES and (obs.clock, obs.time_kind) == (
             "host_monotonic",
             "publication",
         ):
+            # Publication is only an upper bound on the optical interval.
             if not window["min_ms"] <= obs.source_ms <= obs.received_ms:
                 return None
             window["max_ms"] = min(obs.source_ms, window["max_ms"])

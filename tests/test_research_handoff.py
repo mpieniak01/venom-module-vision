@@ -381,3 +381,26 @@ def test_consistency_of_external_candidate_and_exposure_bounds():
     assert policy().step(1180, evidence(features=inconsistent)).action == "WAIT"
     assert policy().step(1180, evidence(age_floor_ms=31)).action == "WAIT"
     assert policy().step(1180, evidence(age_floor_ms=30)).action == "CONFIRM"
+
+
+@pytest.mark.parametrize("secondary,other", [("xiaomi", "loona"), ("loona", "xiaomi")])
+def test_one_secondary_source_per_window(secondary, other):
+    p = policy(secondary_source=secondary, max_evidence=1)
+    ignored = p.step(1180, evidence(source=other, origin_id="foreign"))
+    assert ignored.action == "WAIT" and ignored.reason == "unexpected_source"
+    assert not ignored.origins and ignored.cost == 0 and not p.history
+    assert p.last_seen_team == p.last_seen_rider == 900
+    decision = p.step(1180, evidence(source=secondary, origin_id="selected"))
+    assert decision.action == "CONFIRM" and decision.origins == ("selected",)
+    assert p.last_seen_team == 1100 and p.last_seen_rider == 900
+
+
+def test_xiaomi_requires_optical_evidence_and_preserves_rider_return():
+    with pytest.raises(ValueError, match="secondary source"):
+        policy(secondary_source="rider")
+    assert policy().step(1180, evidence(source="xiaomi")).reason == "unexpected_source"
+    p = policy(secondary_source="xiaomi")
+    unverified = evidence(source="xiaomi", origin_id="no-clock", exposure=None)
+    assert p.step(1180, unverified).reason == "unqualified_evidence"
+    assert p.step(1181, evidence(source="rider", origin_id="rider")).action == "CONFIRM"
+    assert p.last_seen_team == p.last_seen_rider == 1100

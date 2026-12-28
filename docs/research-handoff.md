@@ -1,6 +1,14 @@
 # Offline hand-off research (V05)
 
-This path is isolated from live camera APIs, overlays and motor control. It is an experimental procedure for a fixed tabletop with separately qualified Rider and Loona views. F1 qualification and independent ground truth are required for physical claims.
+This path is isolated from live camera APIs, overlays and motor control. It is an experimental procedure for a fixed tabletop with a qualified Rider view and one separately calibrated secondary view. F1 qualification and independent ground truth are required for physical claims.
+
+Choose the second camera before each run. Use
+`Handoff(loss, deadline_ms=deadline, max_age_ms=age, secondary_source="xiaomi")`
+for Xiaomi. The default secondary source is `"loona"`. Either configuration
+accepts a Rider return. An observation from the other camera consumes no
+evidence slot or analysis cost. Use a fresh `TrackedCandidates` provider per
+stream. The [calibration procedure](observation-replay.md) applies to both
+secondary sources.
 
 ## Data and decision
 
@@ -12,3 +20,5 @@ This path is isolated from live camera APIs, overlays and motor control. It is a
 The initial thresholds (0.85 histogram appearance, 0.15 lead over the next crop, 0.9 texture match, exactly one plausible candidate scoring at least 0.70 and 100 ms per adjacent zone) are experimental. A stale or unqualified view, boundary, missing candidate, two similar candidates, implausible transition or insufficient distinguishing feature cannot confirm identity. Local track numbers are never used as cross-camera identity. The policy records separate last-confirmed times for Rider and the team. A later observation cannot alter a terminal decision. Its bounded in-memory history is separate from application state.
 
 This is a deterministic pilot for visibly distinguishable targets. A similar-looking substitution, a change of viewing angle or inadequate segmentation can make image matching unreliable. The thresholds and reference method require validation on F1/F2 material before coverage of physical scenarios can be assessed. The replay analyzes retained images or supplied detections, so a simulated decision cost does not measure CPU/GPU, stream traffic or actual savings. Ground truth remains in the evaluator, separate from the policy.
+
+See [selective acquisition](selective-handoff.md) for the optional offline scheduling experiment.

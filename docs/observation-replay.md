@@ -43,4 +43,12 @@ def record(metadata, jpeg, references, point):
 
 Use the pair from `RiderObservationReader.latest()` or `(sample.metadata, sample.jpeg)` from `LoonaObservationReader.read()`. Pass null for unavailable reference or candidate measurements. Separate manual measurements from detector results. Do not supply an expected zone, a scene label or a later frame. Start a fresh run for each episode, epoch or pipeline change. Keep the original origin ID through transformations. A digest alone cannot detect externally re-encoded copies.
 
+For a Xiaomi preview, pair the original JPEG with its producer metadata. Set
+`source` to `xiaomi` in both the record and table calibration. Supply the actual
+publication time as `source_ms` in the `host_monotonic` clock with
+`time_kind="publication"`, as for Loona. Publication bounds the latest
+possible exposure. An optical marker and a calibrated display log are still
+required. Leave unavailable timestamps null. A PTZ adjustment invalidates the
+fixed calibration. Restart with a new session and verified landmarks.
+
 Each output line contains `observation` ready for the Cooperation Lab validator, `reason` and `marker_read_ns` (local decoding of the strip, masking and timing checks). Charge this overhead separately. It varies by machine and is excluded from policy input. A null zone indicates insufficient evidence. No command, device discovery or live model is involved. See `tests/test_observation_replay.py` for executable synthetic examples.
