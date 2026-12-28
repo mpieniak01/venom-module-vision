@@ -121,9 +121,11 @@ async function run() {
         if (!result.ok) throw Error(String(result.status));
         return result.json();
       }
-      function camera({getFrame}) {
+      function camera({source,getFrame,onResult}) {
         window.cameraImage=getFrame();
-        return ()=>{window.cameraStopped=true;};
+        window.cameraResults ??= {};
+        window.cameraResults[source]=onResult;
+        return ()=>{window.cameraStopped=true;delete window.cameraResults[source];};
       }
       createRoot(document.getElementById("app")).render(<VisionPanel request={request} startCamera={camera} uuid={()=>crypto.randomUUID()} language="pl"/>);
     `,
@@ -148,10 +150,16 @@ async function run() {
     page.on("pageerror", (error) => errors.push(error.message));
     const base = origin || "http://127.0.0.1:12345";
     let img;
+    let img43;
     let fail = false;
     let disconnectQuest = false;
     let freezeDepth = false;
     let sharedPreviewActive = false;
+    let wifiConfigured = true;
+    let robotsActive = false;
+    let failRiderSnapshot = false;
+    const loonaId = "12345678-1234-1234-1234-123456789abc";
+    const scans = [];
     const previewRequests = [];
     let seq = 0;
     await page.route("**/*", async (route) => {
@@ -163,10 +171,26 @@ async function run() {
         else status.live_profiles[source] = profile;
         return route.fulfill({ json: status.live_profiles });
       }
-      if (!origin && req.url() === base + "/api/v1/smart-home/camera-previews")
+      if (!origin && req.url() === base + "/api/v1/smart-home/camera-previews") {
+        scans.push("xiaomi");
         return route.fulfill({
-          json: [{ entity_id: "switch.camera", active: sharedPreviewActive }],
+          json: wifiConfigured ? [{ entity_id: "switch.camera", active: sharedPreviewActive }] : [],
         });
+      }
+      if (!origin && req.url() === base + "/api/v1/rider/camera/pipeline") {
+        scans.push("rider");
+        return route.fulfill({ json: { supported: true, state: robotsActive ? "active" : "idle", camera_session: "test" } });
+      }
+      if (!origin && req.url() === base + "/api/loona/v1/status") {
+        scans.push("loona");
+        return route.fulfill({ json: { media: { id: loonaId, phase: robotsActive ? "connected" : "idle", frame_age_seconds: 0.1 } } });
+      }
+      if (!origin && [base + "/api/v1/rider/camera/vision-preview", base + `/api/loona/v1/media/${loonaId}/stream.mjpg`].includes(req.url())) {
+        assert.equal(req.method(), "GET");
+        const rider = req.url().endsWith("/vision-preview");
+        if (rider && failRiderSnapshot) return route.fulfill({ status: 503 });
+        return route.fulfill({ contentType: "image/png", body: Buffer.from((rider ? img43 : img).split(",")[1], "base64") });
+      }
       if (
         !origin &&
         req.url().startsWith(
@@ -174,6 +198,7 @@ async function run() {
         )
       ) {
         previewRequests.push(req.url());
+        if (!req.url().includes("existing_only")) sharedPreviewActive = true;
         return route.fulfill({
           contentType: "image/png",
           body: Buffer.from(img.split(",")[1], "base64"),
@@ -232,12 +257,14 @@ async function run() {
       return route.fulfill({ json: body ? mock(body, img) : status });
     });
     await page.goto(base);
-    img = await page.evaluate(() => {
+    [img, img43] = await page.evaluate(() => {
       const canvas = document.createElement("canvas");
       canvas.width = 320;
-      canvas.height = 180;
-      canvas.getContext("2d").fillRect(0, 0, 320, 180);
-      return canvas.toDataURL();
+      return [180, 240].map(height => {
+        canvas.height = height;
+        canvas.getContext("2d").fillRect(0, 0, 320, height);
+        return canvas.toDataURL();
+      });
     });
     for (const file of bundle.outputFiles) {
       if (file.path.endsWith(".css"))
@@ -254,7 +281,10 @@ async function run() {
         .click();
     await page.getByText("Oczekiwanie na obraz z panelu").waitFor();
     assert.equal(requests.length, 0);
+    assert.equal(await page.locator("[data-slot]").count(), 0);
+    await page.getByLabel("Tylko aktywne").uncheck();
     assert.equal(await page.locator("[data-slot]").count(), 7);
+    await page.getByText("Ustawienia kamer i połączenia prywatne", { exact: true }).click();
     if (!origin) {
       assert.equal(await page.evaluate(() => !!window.cameraImage), false);
       for (const [source, profile] of [
@@ -263,6 +293,10 @@ async function run() {
         ["xiaomi", "inherit"],
         ["default", "provider"],
       ]) {
+        if (source !== "default") {
+          const settings = page.locator(`[data-slot=${source}] [data-camera-settings]`);
+          if (await settings.getAttribute("aria-pressed") !== "true") await settings.click();
+        }
         await page
           .locator("[data-profile=" + source + "]")
           .selectOption(profile);
@@ -274,49 +308,180 @@ async function run() {
       }
       assert.equal(await page.evaluate(() => !!window.cameraImage), false);
       assert.equal(previewRequests.length, 0);
+      scans.length = 0;
       sharedPreviewActive = true;
-      await page.waitForTimeout(1100);
-      await click("Odśwież status");
-      await page.waitForFunction(
-        () => window.cameraImage?.naturalWidth === 320,
-      );
-      await page.getByRole("heading", { name: "Aktywne podglądy · 1" }).waitFor();
+      robotsActive = true;
+      await click("Odśwież kamery");
+      await page.getByRole("heading", { name: "Aktywne podglądy · 3" }).waitFor();
+      assert.deepEqual([...new Set(scans)].sort(), ["loona", "rider", "xiaomi"]);
+      assert.equal(await page.locator("[data-live] img:visible").count(), 3);
       assert.equal(previewRequests.length, 1);
       assert(previewRequests[0].endsWith("?existing_only=true"));
-      await click("Zatrzymaj Xiaomi w Vision");
-      await page.waitForFunction(
-        () => window.cameraStopped && !window.cameraImage.hasAttribute("src"),
-      );
-      await click("Otwórz podgląd Xiaomi");
-      await page.waitForFunction(
-        () => window.cameraImage?.naturalWidth === 320,
-      );
-      assert.equal(previewRequests.length, 2);
-      assert(previewRequests[1].endsWith("/camera-analysis/live"));
-      await click("Zatrzymaj Xiaomi w Vision");
-      await page.waitForFunction(
-        () => window.cameraStopped && !window.cameraImage.hasAttribute("src"),
-      );
+      // Different source aspect ratios, raw/analysis changes and signal loss
+      // must preserve even the second row's position.
+      await page.setViewportSize({ width: 1080, height: 960 });
+      await page.evaluate(() => window.scrollTo(0, 0));
+      const viewport = id => page.locator(`[data-slot=${id}] [data-preview-viewport]`);
+      const cameraIds = ["xiaomi", "rider", "loona"];
+      const geometry = () => Promise.all(cameraIds.map(id => viewport(id).boundingBox()));
+      let initialGeometry = await geometry();
+      const near = (a, b, message) => assert(Math.abs(a - b) < 0.6, `${message}: ${a} / ${b}`);
+      for (const rect of initialGeometry) {
+        near(rect.width, initialGeometry[0].width, "common viewport width");
+        near(rect.height, initialGeometry[0].height, "common viewport height");
+      }
+      near(initialGeometry[0].y, initialGeometry[1].y, "same row alignment");
+      assert(initialGeometry[2].y > initialGeometry[0].y);
+      const assertGeometry = async () => {
+        const current = await geometry();
+        current.forEach((rect, index) => {
+          for (const key of ["x", "y", "width", "height"])
+            near(rect[key], initialGeometry[index][key], `${cameraIds[index]} stable ${key}`);
+        });
+      };
+      const xiaomiFrame = mock({ source_id: "xiaomi", session_id: "native-wifi", sequence: 1, profile: "hog", rgb: "frame" }, img);
+      const riderFrame = { ...mock({ source_id: "rider", session_id: "native-rider", sequence: 1, profile: "hog", rgb: "frame" }, img43), height: 240 };
+      await page.evaluate(([xiaomi, rider]) => {
+        window.cameraResults.xiaomi(xiaomi);
+        window.cameraResults.rider(rider);
+      }, [xiaomiFrame, riderFrame]);
+      await page.locator("[data-slot=xiaomi][data-effective=hog] [data-frame-image]").waitFor();
+      await page.locator("[data-slot=rider][data-effective=hog] [data-frame-image]").waitFor();
+      await assertGeometry();
+      const fitted = await viewport("rider").locator("[data-frame-image]").boundingBox();
+      near(fitted.width / fitted.height, 4 / 3, "undistorted Rider image");
+      near(fitted.height, initialGeometry[1].height, "full camera field visible");
+      const box = await viewport("rider").locator("[data-moving]").boundingBox();
+      near(box.x, fitted.x + fitted.width * 32 / 320, "overlay aligned with image");
+      near(box.y, fitted.y + fitted.height * 45 / 240, "overlay aligned with image");
+
+      const manyObjects = { ...riderFrame, sequence: 2, objects: Array.from({ length: 14 }, (_, i) => ({
+        ...riderFrame.objects[0], track_id: 14 - i, label: `object ${14 - i}`, score: .9 - i * .04,
+      })) };
+      await page.evaluate(frame => window.cameraResults.rider(frame), manyObjects);
+      await page.locator("[data-slot=rider] [data-camera-objects]").getByText("Obiekty · 14").waitFor();
+      await page.locator("[data-slot=rider] [data-camera-objects]").click();
+      const riderDetails = page.locator("[data-camera-details=rider]");
+      const xiaomiDetails = page.locator("[data-camera-details=xiaomi]");
+      const xiaomiSettings = page.locator("[data-slot=xiaomi] [data-camera-settings]");
+      const xiaomiObjects = page.locator("[data-slot=xiaomi] [data-camera-objects]");
+      const riderObjects = page.locator("[data-slot=rider] [data-camera-objects]");
+      const riderSettings = page.locator("[data-slot=rider] [data-camera-settings]");
+      if (await xiaomiSettings.getAttribute("aria-pressed") !== "true") await xiaomiSettings.click();
+      await xiaomiDetails.locator("[data-profile=xiaomi]").waitFor();
+      const browser = riderDetails.locator("[data-object-browser]");
+      await browser.waitFor();
+      await page.evaluate(() => window.scrollTo(0, 0));
+      const [leftCard, rightCard, leftDetails, rightDetails] = await Promise.all([
+        page.locator("[data-slot=xiaomi]").boundingBox(), page.locator("[data-slot=rider]").boundingBox(),
+        xiaomiDetails.boundingBox(), riderDetails.boundingBox(),
+      ]);
+      for (const [card, details] of [[leftCard, leftDetails], [rightCard, rightDetails]]) {
+        near(card.x, details.x, "details aligned to camera column");
+        near(card.width, details.width, "details match camera width");
+        assert(details.y > card.y + card.height);
+      }
+      near(leftDetails.y, rightDetails.y, "details start on the same row");
+      assert.equal(await page.locator("[data-camera-details] button[aria-pressed]").count(), 0);
+      await xiaomiObjects.click();
+      await xiaomiDetails.locator("[data-object-browser]").waitFor();
+      assert.equal(await riderObjects.getAttribute("aria-pressed"), "true");
+      await xiaomiSettings.click();
+      await xiaomiDetails.locator("[data-profile=xiaomi]").waitFor();
+      assert.equal(await browser.isVisible(), true);
+      await page.evaluate(() => window.scrollTo(0, 0));
+      initialGeometry = await geometry();
+      const trackIds = () => browser.locator("[data-track-id]").evaluateAll(rows => rows.map(row => Number(row.dataset.trackId)));
+      assert.deepEqual(await trackIds(), [1, 2, 3, 4, 5, 6]);
+      const browserHeight = (await browser.boundingBox()).height;
+      await browser.getByRole("button", { name: "Następna", exact: true }).click();
+      assert.deepEqual(await trackIds(), [7, 8, 9, 10, 11, 12]);
+      assert.equal(await browser.getAttribute("data-frozen"), "true");
+      await riderSettings.click();
+      await riderDetails.locator("[data-profile=rider]").waitFor();
+      assert.equal(await xiaomiSettings.getAttribute("aria-pressed"), "true");
+      await riderObjects.click();
+      assert.equal(await browser.getAttribute("data-frozen"), "true");
+      assert.deepEqual(await trackIds(), [7, 8, 9, 10, 11, 12]);
+      await riderObjects.click();
+      assert.equal(await riderDetails.isVisible(), false);
+      assert.equal(await xiaomiDetails.isVisible(), true);
+      await riderObjects.click();
+      assert.equal(await browser.getAttribute("data-frozen"), "true");
+      const fewerObjects = { ...manyObjects, sequence: 3, objects: [manyObjects.objects[13], manyObjects.objects[0]] };
+      await page.evaluate(frame => window.cameraResults.rider(frame), fewerObjects);
+      await page.locator("[data-slot=rider] [data-camera-objects]").getByText("Obiekty · 2").waitFor();
+      assert.deepEqual(await trackIds(), [7, 8, 9, 10, 11, 12]);
+      near((await browser.boundingBox()).height, browserHeight, "stable browser height while frozen");
+      await browser.getByRole("button", { name: "Wznów listę" }).click();
+      assert.deepEqual(await trackIds(), [1, 14]);
+      assert.equal(await browser.getAttribute("data-frozen"), "false");
+      near((await browser.boundingBox()).height, browserHeight, "stable browser height with fewer objects");
+      await browser.getByRole("button", { name: "Wstrzymaj listę" }).click();
+      const scrollables = await page.locator("[data-slot], [data-camera-details]").evaluateAll(roots => roots.flatMap(root =>
+        [root, ...root.querySelectorAll("*")].filter(element => {
+          const overflow = getComputedStyle(element).overflowY;
+          return ["auto", "scroll"].includes(overflow) && element.scrollHeight > element.clientHeight + 1;
+        }).map(element => element.className)));
+      assert.deepEqual(scrollables, [], "no nested vertical scrollbars in live camera wall or object browser");
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await assertGeometry();
+      const resizedRider = { ...riderFrame, sequence: 4, profile: "raw", height: 180, images: { rgb: img }, objects: [] };
+      await page.evaluate(frame => window.cameraResults.rider(frame), resizedRider);
+      await page.locator("[data-slot=rider][data-effective=raw] [data-frame-image]").waitFor();
+      assert.deepEqual(await trackIds(), [1, 14]);
+      await browser.getByRole("button", { name: "Wznów listę" }).click();
+      await browser.getByText("Brak bieżącej analizy").waitFor();
+      near((await browser.boundingBox()).height, browserHeight, "stable browser height without analysis");
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await assertGeometry();
+      await page.evaluate(() => window.cameraResults.rider(null));
+      await viewport("rider").locator("[data-frame-image]").waitFor({ state: "detached" });
+      await assertGeometry();
+      failRiderSnapshot = true;
+      await page.locator("[data-live=rider]").waitFor({ state: "detached" });
+      await assertGeometry();
+      failRiderSnapshot = false;
+      await page.locator("[data-live=rider]").waitFor();
+      await assertGeometry();
+      await page.evaluate(() => window.cameraResults.xiaomi(null));
+      await viewport("xiaomi").locator("[data-frame-image]").waitFor({ state: "detached" });
+      await page.setViewportSize({ width: 390, height: 960 });
+      const [mobileXiaomi, mobileRider] = await Promise.all([viewport("xiaomi").boundingBox(), viewport("rider").boundingBox()]);
+      near(mobileXiaomi.x, mobileRider.x, "mobile cameras stack vertically");
+      assert(mobileRider.y > mobileXiaomi.y + mobileXiaomi.height);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+      await page.setViewportSize({ width: 1440, height: 960 });
+      console.log("Camera viewport OK: equal dimensions, fixed positions, full frame, overlays, raw/processed/lost/recovered");
+      console.log("Object browser OK: stable order, fixed height, pagination, frozen results and no nested scrollbars");
+      sharedPreviewActive = false;
+      const wifiRefresh = page.waitForResponse(response => response.url().endsWith("/camera-analysis/live"));
+      await click("Odśwież kamery");
+      await wifiRefresh;
+      await page.getByRole("heading", { name: "Aktywne podglądy · 3" }).waitFor();
+      assert(previewRequests.some(url => url.endsWith("/camera-analysis/live")));
+      wifiConfigured = false;
+      robotsActive = false;
       status.recent_sources = ["quest", "xiaomi"];
-      await click("Odśwież status");
+      await click("Odśwież kamery");
       await page.getByText("Vision odbiera obraz").first().waitFor();
-      await page.getByLabel("Tylko aktywne").check();
+      await page.getByRole("heading", { name: "Aktywne podglądy · 0" }).waitFor();
       assert.equal(await page.locator("[data-slot]").count(), 2);
       assert.equal(await page.locator("[data-live]").count(), 0);
-      await page.getByLabel("Tylko aktywne").uncheck();
       status.recent_sources = [];
-      await click("Odśwież status");
+      await click("Odśwież kamery");
       await page
         .getByText("Vision odbiera obraz")
         .first()
         .waitFor({ state: "detached" });
+      await page.getByLabel("Tylko aktywne").uncheck();
     }
     assert.equal(
       await page.locator("[data-slot=recording], [data-slot] img").count(),
       0,
     );
-    await page.locator("[data-slot=quest] summary").click();
-    await page.locator("[data-slot=quest] details[open]").waitFor();
+    await page.locator("[data-slot=quest] [data-camera-settings]").click();
+    await page.locator("[data-camera-details=quest]").getByText("Możliwości", { exact: true }).waitFor();
     const liveFrame = mock(
       {
         source_id: "rider",
@@ -348,6 +513,7 @@ async function run() {
       window.channel.postMessage(frame);
     }, liveFrame);
     await page.locator("[data-live=rider] img").waitFor();
+    await page.locator("[data-live=rider] [data-camera-objects]").click();
     await page.getByText("słabe światło", { exact: true }).waitFor();
     await page.getByText(/21\/255.*korekcja jasności/).waitFor();
     await page.evaluate(() =>
@@ -381,9 +547,13 @@ async function run() {
       assert.equal(await page.locator("[data-live] img").count(), 7);
       await page.locator("[data-live=quest]").getByText("Powiększ").click();
       assert.equal(await page.locator("[data-live]").count(), 1);
-      await layer("right");
+      await page.locator("[data-live=quest] select[data-live-layer]").selectOption("right");
       await click("Wszystkie kamery");
       assert.equal(await page.locator("[data-live]").count(), 7);
+      const pairedRefresh = page.waitForResponse(response => response.request().headers()["x-vision-view"] === "a".repeat(32));
+      await click("Odśwież kamery");
+      await pairedRefresh;
+      await page.getByRole("heading", { name: "Aktywne podglądy · 7" }).waitFor();
       await page.setViewportSize({ width: 375, height: 800 });
       assert(
         await page.evaluate(

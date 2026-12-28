@@ -4,7 +4,7 @@ import { api, type Frame, type Transport } from "./stream";
 type Sample = { id: string; frame: Frame; received: number };
 const lifetime = 2200;
 
-function validFrame(frame: Frame) {
+export function validFrame(frame: Frame) {
   const quality = frame?.quality;
   return (
     (quality === undefined ||
@@ -62,7 +62,7 @@ function validFrame(frame: Frame) {
 
 export type Pair = { id: string; code: string };
 
-export function useLive(request: Transport["request"], pairs: Pair[]) {
+export function useLive(request: Transport["request"], pairs: Pair[], revision: number) {
   const [frames, setFrames] = useState<Sample[]>([]);
   const [missing, setMissing] = useState<string[]>([]);
   // Keep the cursor even after the corresponding image has expired.
@@ -166,7 +166,7 @@ export function useLive(request: Transport["request"], pairs: Pair[]) {
       clearInterval(expiry);
       channel?.close();
     };
-  }, [pairs, request]);
+  }, [pairs, request, revision]);
   function disconnect(id: string) {
     cursors.current.delete(id);
     setFrames((rows) => rows.filter((row) => row.id !== id));
