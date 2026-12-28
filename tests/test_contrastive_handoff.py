@@ -146,4 +146,24 @@ def test_work_limits(monkeypatch):
     rgb = pattern(11)
     mask = np.ones(rgb.shape[:2], dtype=bool)
     monkeypatch.setattr(contrastive_handoff, "MAX_INPUT_PIXELS", 8)
-    assert compare(rgb, mask, rgb, mask).status == "unavailable"
+    result = compare(rgb, mask, rgb, mask)
+    assert result.status == "unavailable"
+    assert result.candidates[0].reason == "input_work_limit"
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint64, np.int64])
+def test_context_coordinates_are_independent_of_integer_dtype(dtype):
+    first, _ = mount(pattern(11), 93, 10, 10)
+    second, _ = mount(pattern(11), 94, 10, 10)
+    target_box = (10, 10, 210, 170)
+    mask = np.ones((160, 200), dtype=bool)
+
+    def evaluate(box):
+        return inspect_contrastive_candidates(
+            first, box, second, [("target", box)], mask, {"target": mask}
+        )
+
+    original = evaluate(target_box)
+    converted = evaluate(tuple(dtype(value) for value in target_box))
+    assert original.status == "proposal_supported", original
+    assert replace(converted, elapsed_ms=original.elapsed_ms) == original

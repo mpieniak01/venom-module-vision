@@ -33,9 +33,11 @@ masks, keypoints, descriptors or estimated transformations.
   unique local proposal if target evidence recurs in context, or if valid
   context geometry has at least 80% as many combined fit/holdout inliers as
   target geometry. A competing geometric mapping is also context evidence.
-  If either context descriptor is unavailable or context geometry fails,
-  abstain conservatively. Target geometry is computed identically with or
-  without context and any veto can only discard the local winner.
+  If either context descriptor is unavailable or context geometry raises an
+  execution error, abstain conservatively. A completed context geometry
+  comparison without supported correspondences does not itself veto target
+  support. Target geometry is computed identically with or without context
+  and any veto can only discard the local winner.
 
 The paired `use_context_veto=False` ablation keeps the exact same target
 descriptor and geometry checks, candidate ordering and selection. Its context

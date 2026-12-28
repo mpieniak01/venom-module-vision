@@ -66,8 +66,6 @@ class ContrastiveHandoff:
 
 def _mask(crop, mask):
     height, width = crop.shape[:2]
-    if height * width > MAX_INPUT_PIXELS:
-        return None, "unavailable"
     if mask is None:
         proxy = np.zeros((height, width), dtype=bool)
         x, y = width // 4, height // 4
@@ -85,6 +83,19 @@ def _mask(crop, mask):
         return None, "unavailable"
     binary = mask.astype(bool)
     return (binary, "provided_mask") if binary.any() else (None, "unavailable")
+
+
+def _describe_input(crop, mask):
+    height, width = crop.shape[:2]
+    # Preserve the work-limit reason and stop before validating or allocating
+    # a mask at an unsupported size.
+    if height * width > MAX_INPUT_PIXELS:
+        return None, "unavailable", (None, None, "input_work_limit")
+    mask, mode = _mask(crop, mask)
+    description = (
+        _describe(crop, mask) if mask is not None else (None, None, "invalid_mask")
+    )
+    return mask, mode, description
 
 
 def _describe(rgb, mask):
@@ -132,7 +143,7 @@ def _describe(rgb, mask):
 
 
 def _context_description(rgb, bbox, mask):
-    left, top, right, bottom = bbox
+    left, top, right, bottom = map(int, bbox)
     height, width = rgb.shape[:2]
     dx, dy = (right - left) // 2, (bottom - top) // 2
     x, y = max(0, left - dx), max(0, top - dy)
@@ -224,7 +235,9 @@ def _local_row(candidate_id, first, second, first_mode, second_mode):
     proposal = _inspect_described_views(first, second)
     status: Status = proposal.status
     reason = proposal.reason
-    if first_mode != "provided_mask" or second_mode != "provided_mask":
+    if "input_work_limit" in (first[2], second[2]):
+        status, reason = "unavailable", "input_work_limit"
+    elif first_mode != "provided_mask" or second_mode != "provided_mask":
         status, reason = "unavailable", "foreground_mask_unavailable"
     elif proposal.reason == "ambiguous_feature_location":
         status = "ambiguous"
@@ -301,10 +314,7 @@ def _candidate_row(
     use_context_veto,
 ):
     candidate = _crop(candidate_rgb, bbox, min_side=MIN_NATIVE_SIDE)
-    mask, mode = _mask(candidate, mask)
-    second = (
-        _describe(candidate, mask) if mask is not None else (None, None, "invalid_mask")
-    )
+    mask, mode, second = _describe_input(candidate, mask)
     row = _local_row(row_id, first, second, first_mode, mode)
     if use_context_veto and mask is not None and first_context is not None:
         return _negative_evidence(
@@ -335,12 +345,7 @@ def inspect_contrastive_candidates(
         if candidate_masks is not None and not isinstance(candidate_masks, Mapping):
             raise ValueError("invalid_candidate_masks")
         reference = _crop(reference_rgb, reference_bbox, min_side=MIN_NATIVE_SIDE)
-        mask, mode = _mask(reference, reference_mask)
-        first = (
-            _describe(reference, mask)
-            if mask is not None
-            else (None, None, "invalid_mask")
-        )
+        mask, mode, first = _describe_input(reference, reference_mask)
         first_context = (
             _context(reference_rgb, reference_bbox, mask)
             if use_context_veto and mask is not None
