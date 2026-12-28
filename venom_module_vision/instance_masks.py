@@ -6,6 +6,7 @@ The only image-valued result is the crop-local mask for in-memory matching.
 """
 
 from dataclasses import dataclass
+from itertools import pairwise
 from math import ceil
 from time import perf_counter
 from typing import Literal
@@ -161,7 +162,7 @@ def _distributed_edge(integral, line, start, end):
     return (
         sum(
             integral[b, line] - integral[a, line] >= 0.05 * (b - a)
-            for a, b in zip(boundaries, boundaries[1:], strict=False)
+            for a, b in pairwise(boundaries)
         )
         >= 2
     )
