@@ -264,3 +264,59 @@ truth-supported features. Its independent truth is never passed into the
 estimator. This diagnostic reports aggregate counts only. Identification
 accuracy, negative controls, selective invocation costs and physical
 qualification are separate empirical measurements.
+
+## V14 pretrained box-prompted instance masks (I8)
+
+The offline `prompted_masks.PromptedMaskEstimator` optionally uses a pretrained
+SAM-family segmentation model independently of the detector and V13's boundary
+and appearance proposals. It accepts a native RGB uint8 frame and the complete
+half-open detector bbox `(left, top, right, bottom)`. The caller must supply a
+local model snapshot explicitly. The module needs the optional `models`
+dependencies for real model inference; deterministic tests inject a backend.
+
+The tested checkpoint is [Zigeng/SlimSAM-uniform-50](https://huggingface.co/Zigeng/SlimSAM-uniform-50/tree/d67c795ed0caaec7423d799da25cdeded48aac40),
+revision `d67c795ed0caaec7423d799da25cdeded48aac40`, Apache-2.0, with
+`model.safetensors` SHA-256
+`c6146291d993f315ae1951e1209555d6c9dea1404546dc54edbc3f15fb1d8e69`.
+The model card describes SlimSAM as a pruning and distillation method using
+pretrained SAM. This research path does not train or fine-tune the model.
+
+Supply the snapshot previously downloaded and verified by the operator:
+
+```python
+from venom_module_vision.prompted_masks import PromptedMaskEstimator
+
+estimator = PromptedMaskEstimator.from_snapshot(snapshot_path, device="cuda")
+result = estimator.estimate(rgb, bbox)
+```
+
+Both `cpu` and `cuda` are explicit devices. The loader requires local
+`config.json`, `preprocessor_config.json`, and `model.safetensors`; it uses
+`local_files_only=True` and `use_safetensors=True`. There is no model load at
+import, application startup or camera request. Repeat inference reuses the
+loaded model. Model/device initialization failures are reported by the loader.
+
+For bounded native crops (at most one million pixels), a 10% margin limited to
+64 pixels adds context around the box, clipped to the frame. The context can be
+at most 1152 pixels on either side. Each eligible crop triggers one SAM forward
+with a single bbox prompt and at most three output mask proposals. The decoder
+logits are projected to native context coordinates and then clipped to the
+original box. Predicted IoU must be between 0.70 and 1; stability, measured as
+the area ratio of the `logit > +1` and `logit > -1` masks in the bbox, must be at
+least 0.75. The existing component and area checks require one significant
+region with area fraction 0.08–0.94 and reject weakly joined sizeable cores.
+Near-tied eligible masks (quality lead at most 0.05) with mask disagreement
+`1 - IoU > 0.50` lead to ambiguity. The quality, stability and component
+thresholds are fixed for the initial experiment.
+
+The result carries a read-only native crop binary uint8 mask (0/1) only when
+`status == "estimated"`. Other statuses are `ambiguous` and `unavailable`.
+Diagnostics include elapsed milliseconds, the selected proposal's predicted
+IoU, stability, area fraction, the largest near-tie disagreement if any,
+context pixel count, proposal count, and attempted model-call count. Invalid
+inputs make zero model calls. These scalar model predictions describe mask
+quality and cannot confirm physical identity. Missing or unstable masks require
+an explicit abstention or a separately declared fallback policy. No annotations,
+identity labels or calibration results enter the estimator. No images or
+masks are written to disk by this module, and the live decision policy,
+service, camera and robot settings are unaffected.
