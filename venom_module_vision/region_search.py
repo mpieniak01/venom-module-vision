@@ -113,8 +113,17 @@ def _uncovered_budget(descriptions):
 def _inspect_candidate(
     candidate_id, reference_rgb, references, candidate_rgb, candidate_windows
 ):
-    reasons = Counter()
     candidate_descriptions = _describe_windows(candidate_rgb, candidate_windows)
+    return _inspect_descriptions(
+        candidate_id, reference_rgb, references, candidate_rgb, candidate_descriptions
+    )
+
+
+def _inspect_descriptions(
+    candidate_id, reference_rgb, references, candidate_rgb, candidate_descriptions
+):
+    """Reuse complete V10 fit/holdout enumeration for independently described channels."""
+    reasons = Counter()
     first_support = None
     supported = evaluable = 0
     incomplete = False
@@ -146,7 +155,7 @@ def _inspect_candidate(
         candidate_id=candidate_id,
         status=status,
         reason=reason,
-        hypotheses_planned=len(references) * len(candidate_windows),
+        hypotheses_planned=len(references) * len(candidate_descriptions),
         hypotheses_executed=sum(reasons.values()),
         hypotheses_evaluable=evaluable,
         supported_hypotheses=supported,
