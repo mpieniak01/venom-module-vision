@@ -218,20 +218,42 @@ def test_small_valid_box_uses_only_native_full_hypothesis(monkeypatch):
     assert result.descriptions_attempted == 2
 
 
-def test_failed_feature_budget_needs_covered_tiles(monkeypatch):
+@pytest.mark.parametrize("failed_tile", [False, True])
+def test_failed_feature_budget_needs_covered_tiles(monkeypatch, failed_tile):
     image = pattern(11)
+    descriptions = 0
 
     def describe(rgb):
-        if rgb.shape[1] == 200 or rgb.shape[0] == 120:
+        nonlocal descriptions
+        descriptions += 1
+        # The tenth description is the last candidate tile. All other
+        # windows are evaluable and have supporting geometry.
+        if failed_tile and descriptions == 10:
             return None, 650, "feature_work_limit"
         return object(), 32, "described"
 
+    def compare(first, second):
+        if second[0] is None:
+            return CrossViewProposal(reason="second_feature_work_limit")
+        return CrossViewProposal(
+            status="proposal_supported", reason="heldout_features_supported"
+        )
+
     monkeypatch.setattr(region_search, "_describe_view", describe)
+    monkeypatch.setattr(region_search, "_inspect_described_views", compare)
     result = inspect_region_candidates(
         image, bbox(image), image, [("target", bbox(image))]
     )
-    assert result.status == "abstain"
-    assert result.candidates[0].status == "unavailable"
+    candidate = result.candidates[0]
+    assert candidate.hypotheses_executed == 25
+    if failed_tile:
+        assert candidate.supported_hypotheses == candidate.hypotheses_evaluable == 20
+        assert result.status == "abstain"
+        assert candidate.status == "unavailable"
+    else:
+        assert candidate.supported_hypotheses == 25
+        assert result.status == "proposal_supported"
+        assert result.candidate_id == "target"
 
 
 def test_tiles_recover_shared_region_when_whole_view_is_weak():
