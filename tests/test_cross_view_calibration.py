@@ -6,10 +6,12 @@ import pytest
 from test_handoff_geometry import pattern
 
 from venom_module_vision.cross_view_calibration import (
+    _competing_mapping,
     fit_planar_calibration,
     inspect_cross_view,
     project_planar_roi,
 )
+from venom_module_vision.handoff_geometry import _Features
 
 
 def landmarks():
@@ -238,3 +240,26 @@ def test_competing_feature_planes_refuse_in_both_source_directions():
         result = inspect_cross_view(first, second)
         assert result.reason == "ambiguous_feature_location"
         assert result.status == "abstain"
+
+
+def test_alternative_location_not_hidden_by_unmodeled_horizon():
+    source = np.float32(
+        [
+            [10, 10],
+            [20, 10],
+            [30, 10],
+            [10, 35],
+            [30, 35],
+            [10, 60],
+            [20, 60],
+            [30, 60],
+            [50, 40],
+        ]
+    )
+    target = source + np.float32([40, 10])
+    primary = np.float64([[0.6, 0, -0.26], [0.5, 0.12, -0.25], [1, 0, -0.5]])
+    hull = cv2.convexHull(source[:8] / 100).reshape(-1, 2)
+    first = _Features(source, np.zeros((9, 128), np.float32), 101, 101)
+    second = _Features(target, np.zeros((9, 128), np.float32), 101, 101)
+    reverse = {index: cv2.DMatch(index, index, 0) for index in range(9)}
+    assert _competing_mapping(first, second, reverse, primary, hull)

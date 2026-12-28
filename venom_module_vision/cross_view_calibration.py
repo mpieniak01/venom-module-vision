@@ -329,17 +329,24 @@ def _competing_mapping(first, second, reverse, matrix, source_hull):
         for match in reverse.values()
     ]
     a, b = _normalized_matches(matches, first, second)
+    # A homography is qualified only on the observed plane. Ignore locations
+    # outside that support before projection, including its possible horizon.
+    inside = [
+        index for index, source in enumerate(a) if _contains(source_hull, [source])
+    ]
+    if len(inside) < MIN_AUTO_PAIRS:
+        return False
+    matches = [matches[index] for index in inside]
+    a, b = a[inside], b[inside]
     projected = _project(matrix, a)
     if projected is None:
-        return False
-    # Look only at matches on the fitted source support, whose destinations
-    # disagree substantially with the primary transform.
+        return True
     residual = [
         match
-        for match, source, error in zip(
-            matches, a, np.linalg.norm(projected - b, axis=1), strict=True
+        for match, error in zip(
+            matches, np.linalg.norm(projected - b, axis=1), strict=True
         )
-        if error > 2 * MAX_ERROR and _contains(source_hull, [source])
+        if error > 2 * MAX_ERROR
     ]
     residual = _distinct_locations(residual, first, second)
     if len(residual) < MIN_AUTO_PAIRS:
