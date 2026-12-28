@@ -39,6 +39,7 @@ import {
   type Layer,
 } from "./stream";
 import { useLive, type Pair } from "./live";
+import { NativeImage, useNativeCameras, type NativeCamera, type PreviewState } from "./native-cameras";
 import styles from "./vision.module.css";
 
 const icons = {
@@ -85,122 +86,244 @@ function Overlay({ frame }: Readonly<{ frame: Frame }>) {
   );
 }
 
-function depthLabel(frame: Frame, t: Translate) {
+function depthLabel(frame: Pick<Frame, "depth_kind">, t: Translate) {
   const kind = frame.depth_kind;
   if (kind === "stereo") return "Stereo";
   if (kind === "none") return "—";
   return t(kind);
 }
 
-function Viewer({ frame, t }: Readonly<{ frame: Frame; t: Translate }>) {
+type LivePreview = {
+  nativeImage?: React.ReactNode;
+  standby?: React.ReactNode;
+  enlarge: React.ReactNode;
+  details: React.ReactNode;
+};
+
+function Viewer({
+  frame,
+  t,
+  live,
+}: Readonly<{ frame?: Frame; t: Translate; live?: LivePreview }>) {
   const [layer, setLayer] = useState<Layer>("rgb");
   const [boxes, setBoxes] = useState(true);
-  const active = frame.images[layer] ? layer : "rgb";
+  const active = frame?.images[layer] ? layer : "rgb";
+  const controls = frame && (
+    <div role="group" aria-label={t("layers")} className={styles.layers}>
+      {layers
+        .filter((key) => frame.images[key])
+        .map((key) => (
+          <button
+            key={key}
+            aria-pressed={key === active}
+            onClick={() => setLayer(key)}
+            data-layer={key}
+          >
+            {layerLabel(key, t)}
+          </button>
+        ))}
+      {frame.profile !== "raw" && (
+        <button
+          disabled={active === "right"}
+          title={t("boxes")}
+          aria-label={t("boxes")}
+          aria-pressed={boxes && active !== "right"}
+          onClick={() => setBoxes(!boxes)}
+        >
+          <Scan size={17} />
+        </button>
+      )}
+    </div>
+  );
+  const picture = frame && (
+    <div
+      className={styles.viewport}
+      data-frame-image
+      style={{
+        aspectRatio: frame.width / frame.height,
+        // Fit the image inside the fixed 16:9 preview so overlays follow the
+        // source pixels, including cameras that send 4:3 frames.
+        ...(live
+          ? { width: Math.min(100, 100 * (frame.width / frame.height) / (16 / 9)) + "%" }
+          : { maxWidth: (56 * frame.width) / frame.height + "vh" }),
+      }}
+    >
+      {/* eslint-disable-next-line @next/next/no-img-element -- transient API data URI */}
+      <img
+        src={frame.images[active]}
+        alt={layerLabel(active, t)}
+        width={frame.width}
+        height={frame.height}
+      />
+      {frame.profile !== "raw" && boxes && active !== "right" && (
+        <Overlay frame={frame} />
+      )}
+    </div>
+  );
+  if (live) {
+    return (
+      <>
+        <div className={`${styles.scene} ${styles.liveScene}`} data-preview-viewport>
+          {live.nativeImage}
+          {picture}
+          {live.standby}
+        </div>
+        <div className={styles.liveDetails}>
+          <div className={styles.liveToolbar}>
+            <select aria-label={t("layers")} data-live-layer value={active} disabled={!frame}
+              onChange={(event) => setLayer(event.target.value as Layer)}>
+              {layers.filter(key => key === "rgb" || frame?.images[key]).map(key => (
+                <option key={key} value={key}>{layerLabel(key, t)}</option>
+              ))}
+            </select>
+            <button type="button" title={t("boxes")} aria-label={t("boxes")}
+              disabled={!frame || frame.profile === "raw" || active === "right"}
+              aria-pressed={!!frame && frame.profile !== "raw" && boxes && active !== "right"}
+              onClick={() => setBoxes(!boxes)}>
+              <Scan size={17} />
+            </button>
+            {live.enlarge}
+          </div>
+          {live.details}
+        </div>
+      </>
+    );
+  }
   return (
     <>
-      <div role="group" aria-label={t("layers")} className={styles.layers}>
-        {layers
-          .filter((key) => frame.images[key])
-          .map((key) => (
-            <button
-              key={key}
-              aria-pressed={key === active}
-              onClick={() => setLayer(key)}
-              data-layer={key}
-            >
-              {layerLabel(key, t)}
-            </button>
-          ))}
-        {frame.profile !== "raw" && (
-          <button
-            disabled={active === "right"}
-            title={t("boxes")}
-            aria-label={t("boxes")}
-            aria-pressed={boxes && active !== "right"}
-            onClick={() => setBoxes(!boxes)}
-          >
-            <Scan size={17} />
-          </button>
-        )}
-      </div>
+      {controls}
       <div className={styles.scene}>
-        <div
-          className={styles.viewport}
-          style={{
-            aspectRatio: frame.width / frame.height,
-            maxWidth: (56 * frame.width) / frame.height + "vh",
-          }}
-        >
-          {/* eslint-disable-next-line @next/next/no-img-element -- transient API data URI */}
-          <img
-            src={frame.images[active]}
-            alt={layerLabel(active, t)}
-            width={frame.width}
-            height={frame.height}
-          />
-          {frame.profile !== "raw" && boxes && active !== "right" && (
-            <Overlay frame={frame} />
-          )}
-        </div>
+        {picture}
       </div>
     </>
   );
 }
 
-function Results({ frame, t }: Readonly<{ frame: Frame; t: Translate }>) {
-  const { camera, objects, quality } = frame;
-  const blind =
-    quality?.limited_view ||
-    quality?.state === "too_dark" ||
-    quality?.state === "overexposed";
+type Analysis = Pick<Frame, "camera" | "objects" | "quality" | "depth_kind" | "sequence">;
+
+function Metrics({ frame, t, stable = false }: Readonly<{ frame?: Analysis; t: Translate; stable?: boolean }>) {
+  const camera = frame?.camera;
+  const quality = frame?.quality;
   return (
-    <>
-      <div className={styles.metrics}>
-        {quality && (
+      <div className={stable ? styles.liveMetrics : styles.metrics}>
+        {(quality || stable) && (
           <>
             <span>
-              {t("quality")} · <b>{t(quality.state)}</b> · {quality.luma_median}
-              /255
-              {quality.enhanced && " · " + t("enhanced")}
+              {t("quality")} · {quality ? (
+                <><b>{t(quality.state)}</b> · {quality.luma_median}/255{quality.enhanced && " · " + t("enhanced")}</>
+              ) : "—"}
             </span>
             <span>
-              {t("rejected")} · {quality.rejected}
+              {t("rejected")} · {quality?.rejected ?? "—"}
             </span>
           </>
         )}
         <span>
           <Activity size={15} />
-          {t("camera")} · <b>{motionLabel(t, camera.state)}</b>
+          {t("camera")} · <b>{camera ? motionLabel(t, camera.state) : "—"}</b>
         </span>
         <span>
-          X {camera.dx_px.toFixed(1)} / Y {camera.dy_px.toFixed(1)} px
+          X {camera?.dx_px.toFixed(1) ?? "—"} / Y {camera?.dy_px.toFixed(1) ?? "—"} px
         </span>
-        {frame.depth_kind !== "none" && (
+        {(stable || (frame && frame.depth_kind !== "none")) && (
           <span>
-            {t("depth")} · {depthLabel(frame, t)}
+            {t("depth")} · {frame ? depthLabel(frame, t) : "—"}
           </span>
         )}
       </div>
+  );
+}
+
+function ObjectRow({ item, frame, t, stable = false }: Readonly<{
+  item: Frame["objects"][number]; frame: Analysis; t: Translate; stable?: boolean;
+}>) {
+  const distance = item.distance_m != null && (frame.depth_kind === "sensor" || frame.depth_kind === "stereo")
+    ? item.distance_m.toFixed(2) + " m" : undefined;
+  return (
+    <li data-track-id={item.track_id} data-moving={item.motion === "moving"}>
+      <b>#{item.track_id}</b>
+      <strong title={item.label}>{item.label}</strong>
+      <span>{Math.round(item.score * 100)}%</span>
+      <span>{motionLabel(t, item.motion)}</span>
+      {(distance || stable) && <b>{distance ?? "—"}</b>}
+    </li>
+  );
+}
+
+function noObjects(frame: Analysis | undefined, t: Translate) {
+  if (!frame) return t("noAnalysis");
+  const quality = frame.quality;
+  return t(quality?.limited_view || quality?.state === "too_dark" || quality?.state === "overexposed" ? "noEvidence" : "none");
+}
+
+function Results({ frame, t }: Readonly<{ frame: Frame; t: Translate }>) {
+  return (
+    <>
+      <Metrics frame={frame} t={t} />
       <h3>
-        {t("objects")} <small>{objects.length}</small>
+        {t("objects")} <small>{frame.objects.length}</small>
       </h3>
       <ul className={styles.objects}>
-        {objects.length === 0 && <li>{t(blind ? "noEvidence" : "none")}</li>}
-        {objects.map((item) => (
-          <li key={item.track_id} data-moving={item.motion === "moving"}>
-            <b>#{item.track_id}</b>
-            <strong>{item.label}</strong>
-            <span>{Math.round(item.score * 100)}%</span>
-            <span>{motionLabel(t, item.motion)}</span>
-            {item.distance_m != null &&
-              (frame.depth_kind === "sensor" ||
-                frame.depth_kind === "stereo") && (
-                <b>{item.distance_m.toFixed(2)} m</b>
-              )}
-          </li>
+        {frame.objects.length === 0 && <li>{noObjects(frame, t)}</li>}
+        {frame.objects.map((item) => (
+          <ObjectRow key={item.track_id} item={item} frame={frame} t={t} />
         ))}
       </ul>
     </>
+  );
+}
+
+const objectsPerPage = 6;
+
+function ObjectBrowser({ frame, t }: Readonly<{ frame?: Frame; t: Translate }>) {
+  const [snapshot, setSnapshot] = useState<Analysis>();
+  const [page, setPage] = useState(0);
+  const live = frame && frame.profile !== "raw" ? frame : undefined;
+  const analysis = snapshot ?? live;
+  const objects = [...(analysis?.objects ?? [])].sort((a, b) => a.track_id - b.track_id);
+  const pages = Math.max(1, Math.ceil(objects.length / objectsPerPage));
+  const currentPage = Math.min(page, pages - 1);
+  const visible = objects.slice(currentPage * objectsPerPage, (currentPage + 1) * objectsPerPage);
+
+  function freeze() {
+    if (!snapshot && live) {
+      const { camera, objects, quality, depth_kind, sequence } = live;
+      setSnapshot({ camera, objects, quality, depth_kind, sequence });
+    }
+  }
+
+  function changePage(next: number) {
+    freeze();
+    setPage(next);
+  }
+
+  return (
+    <div data-object-browser data-frozen={!!snapshot}>
+      <Metrics frame={analysis} t={t} stable />
+      <div className={styles.objectHeader}>
+        <h3>{t("objects")} <small>{analysis ? objects.length : "—"}</small></h3>
+        <small>{snapshot ? `${t("frozenList")} · #${snapshot.sequence}` : t("liveList")}</small>
+        <button type="button" disabled={!snapshot && !live} onClick={() => {
+          if (snapshot) { setSnapshot(undefined); setPage(0); }
+          else freeze();
+        }}>
+          {snapshot ? <Play size={16} /> : <Pause size={16} />}
+          {t(snapshot ? "resumeList" : "freezeList")}
+        </button>
+      </div>
+      <ul className={`${styles.objects} ${styles.liveObjects}`}>
+        {analysis && visible.map(item => <ObjectRow key={item.track_id} item={item} frame={analysis} t={t} stable />)}
+        {!visible.length && <li className={styles.objectEmpty}>{noObjects(analysis, t)}</li>}
+        {Array.from({ length: objectsPerPage - Math.max(1, visible.length) }, (_, index) => (
+          <li key={"empty-" + index} aria-hidden="true" />
+        ))}
+      </ul>
+      <div className={styles.objectPagination}>
+        <button type="button" disabled={currentPage === 0} onClick={() => changePage(currentPage - 1)}>{t("previousPage")}</button>
+        <span>{t("page")} {currentPage + 1} / {pages}</span>
+        <button type="button" disabled={currentPage + 1 === pages} onClick={() => changePage(currentPage + 1)}>{t("nextPage")}</button>
+      </div>
+    </div>
   );
 }
 
@@ -312,131 +435,6 @@ type PanelProps = Transport & {
   startCamera?: typeof import("@/lib/optional-modules/vision-stream").startVisionStream;
 };
 
-type WifiPreview = { entity_id: string; active: boolean };
-type WifiConnection = { entity_id: string; existingOnly: boolean };
-
-function useWifiCamera(
-  { startCamera, request }: PanelProps,
-  checked: string,
-  receiving: boolean,
-) {
-  const [cameras, setCameras] = useState<WifiPreview[]>([]);
-  const [connection, setConnection] = useState<WifiConnection>();
-  const [ready, setReady] = useState(false);
-  const [message, setMessage] = useState<
-    "loading" | "wifiFailed" | "wifiMultiple" | "wifiStale" | "received"
-  >();
-  const image = useRef<HTMLImageElement>(null);
-  const disabled = useRef(false);
-  const receivingRef = useRef(receiving);
-  const previewRef = useRef({ connection, ready });
-  useEffect(() => { receivingRef.current = receiving; }, [receiving]);
-  useEffect(() => {
-    previewRef.current = { connection, ready };
-  }, [connection, ready]);
-
-  useEffect(() => {
-    if (!startCamera) return;
-    const controller = new AbortController();
-    request<WifiPreview[]>("/api/v1/smart-home/camera-previews", {
-      signal: controller.signal,
-      cache: "no-store",
-    })
-      .then((devices) => {
-        if (controller.signal.aborted) return;
-        const configured = devices.filter((d) =>
-          /^(camera|switch)\.[a-z0-9_]{1,100}$/.test(d.entity_id),
-        );
-        setCameras(configured);
-        const active = configured.filter((d) => d.active);
-        const preview = previewRef.current;
-        if (preview.ready && preview.connection &&
-            !active.some((d) => d.entity_id === preview.connection?.entity_id)) {
-          setReady(false);
-          setConnection(undefined);
-          setMessage("wifiFailed");
-          return;
-        }
-        if (!disabled.current && !receivingRef.current && active.length === 1) {
-          setConnection((old) =>
-            old ?? { entity_id: active[0].entity_id, existingOnly: true },
-          );
-        }
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setCameras([]);
-      });
-    return () => controller.abort();
-  }, [checked, request, startCamera]);
-
-  useEffect(() => {
-    if (!connection || !startCamera) return;
-    setReady(false);
-    setMessage("loading");
-    let active = true;
-    const element = image.current;
-    const monitor = window.setInterval(() => {
-      if (element?.naturalWidth && element.naturalHeight) setReady(true);
-    }, 100);
-    const timeout = window.setTimeout(() => {
-      if (!element?.naturalWidth) {
-        setMessage("wifiFailed");
-        setConnection(undefined);
-      }
-    }, 20000);
-    const stop = startCamera({
-      source: "xiaomi",
-      getFrame: () => image.current,
-      onResult: (result) => {
-        if (!active) return;
-        if (result) setMessage("received");
-        else setMessage((old) =>
-          old === "received" ? "wifiStale" : old,
-        );
-      },
-    });
-    return () => {
-      active = false;
-      window.clearInterval(monitor);
-      window.clearTimeout(timeout);
-      stop();
-      element?.removeAttribute("src");
-    };
-  }, [connection, startCamera]);
-
-  function toggle() {
-    if (connection) {
-      disabled.current = true;
-      setConnection(undefined);
-      setReady(false);
-      setMessage(undefined);
-    } else if (cameras.length === 1) {
-      disabled.current = false;
-      setConnection({ entity_id: cameras[0].entity_id, existingOnly: false });
-    } else {
-      setMessage(cameras.length ? "wifiMultiple" : "wifiFailed");
-    }
-  }
-
-  const url = connection
-    ? "/api/v1/smart-home/devices/" + connection.entity_id +
-      "/camera-analysis/live" + (connection.existingOnly ? "?existing_only=true" : "")
-    : undefined;
-  return {
-    url,
-    image,
-    ready: ready && !!connection,
-    message,
-    toggle,
-    loaded: () => setReady(true),
-    failed: () => {
-      setMessage("wifiFailed");
-      setReady(false);
-      setConnection(undefined);
-    },
-  };
-}
-
 type WorkspaceProps = PanelProps & {
   catalog: Catalog;
   refresh: () => void;
@@ -478,6 +476,9 @@ function capabilities(source: Source, t: Translate) {
   ];
 }
 
+type DetailView = "objects" | "settings";
+type CameraDetails = { view: DetailView; open: boolean };
+
 function LiveViews({
   riderMode,
   startCamera,
@@ -492,11 +493,26 @@ function LiveViews({
   const t = translate(language);
   const [pairs, setPairs] = useState<Pair[]>([]);
   const [issue, setIssue] = useState<"invalidKey" | "duplicate">();
-  const [onlyLive, setOnlyLive] = useState(false);
+  const [onlyLive, setOnlyLive] = useState(true);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState(false);
   const [focus, setFocus] = useState("");
-  const { frames, missing, disconnect } = useLive(request, pairs);
+  const [cameraDetails, setCameraDetails] = useState<Record<string, CameraDetails>>({});
+  const [revision, setRevision] = useState(0);
+  const [previews, setPreviews] = useState<Record<string, PreviewState>>({});
+  const discovery = useNativeCameras(request, revision);
+  const { frames, missing, disconnect } = useLive(request, pairs, revision);
+  const report = useCallback((id: string, patch: Partial<PreviewState>) => {
+    setPreviews(previous => {
+      const current = previous[id] ?? { ready: false };
+      if (previous[id] && Object.entries(patch).every(([key, value]) => current[key as keyof PreviewState] === value)) return previous;
+      return { ...previous, [id]: { ...current, ...patch } };
+    });
+  }, []);
+  useEffect(() => {
+    const active = new Set(discovery.cameras.map(camera => camera.id));
+    setPreviews(previous => Object.fromEntries(Object.entries(previous).filter(([id]) => active.has(id))));
+  }, [discovery.cameras]);
   const sources = catalog.sources.filter((source) => source.id !== "recording");
   const recent = new Set(catalog.recent_sources);
   for (const { frame } of frames) recent.add(frame.source_id);
@@ -514,22 +530,24 @@ function LiveViews({
       document.removeEventListener("visibilitychange", update);
     };
   }, [refresh]);
-  const wifi = useWifiCamera(
-    { startCamera, request, language, uuid },
-    checked,
-    frames.some(({ frame }) => frame.source_id === "xiaomi"),
-  );
-  if (wifi.ready) recent.add("xiaomi");
+  const owned = new Set(Object.values(previews).map(preview => preview.session));
   const feeds = frames.flatMap(({ frame, id }) => {
     const source = sources.find((item) => item.id === frame.source_id);
-    return source ? [{ source, frame, id }] : [];
+    return source && !owned.has(frame.session_id) ? [{ source, frame, id }] : [];
   });
-  const wifiId = "wifi-xiaomi";
-  const xiaomiFeed = wifi.url ? feeds.find((row) => row.source.id === "xiaomi") : undefined;
-  const displayedFeeds = feeds.map((row) =>
-    row === xiaomiFeed ? { ...row, id: wifiId } : row,
-  );
-  const selected = displayedFeeds.find((row) => row.id === focus);
+  type Slot = { source: Source; frame?: Frame; id: string; native?: NativeCamera; shared?: boolean; ready?: boolean };
+  const consumed = new Set<string>();
+  const nativeSlots: Slot[] = discovery.cameras.flatMap(native => {
+    const source = sources.find(item => item.id === native.source);
+    if (!source) return [];
+    const preview = previews[native.id];
+    const single = discovery.cameras.filter(camera => camera.source === native.source).length === 1;
+    const shared = single ? feeds.find(feed => feed.source.id === native.source && feed.id.startsWith("tab-")) : undefined;
+    if (shared) consumed.add(shared.id);
+    if (preview?.ready || shared) recent.add(source.id);
+    return [{ source, id: native.id, native, ready: preview?.ready, frame: shared?.frame ?? preview?.frame, shared: !!shared }];
+  });
+  const displayedFeeds: Slot[] = [...nativeSlots, ...feeds.filter(feed => !consumed.has(feed.id))];
 
   const models = catalog.models.filter(
     (model) =>
@@ -595,20 +613,31 @@ function LiveViews({
       </label>
     );
   }
-  const allSlots: { source: Source; frame?: Frame; id: string }[] = [
+  const allSlots: Slot[] = [
     ...displayedFeeds,
     ...sources
-      .filter((item) => !onlyLive || recent.has(item.id) || (item.id === "xiaomi" && wifi.url))
-      .filter((item) => !feeds.some((row) => row.source.id === item.id))
+      .filter((item) => !onlyLive || recent.has(item.id))
+      .filter((item) => !displayedFeeds.some((row) => row.source.id === item.id))
       .map((source) => ({
         source,
-        id: source.id === "xiaomi" && wifi.url ? wifiId : "idle-" + source.id,
+        id: "idle-" + source.id,
       })),
   ];
-  const slots = selected
-    ? allSlots.filter((slot) => slot.id === selected.id || (wifi.url && slot.id === wifiId))
-    : allSlots;
-  const activeCount = feeds.length + Number(wifi.ready && !xiaomiFeed);
+  const selected = allSlots.find(slot => slot.id === focus);
+  const activeCount = displayedFeeds.filter(slot => slot.frame || slot.ready).length;
+  function toggleDetails(id: string, view: DetailView) {
+    setCameraDetails(previous => ({
+      ...previous,
+      [id]: { view, open: !(previous[id]?.open && previous[id].view === view) },
+    }));
+  }
+
+  function refreshCameras() {
+    setFocus("");
+    setOnlyLive(true);
+    setRevision(value => value + 1);
+    refresh();
+  }
 
 
   return (
@@ -622,7 +651,7 @@ function LiveViews({
           <span>
             {t("recent")} · {catalog.recent_sources ? recent.size : "—"}
           </span>
-          <button type="button" onClick={refresh} disabled={refreshing}>
+          <button type="button" className={styles.refreshCameras} onClick={refreshCameras} disabled={refreshing || discovery.checking} aria-busy={discovery.checking}>
             <RotateCcw size={16} /> {t("refresh")}
           </button>
           <label>
@@ -640,17 +669,11 @@ function LiveViews({
         <small aria-live="polite">
           {checked} · {t("passive")}
         </small>
-        {mode()}
-        {saveError && <p role="alert">{t("saveFailure")}</p>}
-        <div className={styles.dock}>
-          {startCamera && (
-            <div className={styles.connection}>
-              <button type="button" aria-pressed={!!wifi.url} onClick={wifi.toggle}>
-                <Wifi size={16} /> {t(wifi.url ? "wifiStop" : "wifiStart")}
-              </button>
-              <small role="status">{wifi.message && t(wifi.message)}</small>
-            </div>
-          )}
+        <details>
+          <summary>{t("cameraSettings")} <ChevronDown size={16} /></summary>
+          {mode()}
+          {saveError && <p role="alert">{t("saveFailure")}</p>}
+          <div className={styles.dock}>
           {pairs.length < 4 && (
             <form
               className={styles.pair}
@@ -684,8 +707,8 @@ function LiveViews({
           )}
           {issue && <small role="alert">{t(issue)}</small>}
           <small>{t(catalog.automation ? "automatic" : "private")}</small>
-        </div>
-        {pairs.map(({ id }, index) => {
+          </div>
+          {pairs.map(({ id }, index) => {
           const feed = feeds.find((item) => item.id === id);
           return (
             <div key={id} className={styles.connection}>
@@ -705,134 +728,131 @@ function LiveViews({
               </button>
             </div>
           );
-        })}
+          })}
+        </details>
       </section>
-      {!activeCount && <p role="status">{t("waiting")}</p>}
       <div
         className={styles.wall}
         data-focus={!!selected}
         aria-label={t("wall")}
       >
-        {slots.map(({ source, frame, id }) => {
+        {allSlots.map(({ source, frame, id, native, ready, shared }) => {
           const Icon = icons[source.id as keyof typeof icons] ?? Camera;
           const href = routes[source.id];
           const same = displayedFeeds.filter((feed) => feed.source.id === source.id);
-          const localWifi = id === wifiId;
-          const live = !!frame || (localWifi && wifi.ready);
+          const name = source.name + (same.length > 1 ? " · " + (same.findIndex(feed => feed.id === id) + 1) : "");
+          const live = !!frame || !!ready;
           const hidden = !!selected && selected.id !== id;
-          const info = capabilities(source, t);
-          return (
-            <article
-              className={styles.card}
-              key={id}
-              data-slot={hidden ? undefined : source.id}
-              data-effective={frame?.profile}
-              data-live={!hidden && live ? source.id : undefined}
-              style={hidden ? { display: "none" } : undefined}
-            >
-              <header>
-                <h2>
-                  <Icon size={18} />
-                  {source.name}
-                  {frame && same.length > 1
-                    ? " · " + (same.findIndex((feed) => feed.id === id) + 1)
-                    : ""}
-                </h2>
-                {live && <span className={styles.onAir}>{t("live")}</span>}
-              </header>
-              {source.id==="rider"&&riderMode?riderMode(catalog.rider_owner,refresh):mode(source.id, source.name)}
-              {localWifi && (
-                <div className={styles.scene} style={frame || !wifi.ready ? { display: "none" } : undefined}>
-                  <div className={styles.viewport}>
-                    {/* eslint-disable-next-line @next/next/no-img-element -- shared multipart JPEG preview */}
-                    <img
-                      ref={wifi.image}
-                      src={wifi.url}
-                      alt={source.name}
-                      onLoad={wifi.loaded}
-                      onError={wifi.failed}
-                    />
-                  </div>
-                </div>
-              )}
-              {frame ? (
+          const detail = cameraDetails[id];
+          const detailId = `vision-details-${id}`;
+          const state = discovery.states[source.id as keyof typeof discovery.states];
+          const nativeImage = native && (
+            <div className={styles.nativeImage} style={frame || !ready ? { display: "none" } : undefined}>
+              <NativeImage
+                key={id + "-" + discovery.revision}
+                camera={native}
+                startCamera={startCamera}
+                analyze={!shared}
+                report={report}
+                name={source.name}
+                hidden={!!frame}
+              />
+            </div>
+          );
+          const standby = !live && (
+            <div className={styles.standby}>
+              <Icon size={29} strokeWidth={1.5} />
+              {recent.has(source.id) ? (
                 <>
-                  <Viewer frame={frame} t={t} />
-                  <div className={styles.connection}>
-                    <small>
-                      {frame.profile === "raw"
-                        ? frame.analysis_location === "local" ? "Rider-Pi" : t("raw")
-                        : frame.profile +
-                          " · " +
-                          frame.diagnostics.device.toUpperCase()}{" "}
-                      · {frame.diagnostics.elapsed_ms.toFixed(1)} ms · #
-                      {frame.sequence}
-                    </small>
-                    <button onClick={() => setFocus(selected ? "" : id)}>
-                      {t(selected ? "restore" : "enlarge")}
-                    </button>
-                  </div>
-                  {frame.profile !== "raw" && <Results frame={frame} t={t} />}
+                  <strong className={styles.received}>{t("received")}</strong>
+                  <small>{t("hidden")}</small>
                 </>
-              ) : localWifi && wifi.ready ? (
-                <small className={styles.connection}>{t("wifiStale")}</small>
               ) : (
-                <div className={styles.standby}>
-                  <Icon size={29} strokeWidth={1.5} />
-                  {recent.has(source.id) ? (
-                    <>
-                      <strong className={styles.received}>
-                        {t("received")}
-                      </strong>
-                      <small>{t("hidden")}</small>
-                    </>
-                  ) : (
-                    <strong>{t("idle")}</strong>
-                  )}
-                  {source.id === "quest" && <small>{t("headset")}</small>}
-                  {["usb", "rgbd", "rtsp"].includes(source.id) && (
-                    <small>{t("provider")}</small>
-                  )}
-                </div>
+                <strong>{t(native ? (previews[id] ? "noSignal" : "loading") : state === "unavailable" ? "sourceUnavailable" : "idle")}</strong>
               )}
-              <div className={styles.tags}>
-                {info.map((label) => (
-                  <span key={label}>{label}</span>
-                ))}
+              {source.id === "quest" && <small>{t("headset")}</small>}
+              {["usb", "rgbd", "rtsp"].includes(source.id) && (
+                <small>{t("provider")}</small>
+              )}
+            </div>
+          );
+          const status = frame
+            ? `${frame.profile === "raw" ? frame.analysis_location === "local" ? "Rider-Pi" : t("raw") : frame.profile + " · " + frame.diagnostics.device.toUpperCase()} · ${frame.diagnostics.elapsed_ms.toFixed(1)} ms · #${frame.sequence}`
+            : t(live ? "raw" : "noSignal");
+          const details = (
+            <>
+              <small className={styles.liveStatus} title={status}>{status}</small>
+              <div className={styles.liveActions}>
+                <button type="button" data-camera-objects aria-label={`${t("objects")} · ${name}`}
+                  aria-pressed={detail?.open === true && detail.view === "objects"}
+                  aria-controls={detail ? detailId : undefined}
+                  onClick={() => toggleDetails(id, "objects")}>
+                  {t("objects")} · {frame && frame.profile !== "raw" ? frame.objects.length : "—"}
+                </button>
+                <button type="button" data-camera-settings aria-label={`${t("settings")} · ${name}`}
+                  aria-pressed={detail?.open === true && detail.view === "settings"}
+                  aria-controls={detail ? detailId : undefined}
+                  onClick={() => toggleDetails(id, "settings")}>
+                  {t("settings")}
+                </button>
+                {href && <a className={styles.openPanel} target="_blank" rel="noopener noreferrer" href={href}>{t("open")} ↗</a>}
               </div>
-              <details>
-                <summary>
-                  {t("features")}
-                  <ChevronDown size={16} />
-                </summary>
-                <p>
-                  {t("recognition")} ·{" "}
-                  {models.map((m) => m.name).join(" / ") || t("missing")}
-                </p>
-                <p>
-                  {t("tracking")} · {t("camera")} · {t("quality")}
-                </p>
-              </details>
-              {href && (
-                <a
-                  className={styles.openPanel}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  href={href}
-                >
-                  {t("open")} ·{" "}
-                  {source.id === "quest"
-                    ? "Venom XR"
-                    : href === "/smart-life"
-                      ? "Smart Life"
-                      : source.name}{" "}
-                  ↗
-                </a>
+            </>
+          );
+          return (
+            <div className={styles.cameraColumn} key={id} data-camera-column={id} hidden={hidden}>
+              <article
+                className={styles.card}
+                data-slot={hidden ? undefined : source.id}
+                data-effective={frame?.profile}
+                data-live={!hidden && live ? source.id : undefined}
+              >
+                <header>
+                  <h2>
+                    <Icon size={18} />
+                    <span title={name}>{name}</span>
+                  </h2>
+                  <span
+                    className={styles.onAir}
+                    style={live ? undefined : { visibility: "hidden" }}
+                    aria-hidden={!live}
+                  >
+                    {t("live")}
+                  </span>
+                </header>
+                <Viewer frame={frame} t={t} live={{ nativeImage, standby, details, enlarge: (
+                  <button type="button" disabled={!live && selected?.id !== id} onClick={() => setFocus(selected ? "" : id)}>
+                    {t(selected ? "restore" : "enlarge")}
+                  </button>
+                ) }} />
+              </article>
+              {detail && (
+                <section id={detailId} className={`${styles.sources} ${styles.cameraDetails}`}
+                  aria-label={`${name} · ${t(detail.view)}`} data-camera-details={source.id} hidden={!detail.open}>
+                  <header><h2>{name}</h2></header>
+                  <div hidden={detail.view !== "objects"}>
+                    <ObjectBrowser frame={frame} t={t} />
+                  </div>
+                  {detail.view === "settings" && (
+                    <div className={styles.cameraSettings}>
+                      {source.id === "rider" && riderMode
+                        ? riderMode(catalog.rider_owner, refresh)
+                        : mode(source.id, name)}
+                      <h3>{t("features")}</h3>
+                      <div className={styles.tags}>
+                        {capabilities(source, t).map(label => <span key={label}>{label}</span>)}
+                      </div>
+                      <p>{t("recognition")} · {models.map(m => m.name).join(" / ") || t("missing")}</p>
+                      <p>{t("tracking")} · {t("camera")} · {t("quality")}</p>
+                    </div>
+                  )}
+                </section>
               )}
-            </article>
+            </div>
           );
         })}
       </div>
+      {!activeCount && <p role="status">{t("waiting")}</p>}
       <details className={styles.sources}>
         <summary>
           {t("panels")}
