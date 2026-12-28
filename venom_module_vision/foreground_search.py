@@ -20,11 +20,11 @@ from .handoff_geometry import (
     MAX_SIDE,
     MIN_DESCRIBED_SIDE,
     MIN_INLIERS,
-    _Features,
     _crop,
+    _Features,
 )
+from .region_search import MAX_HYPOTHESES as REGION_MAX_HYPOTHESES
 from .region_search import (
-    MAX_HYPOTHESES as REGION_MAX_HYPOTHESES,
     Box,
     CandidateStatus,
     RegionCandidateDiagnostic,
