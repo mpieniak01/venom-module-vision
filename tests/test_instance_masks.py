@@ -3,6 +3,7 @@ from dataclasses import asdict
 import cv2
 import numpy as np
 import pytest
+from test_handoff_geometry import pattern
 
 from venom_module_vision import instance_masks as instance
 from venom_module_vision.instance_masks import (
@@ -11,7 +12,6 @@ from venom_module_vision.instance_masks import (
     estimate_instance_mask,
     measure_feature_support,
 )
-from test_handoff_geometry import pattern
 
 
 def _rectangle():
