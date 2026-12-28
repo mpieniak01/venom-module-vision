@@ -230,9 +230,11 @@ Caller-supplied semantic hints use the same local binary contract as I6.
 The low-cost path searches at most ten distinct row and column edge
 positions on a crop resized to at most 384 pixels per side. It requires a
 closed rectangular hypothesis with distributed edge support. A valid
-semantic hint can instead provide a single connected foreground component.
-Multiple significant components or separated cores, incompatible region
-evidence and competing closed boundaries produce explicit abstention.
+semantic hint can instead provide a single connected foreground component
+without running the image-boundary search in low-cost mode. Multiple
+significant components or separated cores and competing closed boundaries
+produce explicit abstention. Competing disjoint closed regions are also
+compared independently of the size bonus in rectangle ranking.
 Rectangular evidence may fit some objects poorly, including partial views
 and irregular silhouettes.
 
@@ -241,9 +243,11 @@ positions and 512 pixels per side. If the boundary is unresolved, two
 fixed-seed GrabCut trials each request two iterations. Their regions must
 agree, have independent border contrast and contain a single component.
 Neither refinement nor a semantic hint establishes physical identity.
-Region disagreement is an ambiguous result, with no supplied foreground
-mask. Weak or unsupported evidence can remain unavailable. A failed
-refinement can retain a valid semantic hint with its original strategy
+Refinement compares a valid semantic hint with independently detected
+boundary or refined evidence when available. Region disagreement is an
+ambiguous result, with no supplied foreground mask. Cheap and refined
+status can therefore differ. Weak or unsupported evidence can remain
+unavailable. A failed refinement can retain a valid semantic hint with its original strategy
 reported. No implicit model loading or camera operation occurs.
 
 Each native crop is limited to one million pixels. Rectangle enumeration

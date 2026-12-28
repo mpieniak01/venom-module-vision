@@ -15,6 +15,7 @@ import cv2
 import numpy as np
 
 from .cross_view_calibration import MIN_NATIVE_SIDE
+from .foreground_search import _has_strict_support, _support_distance
 from .handoff_geometry import (
     MAX_FEATURES,
     MAX_SIDE,
@@ -177,6 +178,39 @@ def _rectangle_iou(a, b):
     return overlap / (area_a + area_b - overlap)
 
 
+def _rectangle_supported(rectangle, x_support, y_support):
+    left, top, right, bottom = rectangle
+    return (
+        _distributed_edge(x_support, left - 1, top, bottom)
+        and _distributed_edge(x_support, right - 1, top, bottom)
+        and _distributed_edge(y_support, top - 1, left, right)
+        and _distributed_edge(y_support, bottom - 1, left, right)
+    )
+
+
+def _has_disjoint_competitors(candidates, x_support, y_support):
+    # Compare independently closed regions before applying the area bonus.
+    # Otherwise one larger rectangle can conceal two strong adjacent objects.
+    regions = []
+    strongest = None
+    for _, rectangle, strength in sorted(
+        candidates, key=lambda candidate: candidate[2], reverse=True
+    ):
+        if strongest is not None and strength < 0.8 * strongest:
+            break
+        if _rectangle_supported(rectangle, x_support, y_support):
+            if strongest is None:
+                strongest = strength
+            regions.append(rectangle)
+    # Disjoint axis-aligned rectangles must separate along x or y. Extrema
+    # suffice to detect a competing pair, without quadratic comparison work.
+    if len(regions) < 2:
+        return False
+    return min(r[2] for r in regions) <= max(r[0] for r in regions) or min(
+        r[3] for r in regions
+    ) <= max(r[1] for r in regions)
+
+
 def _boundary_candidates(rgb, count):
     height, width = rgb.shape[:2]
     vertical, horizontal = _line_maps(rgb)
@@ -215,25 +249,22 @@ def _boundary_candidates(rgb, count):
                             min(scores) + sum(min(score, 24) for score in scores) / 4
                         )
                         candidates.append(
-                            (strength * area**0.5, (left, top, right, bottom))
+                            (strength * area**0.5, (left, top, right, bottom), strength)
                         )
     if not candidates:
         return None, "no_closed_boundary", attempts
     candidates.sort(reverse=True)
-    score, rectangle = candidates[0]
+    score, rectangle, _ = candidates[0]
     if any(
         other_score >= 0.8 * score and _rectangle_iou(rectangle, other_rectangle) < 0.55
-        for other_score, other_rectangle in candidates[1:]
+        for other_score, other_rectangle, _ in candidates[1:]
     ):
         return None, "multiple_boundaries", attempts
-    left, top, right, bottom = rectangle
-    if not (
-        _distributed_edge(x_support, left - 1, top, bottom)
-        and _distributed_edge(x_support, right - 1, top, bottom)
-        and _distributed_edge(y_support, top - 1, left, right)
-        and _distributed_edge(y_support, bottom - 1, left, right)
-    ):
+    if not _rectangle_supported(rectangle, x_support, y_support):
         return None, "no_closed_boundary", attempts
+    if _has_disjoint_competitors(candidates, x_support, y_support):
+        return None, "multiple_boundaries", attempts
+    left, top, right, bottom = rectangle
     mask = np.zeros((height, width), dtype=np.uint8)
     mask[top:bottom, left:right] = 1
     return mask, "closed_boundary", attempts
@@ -403,17 +434,12 @@ def _feature_membership(gray, estimated, truth):
     keypoints = sift.detect(gray)
     if len(keypoints) > MAX_FEATURES:
         return FeatureSupport("feature_work_limit", 0, 0, 0, 0)
-    distances = [
-        cv2.distanceTransform(
-            np.pad(mask * np.uint8(255), 1), cv2.DIST_L2, cv2.DIST_MASK_PRECISE
-        )
-        for mask in (estimated, truth)
-    ]
+    distances = [_support_distance(mask * np.uint8(255)) for mask in (estimated, truth)]
     retained = true_retained = truth_supported = 0
     for point in keypoints:
-        x, y = map(round, point.pt)
-        margin = 5.4 * point.size + 1.0
-        predicted, actual = (distance[y + 1, x + 1] >= margin for distance in distances)
+        predicted, actual = (
+            _has_strict_support(distance, point) for distance in distances
+        )
         retained += int(predicted)
         true_retained += int(predicted and actual)
         truth_supported += int(actual)

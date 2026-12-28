@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 from test_handoff_geometry import pattern
 
+from venom_module_vision import foreground_search
 from venom_module_vision import instance_masks as instance
 from venom_module_vision.instance_masks import (
     CHEAP_PEAKS,
@@ -66,6 +67,20 @@ def test_multiple_candidates_are_ambiguous(refine):
     assert result.status == "ambiguous"
     assert result.mask is None
     assert result.reason == "multiple_boundaries"
+
+
+@pytest.mark.parametrize("refine", [False, True])
+@pytest.mark.parametrize("transpose", [False, True])
+def test_shared_edges_do_not_conceal_two_disjoint_instances(refine, transpose):
+    rgb = np.full((200, 300, 3), 30, np.uint8)
+    rgb[40:160, 30:130] = 200
+    rgb[40:160, 150:250] = 200
+    if transpose:
+        rgb = rgb.transpose(1, 0, 2).copy()
+    result = estimate_instance_mask(rgb, _box(rgb), refine=refine)
+    assert result.status == "ambiguous"
+    assert result.reason == "multiple_boundaries"
+    assert result.mask is None
 
 
 def test_irregular_boundary_refinement_is_bounded_and_repeatable():
@@ -170,6 +185,10 @@ def test_hint_and_refinement_conflict_abstains():
     rgb, _ = _rectangle()
     hint = np.zeros(rgb.shape[:2], np.uint8)
     hint[20:100, 20:100] = 1
+    cheap = estimate_instance_mask(rgb, _box(rgb), hint)
+    assert cheap.status == "estimated"
+    assert cheap.strategy == "semantic_component"
+    assert cheap.proposals_evaluated == 0
     result = estimate_instance_mask(rgb, _box(rgb), hint, refine=True)
     assert result.status == "ambiguous"
     assert result.reason == "semantic_boundary_disagreement"
@@ -265,6 +284,28 @@ def test_feature_support_compares_same_strict_footprint_and_excludes_payload():
         "false_retained",
         "truth_supported",
     }
+
+
+def test_feature_support_matches_i6_on_the_same_keypoint_cohort(monkeypatch):
+    rgb = pattern(601)
+    truth = np.zeros(rgb.shape[:2], dtype=bool)
+    truth[:, :100] = True
+    interior = [cv2.KeyPoint(x, 50, 3.0) for x in range(25, 75, 4)]
+    near_border = [cv2.KeyPoint(95, 50, 3.0), cv2.KeyPoint(1, 50, 3.0)]
+    points = interior + near_border
+
+    class Sift:
+        def detect(self, _):
+            return points
+
+        def detectAndCompute(self, _gray, _mask):
+            return points, np.ones((len(points), 128), dtype=np.float32)
+
+    monkeypatch.setattr(cv2, "SIFT_create", lambda **kwargs: Sift())
+    _, kept, status = foreground_search._masked_description(rgb, truth)
+    audit = measure_feature_support(rgb, _box(rgb), truth, truth)
+    assert status == "described"
+    assert audit.retained == audit.truth_supported == kept == len(interior)
 
 
 def test_feature_support_resize_and_invalid_data():
