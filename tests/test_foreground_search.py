@@ -287,3 +287,27 @@ def test_background_control_runtime_failure_blocks_foreground_proposal(monkeypat
     assert result.status == "abstain"
     assert result.candidates[0].foreground.status == "proposal_supported"
     assert result.candidates[0].reason == "background_control_incomplete"
+
+
+def test_ambiguous_background_cannot_hide_processing_failure():
+    foreground = region_search.RegionCandidateDiagnostic(
+        "target",
+        "proposal_supported",
+        "heldout_features_supported",
+        25,
+        25,
+        25,
+        25,
+    )
+    background = region_search.RegionCandidateDiagnostic(
+        "target",
+        "ambiguous",
+        "ambiguous_feature_location",
+        25,
+        25,
+        24,
+        hypothesis_reasons=(("ambiguous_feature_location", 24), ("geometry_failed", 1)),
+    )
+    assert foreground_search._candidate_status(
+        "provided_mask", "provided_mask", foreground, background
+    ) == ("unavailable", "background_control_incomplete")

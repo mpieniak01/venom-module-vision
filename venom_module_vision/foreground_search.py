@@ -180,7 +180,7 @@ def _candidate_status(reference_mode, candidate_mode, foreground, background):
         return "ambiguous", "ambiguous_foreground_location"
     if foreground.status == "unavailable":
         return "unavailable", "foreground_not_evaluable"
-    if background.status == "unavailable" and any(
+    if background.status in ("ambiguous", "unavailable") and any(
         reason == "geometry_failed"
         or reason.endswith(("description_failed", "work_limit"))
         for reason, _ in background.hypothesis_reasons
