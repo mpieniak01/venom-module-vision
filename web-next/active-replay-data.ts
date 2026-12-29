@@ -21,6 +21,8 @@ export type ReplayPreview = {
 export const MAX_REPLAY_FILE_BYTES = 64 * 1024 * 1024;
 const MAX_VERTICES = 250_000;
 const MAX_COORDINATE = 10_000;
+const MAX_CAPTURE_PIXELS = 1920 * 1080;
+const MAX_SKEW_MS = 35;
 const identity = /^[A-Za-z0-9_-]{1,64}$/;
 const digest = /^[a-f0-9]{64}$/;
 
@@ -105,7 +107,11 @@ export function parseActiveReplay(value: unknown): ReplayPreview {
     setup.schema_version === 1 && setup.frame_id === rawFrame.id &&
     setup.frame_revision === rawFrame.revision && finite(setup.voxel_m, 0.005, 0.5) &&
     integer(setup.max_frames, 1, 256) && integer(setup.max_voxels, 1, MAX_VERTICES) &&
-    integer(setup.max_samples_per_frame, 1, MAX_VERTICES));
+    integer(setup.max_samples_per_frame, 1, MAX_VERTICES) &&
+    integer(setup.stride_px, 1, 64) &&
+    finite(setup.min_depth_m, Number.MIN_VALUE, 65.534) &&
+    finite(setup.max_depth_m, Number.MIN_VALUE, 65.534) &&
+    setup.min_depth_m < setup.max_depth_m);
   const frame: Frame = { id: rawFrame.id, unit: "m", handedness: "right", axes: ["x", "y", "z"] };
   const maxSamples = setup.max_frames * setup.max_samples_per_frame;
   const fixed = parseVoxels(reconstruction.voxels, setup.max_voxels, maxSamples, setup.voxel_m);
@@ -114,7 +120,7 @@ export function parseActiveReplay(value: unknown): ReplayPreview {
     reconstruction.observations.length <= setup.max_frames &&
     Array.isArray(replay.receipts) && replay.receipts.length <= 512);
 
-  const observed = new Map<string, { samples: number; captured: unknown }>();
+  const observed = new Map<string, { samples: number; valid: number; captured: unknown }>();
   for (const raw of reconstruction.observations) {
     const evidence = record(raw);
     const key = captureKey(evidence);
@@ -122,7 +128,11 @@ export function parseActiveReplay(value: unknown): ReplayPreview {
       evidence.calibration_status === "validated" && evidence.depth_kind === "sensor" &&
       evidence.camera_model === "undistorted_pinhole_axial_z" &&
       (evidence.tracking === "tracked" || evidence.tracking === "fixed") &&
-      integer(evidence.merged_samples, 0, setup.max_samples_per_frame) &&
+      integer(evidence.valid_samples, 0, MAX_CAPTURE_PIXELS) &&
+      evidence.merged_samples === Math.min(evidence.valid_samples, setup.max_samples_per_frame) &&
+      finite(evidence.captured_ms, 0, Number.MAX_SAFE_INTEGER) &&
+      finite(evidence.pose_ms, 0, Number.MAX_SAFE_INTEGER) &&
+      Math.abs(evidence.pose_ms - evidence.captured_ms) <= MAX_SKEW_MS &&
       hash(evidence.rgb_sha256) && hash(evidence.depth_sha256) &&
       hash(evidence.static_mask_sha256) && hash(evidence.calibration_sha256));
     const pose = record(evidence.pose);
@@ -130,37 +140,57 @@ export function parseActiveReplay(value: unknown): ReplayPreview {
       Array.isArray(pose.orientation) && pose.orientation.length === 4 &&
       pose.orientation.every(coord => finite(coord, -1.001, 1.001)) &&
       Math.abs(Math.hypot(...pose.orientation) - 1) <= 0.001);
-    observed.set(key, { samples: evidence.merged_samples, captured: evidence.captured_ms });
+    observed.set(key, { samples: Math.min(evidence.valid_samples, setup.max_samples_per_frame), valid: evidence.valid_samples, captured: evidence.captured_ms });
   }
 
   let accepted = 0, rejected = 0, retries = 0, staticSamples = 0, uncertainSamples = 0;
   const reasons = new Map<string, number>();
   const receipts: RecordValue[] = [];
+  const firstCaptures = new Map<string, RecordValue>();
   for (const raw of replay.receipts) {
     const row = record(raw);
     requireValue(row.record_index === receipts.length && hash(row.record_sha256));
     if (row.status === "accepted") {
       const key = captureKey(row);
       const observation = observed.get(key);
-      requireValue(observation && row.static_integrated === observation.samples &&
+      requireValue(observation && !firstCaptures.has(key) &&
+        row.static_integrated === observation.samples && row.static_valid === observation.valid &&
         row.captured_ms === observation.captured &&
         integer(row.static_integrated, 0, setup.max_samples_per_frame) &&
-        integer(row.uncertain_integrated, 0, setup.max_samples_per_frame));
+        integer(row.uncertain_valid, 0, MAX_CAPTURE_PIXELS - observation.valid) &&
+        integer(row.uncertain_integrated, 0, setup.max_samples_per_frame) &&
+        row.uncertain_integrated === Math.min(row.uncertain_valid, setup.max_samples_per_frame));
       observed.delete(key);
+      firstCaptures.set(key, row);
       accepted++;
       staticSamples += row.static_integrated;
       uncertainSamples += row.uncertain_integrated;
     } else if (row.status === "rejected") {
       requireValue(typeof row.reason === "string" && /^[a-z0-9_]{1,128}$/.test(row.reason));
+      if (row.reason === "invalid_sample") {
+        requireValue(row.source_id === undefined && row.session_id === undefined &&
+          row.sequence === undefined && row.captured_ms === undefined);
+      } else {
+        const key = captureKey(row);
+        const first = firstCaptures.get(key);
+        if (row.reason === "capture_identity_conflict") {
+          requireValue(first && first.record_sha256 !== row.record_sha256);
+        } else {
+          requireValue(!first);
+          firstCaptures.set(key, row);
+        }
+      }
       reasons.set(row.reason, (reasons.get(row.reason) ?? 0) + 1);
       rejected++;
     } else {
       requireValue(row.status === "retry" &&
         integer(row.original_record_index, 0, receipts.length - 1));
       const prior = receipts[row.original_record_index];
-      requireValue((prior.status === "accepted" || prior.status === "rejected") &&
+      const key = captureKey(row);
+      requireValue(firstCaptures.get(key) === prior &&
+        (prior.status === "accepted" || prior.status === "rejected") &&
         row.original_status === prior.status && row.record_sha256 === prior.record_sha256 &&
-        captureKey(row) === captureKey(prior) && row.captured_ms === prior.captured_ms);
+        (row.reason ?? null) === (prior.reason ?? null) && row.captured_ms === prior.captured_ms);
       retries++;
     }
     receipts.push(row);

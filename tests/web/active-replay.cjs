@@ -107,6 +107,11 @@ async function run() {
       value => { value.roi.frame_revision = "other"; },
       value => { value.roi.observed_voxels["static-depth"] = 0; },
       value => { value.receipts[0].static_integrated = 200; },
+      value => { value.receipts[0].static_valid = 200; },
+      value => { value.receipts[0].uncertain_valid = 0; },
+      value => { value.reconstruction.observations[0].pose_ms += 36; },
+      value => { value.receipts[2].reason = "capture_identity_conflict"; },
+      value => { value.receipts[3].reason = "changed_reason"; },
       value => { value.reconstruction.voxels[0].point_m[0] = 10001; },
       value => { value.receipts[3].record_sha256 = "0".repeat(64); },
     ]) {

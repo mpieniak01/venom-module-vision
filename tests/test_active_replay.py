@@ -223,6 +223,28 @@ def test_cli_and_stream_bounds(monkeypatch, capsys):
         read_replay(journal(setup(), record))
 
 
+@pytest.mark.parametrize("delimiter", [b"\n", b"\r\n"])
+def test_full_size_replay_record_matches_batch_receipt(monkeypatch, delimiter):
+    config = setup()
+    record = frame_record(depth=sparse_surface())
+    monkeypatch.setattr(
+        "venom_module_vision.active_replay.MAX_RECORD_BYTES", len(record)
+    )
+    direct = ActiveReplay(config)
+    direct.ingest_batch([record])
+    raw = config.model_dump_json().encode() + delimiter + record + delimiter
+    assert read_replay(BytesIO(raw)).result() == direct.result()
+
+    # With no line ending, terminal CR is part of the original JSON bytes.
+    monkeypatch.setattr(
+        "venom_module_vision.active_replay.MAX_RECORD_BYTES", len(record) + 1
+    )
+    direct = ActiveReplay(config)
+    direct.ingest_batch([record + b"\r"])
+    raw = config.model_dump_json().encode() + delimiter + record + b"\r"
+    assert read_replay(BytesIO(raw)).result() == direct.result()
+
+
 def test_web_fixture_matches_the_actual_replay_export():
     roi = ObjectROI(
         frame_id="room",

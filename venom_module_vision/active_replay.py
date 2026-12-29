@@ -197,15 +197,21 @@ class ActiveReplay:
         return result
 
 
+def _without_line_delimiter(line: bytes) -> bytes:
+    # Preserve all sample bytes, including terminal whitespace on an
+    # unterminated record. Only LF/CRLF journal framing is excluded.
+    return line[:-1].removesuffix(b"\r") if line.endswith(b"\n") else line
+
+
 def read_replay(stream: BinaryIO, roi: ObjectROI | None = None) -> ActiveReplay:
-    header = stream.readline(MAX_RECORD_BYTES + 1)
+    # Allow a full-size record plus CRLF and one byte to detect overflow.
+    header = _without_line_delimiter(stream.readline(MAX_RECORD_BYTES + 3))
     if not header or len(header) > MAX_RECORD_BYTES:
         raise ValueError("invalid_replay_setup")
     result = ActiveReplay(Setup.model_validate_json(header), roi)
-    while line := stream.readline(MAX_RECORD_BYTES + 1):
-        # The line delimiter is journal framing, not part of the sample bytes.
-        record = line.removesuffix(b"\n").removesuffix(b"\r")
-        if len(line) > MAX_RECORD_BYTES:
+    while line := stream.readline(MAX_RECORD_BYTES + 3):
+        record = _without_line_delimiter(line)
+        if len(record) > MAX_RECORD_BYTES:
             raise ValueError("replay_record_too_large")
         result.ingest_batch([record])
     return result
