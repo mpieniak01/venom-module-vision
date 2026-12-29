@@ -75,7 +75,7 @@ def _binary(mask: np.ndarray, shape: tuple[int, int]) -> np.ndarray | None:
 def mask_digest(binary: np.ndarray) -> str:
     """Digest of the shape and row-major binary foreground mask."""
     if not isinstance(binary, np.ndarray):
-        raise ValueError("invalid_mask")
+        raise TypeError("invalid_mask")
     normalized = _binary(binary, binary.shape)
     if normalized is None or binary.ndim != 2:
         raise ValueError("invalid_mask")

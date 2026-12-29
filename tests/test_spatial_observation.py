@@ -403,6 +403,8 @@ def test_mask_digest_is_representation_independent():
     assert mask_digest(mask) == mask_digest(mask.astype(np.uint8) * 255)
     with pytest.raises(ValueError, match="invalid_mask"):
         mask_digest(mask.astype(np.uint8) * 42)
+    with pytest.raises(TypeError, match="invalid_mask"):
+        mask_digest([])
 
 
 def test_calibration_hash_binds_dimensions_and_reconstruction_compatible():
