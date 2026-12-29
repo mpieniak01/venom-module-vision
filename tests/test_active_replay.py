@@ -3,6 +3,7 @@
 import json
 from hashlib import sha256
 from io import BytesIO
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -220,3 +221,16 @@ def test_cli_and_stream_bounds(monkeypatch, capsys):
     )
     with pytest.raises(ValueError, match="replay_record_too_large"):
         read_replay(journal(setup(), record))
+
+
+def test_web_fixture_matches_the_actual_replay_export():
+    roi = ObjectROI(
+        frame_id="room",
+        frame_revision="v1",
+        minimum_m=[0.0, 0.0, 2.0],
+        maximum_m=[0.09, 0.09, 2.1],
+    )
+    fixtures = Path(__file__).parent / "fixtures"
+    with (fixtures / "active_replay_samples.jsonl").open("rb") as stream:
+        result = read_replay(stream, roi).result()
+    assert result == json.loads((fixtures / "active_replay_preview.json").read_text())

@@ -96,6 +96,28 @@ overlay remains in `preview.json`. Catalog import remains an explicit
 operator action. A capture without any static points can result in a
 preview, but cannot export a map.
 
+## Offline Vision viewer
+
+Open **Offline reconstruction** in the Vision panel and select the detailed
+`preview.json` emitted by the replay command above. The browser reads the
+file locally (maximum 64 MiB) and checks the replay schema, local frame,
+geometry limits, capture receipts, counts and ROI references before drawing.
+This is structural verification of a pending result; retain the raw journal
+for reconstruction verification and physical qualification.
+
+Use the existing orbit renderer to rotate, pan and zoom. Static and uncertain
+centroids appear as separate, independently toggleable overlays. The object's
+ROI is an optional dashed box; its counts refer to observed centroids within
+the box. The remaining volume and gaps have unknown status. The file is not
+transferred to any backend, saved to the catalog or activated.
+
+For a reproducible browser fixture, use the synthetic
+`tests/fixtures/active_replay_preview.json`. The Python test reconstructs it
+from the exact `active_replay_samples.jsonl` journal. The fixture has two
+accepted observations, one tracking rejection, an exact retry, a static
+voxel and a separate uncertain voxel. Use the same command with the journal
+and the ROI from the fixture to reproduce it.
+
 ## Current qualification boundary and acceptance
 
 - Automated tests use synthetic, sparse RGB-D captures to check deterministic
@@ -107,9 +129,9 @@ preview, but cannot export a map.
   metric contract. Native SMX-10/11 must supply actual synchronized,
   registered sensor depth and an independently qualified optical-to-local
   transform, or explicitly remain measurement-only.
-- Integration with the live scan session, room/object candidate segmentation,
-  interactive orbit and confirmed coverage/lacuna visualization needs the
-  actual SMX-10/11 producer contract. Mesh/TSDF and physical comparison
+- Integration with the live scan session, room/object candidate segmentation
+  and physically confirmed coverage/lacuna visualization needs the actual
+  SMX-10/11 producer contract. Mesh/TSDF and physical comparison
   remain deferred.
 - C3 field acceptance still requires measured checkpoints at three or
   more stations and the return route, plus stationary and moving targets.

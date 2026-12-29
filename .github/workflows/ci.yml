@@ -40,3 +40,5 @@ jobs:
         working-directory: host/web-next
       - run: node tests/web/panel.cjs
         working-directory: host/modules/venom-module-vision
+      - run: node tests/web/active-replay.cjs
+        working-directory: host/modules/venom-module-vision
