@@ -18,6 +18,7 @@ import cv2
 import numpy as np
 from pydantic import Field
 
+from .live_transport import post_packet
 from .sources import Contract
 from .usb_ir import SIZE, BridgeReport, Sample, read_report
 
@@ -223,10 +224,8 @@ class Stats:
 
 
 def _post(packet, key):
-    # The existing local provider path enforces the same frame and preview policy.
-    from scripts.provider import _post as post
-
-    return post(
+    # Share the local provider transport and frame policy with the CLI.
+    return post_packet(
         packet, {"Content-Type": "application/json", "X-Vision-View": key}, timeout=3
     )
 

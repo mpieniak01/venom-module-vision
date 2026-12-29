@@ -3,9 +3,11 @@
 import io
 import json
 import os
+import subprocess
 import sys
 import time
 from contextlib import contextmanager
+from pathlib import Path
 from threading import Event
 
 import pytest
@@ -13,6 +15,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from test_usb_ir import raw
 
+from venom_module_vision import live_transport
 from venom_module_vision import usb_provider as usb
 from venom_module_vision.api import usb as api
 from venom_module_vision.usb_ir import MESSAGE, Sample
@@ -149,9 +152,27 @@ def test_manager_status_stop_retry_and_api(monkeypatch):
         yield usb.BridgeInfo.model_validate(INFO), lambda: item
 
     monkeypatch.setattr(usb, "open_bridge", opened)
-    monkeypatch.setattr(
-        usb, "_post", lambda packet, key: posts.append((packet, key)) or True
-    )
+
+    class Connection:
+        def __init__(self, host, port, timeout):
+            assert (host, port, timeout) == ("127.0.0.1", 8800, 3)
+
+        def request(self, method, path, *, body, headers):
+            assert (method, path) == ("POST", "/api/vision/v1/live")
+            packet = json.loads(body)
+            assert packet["source_id"] == "rgbd"
+            assert "depth" not in packet
+            posts.append((packet, headers["X-Vision-View"]))
+
+        def getresponse(self):
+            return self
+
+        def close(self):
+            pass
+
+        status = 200
+
+    monkeypatch.setattr(live_transport, "HTTPConnection", Connection)
     app = FastAPI()
     app.include_router(api.router)
     with TestClient(app) as client:
@@ -185,6 +206,7 @@ def test_manager_status_stop_retry_and_api(monkeypatch):
         final = until(manager, "stopped")
         manager.thread.join()
         assert final["statistics"]["valid_pairs"] > 0
+        assert final["statistics"]["sent_pairs"] > 0
         assert final["statistics"]["skew_p95_ms"] == 10
         assert final["streams"][1]["conversion"] == "L8->Gray8"
         assert (
@@ -204,6 +226,48 @@ def test_manager_status_stop_retry_and_api(monkeypatch):
         monkeypatch.setattr(api, "_operator_only", deny)
         assert client.get("/usb-rgb-ir/status").status_code == 403
         assert client.post("/usb-rgb-ir/start", json={}).status_code == 403
+
+
+def test_transport_with_core_scripts_package(tmp_path):
+    # Core owns a top-level scripts package. It must not be used by the provider,
+    # even with the core working directory first on sys.path.
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "__init__.py").write_text("")
+    module_root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import scripts
+from pathlib import Path
+from unittest.mock import Mock, patch
+from venom_module_vision import usb_provider
+
+assert Path(scripts.__file__).parent == Path.cwd() / "scripts"
+packet = Mock()
+packet.model_dump_json.return_value = "{}"
+with patch("venom_module_vision.live_transport.HTTPConnection") as connection:
+    conn = connection.return_value
+    conn.getresponse.return_value.status = 200
+    assert usb_provider._post(packet, "test-key")
+    connection.assert_called_once_with("127.0.0.1", 8800, timeout=3)
+    conn.request.assert_called_once_with(
+        "POST", "/api/vision/v1/live", body=b"{}",
+        headers={"Content-Type": "application/json", "X-Vision-View": "test-key"}
+    )
+    conn.close.assert_called_once()
+""",
+        ],
+        cwd=tmp_path,
+        check=False,
+        env={**os.environ, "PYTHONPATH": str(module_root)},
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_manager_failed_capture_retry_and_ttl(monkeypatch):
