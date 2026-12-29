@@ -404,3 +404,46 @@ def test_normalized_map_size_is_bounded(grid, map_client, monkeypatch):
     assert response.json()["detail"] == "map_too_large"
     assert response.headers["cache-control"] == "no-store"
     assert client.get(BASE).json() == {"maps": []}
+
+
+def test_catalogue_distinguishes_metadata_json_types(grid, tmp_path):
+    catalog = MapCatalog(tmp_path)
+    grid["metadata"] = {"enabled": True}
+    first = catalog.import_map(MapDocument.model_validate(grid))
+    grid["created_ms"] += 1
+    assert catalog.import_map(MapDocument.model_validate(grid)) == first
+
+    grid["metadata"]["enabled"] = 1
+    with pytest.raises(CatalogError, match="map_revision_conflict"):
+        catalog.import_map(MapDocument.model_validate(grid))
+    assert catalog.get("home", "r1") == first
+
+
+def test_catalogue_cleanup_failure_does_not_change_publication_result(
+    grid, tmp_path, monkeypatch, caplog
+):
+    catalog = MapCatalog(tmp_path)
+    document = MapDocument.model_validate(qualified(grid))
+
+    cleanup_attempts = []
+
+    def fail_cleanup(path, **_kwargs):
+        cleanup_attempts.append(path)
+        raise PermissionError("private path")
+
+    with monkeypatch.context() as context:
+        context.setattr(type(tmp_path), "unlink", fail_cleanup)
+        first = catalog.import_map(document)
+        assert catalog.get("home", "r1") == first
+        assert catalog.import_map(document) == first
+        assert len(cleanup_attempts) == 2
+        assert catalog.activate("home", "r1") == first
+        assert len(cleanup_attempts) == 2
+        assert catalog.active() == first
+
+        conflicting = qualified(grid)
+        conflicting["layers"][0]["cells"] = [0, 0, 0, 0]
+        with pytest.raises(CatalogError, match="map_revision_conflict"):
+            catalog.import_map(MapDocument.model_validate(conflicting))
+    assert "cleanup failed" in caplog.text
+    assert "private path" not in caplog.text

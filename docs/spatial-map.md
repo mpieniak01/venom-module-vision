@@ -119,8 +119,9 @@ explicit request to activate such a revision changes the active pointer.
 
 Each immutable revision is stored as a complete JSON record. File writes use
 atomic publication, with exclusive creation of revisions and atomic
-replacement of the active pointer. Failed imports, same-revision conflicts
-and interrupted activation preserve the existing valid state.
+replacement of the active pointer. A failed publication or a same-revision
+conflict preserves the existing state. If activation is interrupted, query
+`GET /active` to determine which complete revision is currently active.
 
 The catalogue provides interchange, validation and storage. It does not
 perform geometric registration, verify sensor accuracy, produce world-space

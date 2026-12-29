@@ -1,5 +1,6 @@
 """Local, immutable map revisions and an explicitly switched active pointer."""
 
+import logging
 import os
 from collections.abc import Iterator
 from pathlib import Path
@@ -17,6 +18,7 @@ from .spatial_map import (
     decode_map,
 )
 
+_logger = logging.getLogger(__name__)
 _id = TypeAdapter(Identifier)
 _MAX_ENVELOPE_BYTES = MAX_MAP_BYTES + 128
 
@@ -76,12 +78,18 @@ def _write(path: Path, data: bytes, *, replace: bool) -> None:
             os.fsync(stream.fileno())
         if replace:
             temporary.replace(path)
+            temporary = None
         else:
             # A hard link is atomic and never replaces an existing version.
             os.link(temporary, path)
     finally:
         if temporary is not None:
-            temporary.unlink(missing_ok=True)
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                # The publication may already be committed. A failed cleanup
+                # must neither reverse its result nor conceal a write error.
+                _logger.warning("Map catalogue temporary file cleanup failed")
 
 
 class MapCatalog:

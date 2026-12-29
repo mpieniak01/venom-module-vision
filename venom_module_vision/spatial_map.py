@@ -218,7 +218,7 @@ class MapDocument(WithMetadata):
         # case keep the first local creation timestamp instead of duplicating it.
         left = self.model_dump(mode="json", exclude={"created_ms"})
         right = other.model_dump(mode="json", exclude={"created_ms"})
-        return left == right
+        return canonical_json(left) == canonical_json(right)
 
 
 def decode_map(data: bytes) -> MapDocument:
