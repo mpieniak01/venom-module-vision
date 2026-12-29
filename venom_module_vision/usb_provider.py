@@ -1,6 +1,7 @@
 """Bounded opt-in WinRT RGB/IR sessions for a trusted local Linux bridge."""
 
 import base64
+import logging
 import os
 import secrets
 import select
@@ -24,6 +25,10 @@ from .usb_ir import SIZE, BridgeReport, Sample, read_report
 
 Mode = Literal["shared", "exclusive"]
 Profile = Literal["preview", "native"]
+
+_logger = logging.getLogger(__name__)
+_COLD_POST_TIMEOUT = 10
+_POST_TIMEOUT = 3
 
 
 class StartUsb(Contract):
@@ -223,10 +228,12 @@ class Stats:
         }
 
 
-def _post(packet, key):
+def _post(packet, key, *, timeout=_POST_TIMEOUT):
     # Share the local provider transport and frame policy with the CLI.
     return post_packet(
-        packet, {"Content-Type": "application/json", "X-Vision-View": key}, timeout=3
+        packet,
+        {"Content-Type": "application/json", "X-Vision-View": key},
+        timeout=timeout,
     )
 
 
@@ -353,10 +360,18 @@ class UsbProvider:
                         raise BridgeError("disconnected")
                     if item.pair is not None and not self.stop.is_set():
                         sequence += 1
-                        if _post(
-                            item.pair.packet(session_id, sequence, "auto", alignment),
-                            key,
-                        ):
+                        packet = item.pair.packet(
+                            session_id, sequence, "auto", alignment
+                        )
+                        remaining = end - monotonic()
+                        if self.stop.is_set() or remaining <= 0:
+                            break
+                        # The first accepted frame can initialize the selected model.
+                        # Keep subsequent delivery bounded by the normal live timeout.
+                        budget = (
+                            _POST_TIMEOUT if self.stats.sent else _COLD_POST_TIMEOUT
+                        )
+                        if _post(packet, key, timeout=min(budget, remaining)):
                             with self.lock:
                                 self.stats.sent += 1
                                 if (
@@ -370,8 +385,22 @@ class UsbProvider:
             if not self.stop.is_set():
                 terminal = str(exc)
                 final = "unavailable" if terminal == "unavailable" else "failed"
-        except (OSError, ValueError, RuntimeError, HTTPException, cv2.error):
+        except TimeoutError:
+            if not self.stop.is_set() and monotonic() < end:
+                _logger.warning("USB RGB/IR delivery timed out")
+                terminal = "transport_timeout"
+                final = "failed"
+        except (
+            OSError,
+            ValueError,
+            RuntimeError,
+            HTTPException,
+            cv2.error,
+            ImportError,
+        ) as exc:
             if not self.stop.is_set():
+                # Do not log exception messages, which could contain packet data.
+                _logger.warning("USB RGB/IR session failed (%s)", type(exc).__name__)
                 terminal = "disconnected"
                 final = "failed"
         finally:
