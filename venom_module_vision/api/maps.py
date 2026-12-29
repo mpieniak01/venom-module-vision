@@ -15,6 +15,7 @@ from ..spatial_map import (
     MapSizeError,
     decode_map,
 )
+from ..spatial_registration import RegistrationRequest, register_catalogued
 
 router = APIRouter(prefix="/maps")
 _NO_STORE = {"Cache-Control": "no-store"}
@@ -177,3 +178,16 @@ async def activate_map(request: Request, response: Response):
         return _catalog().activate(item.map_id, item.revision).summary()
 
     return await run_in_threadpool(_invoke, activate)
+
+
+@router.post("/registration")
+async def registration(request: Request, response: Response):
+    """Estimate a planar transform without mutating either catalogue revision."""
+    _operator_view(request, response)
+    data = await _read_json_body(request, 256 * 1024)
+
+    def estimate():
+        item = RegistrationRequest.model_validate_json(data)
+        return register_catalogued(item, _catalog()).model_dump(mode="json")
+
+    return await run_in_threadpool(_invoke, estimate)

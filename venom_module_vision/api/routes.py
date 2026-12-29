@@ -15,9 +15,11 @@ from ..pipeline import Pipeline, StaleFrame
 from ..profiles import LiveProfiles, Selection
 from ..sources import MAX_BODY, Packet
 from .maps import router as maps_router
+from .scans import router as scans_router
 
 router = APIRouter(prefix="/api/vision/v1", tags=["Vision"])
 router.include_router(maps_router)
+router.include_router(scans_router)
 pipeline = Pipeline(object_memory=True, memory_readback=True)
 profiles = LiveProfiles(Path.home() / ".config/venom/vision-live.json")
 _slots = BoundedSemaphore(4)

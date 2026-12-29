@@ -1092,7 +1092,7 @@ export default function VisionPanel(props: Readonly<PanelProps>) {
           checked={checked}
         />
       )}
-      <SpatialMaps request={request} t={t} />
+      <SpatialMaps request={request} uuid={props.uuid} t={t} />
     </section>
   );
 }

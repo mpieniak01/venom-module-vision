@@ -726,3 +726,68 @@
   border-radius: 3px;
   flex: none;
 }
+
+.scanPane, .scanSource {
+  display: grid;
+  gap: 12px;
+}
+.scanPane {
+  margin-top: 12px;
+}
+.scanSource {
+  border: 1px solid var(--line);
+  padding: 12px;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.scanSource > button { justify-self: start; }
+.scanActions, .scanChoices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  margin-top: 8px;
+}
+.scanChoices {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px;
+  min-width: 0;
+}
+.scanChoices legend {
+  color: var(--text);
+  font-size: 13px;
+}
+.scanPane input, .scanPane select {
+  max-width: 100%;
+}
+.scanPane input:not([type="checkbox"]):not([type="file"]) {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #102237;
+  padding: 8px;
+  color: var(--ink);
+  font: inherit;
+}
+.scanPane label, .scanFile {
+  flex-wrap: wrap;
+}
+.scanFile {
+  flex-direction: column;
+  align-items: flex-start !important;
+}
+.scanPane pre {
+  padding: 8px;
+  max-width: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+  background: #102237;
+  border-radius: 8px;
+  font-size: 12px;
+}
+.mapOrbitCanvas { touch-action: none; cursor: grab; }
+.mapOrbitCanvas:active { cursor: grabbing; }
+.mapSwatch { display: inline-block; flex: none; width: 10px; height: 10px; border-radius: 50%; }
+
+.registrationDownload { color: var(--teal); overflow-wrap: anywhere; }
