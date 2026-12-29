@@ -67,10 +67,10 @@ def _read(path: Path, size: int) -> bytes:
 def _write(path: Path, data: bytes, *, replace: bool) -> None:
     """Publish a complete file at once, with exclusive creation for revisions."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    stream = NamedTemporaryFile("wb", dir=path.parent, delete=False)
-    temporary = Path(stream.name)
+    temporary = None
     try:
-        with stream:
+        with NamedTemporaryFile("wb", dir=path.parent, delete=False) as stream:
+            temporary = Path(stream.name)
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
@@ -80,7 +80,8 @@ def _write(path: Path, data: bytes, *, replace: bool) -> None:
             # A hard link is atomic and never replaces an existing version.
             os.link(temporary, path)
     finally:
-        temporary.unlink(missing_ok=True)
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 class MapCatalog:
