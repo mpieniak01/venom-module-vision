@@ -5,6 +5,7 @@ from dataclasses import fields
 import cv2
 import numpy as np
 import pytest
+
 from venom_module_vision import partial_masks as v20
 from venom_module_vision.contour_masks import ContourMask
 from venom_module_vision.instance_masks import _mask_iou
