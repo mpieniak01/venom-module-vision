@@ -59,7 +59,10 @@ class RegistrationRequest(Contract):
     def validate_controls(self):
         if self.target.unit != "m" or not self.target.metric_verified:
             raise ValueError("qualified_metric_target_required")
-        if self.source == self.target:
+        if (self.source.map_id, self.source.revision) == (
+            self.target.map_id,
+            self.target.revision,
+        ):
             raise ValueError("source_and_target_must_be_distinct")
         controls = self.fit + self.check
         for keys in (
@@ -186,6 +189,7 @@ def register_catalogued(
     request: RegistrationRequest, catalog: MapCatalog
 ) -> PlanarRegistration:
     """Bind the fit to exact immutable catalog revisions and qualified frames."""
+    documents = []
     for basis in (request.source, request.target):
         record = catalog.get(basis.map_id, basis.revision)
         document = record.document
@@ -196,10 +200,19 @@ def register_catalogued(
             or document.status == "invalid"
         ):
             raise ValueError("registration_map_reference_mismatch")
+        documents.append(document)
         if basis.metric_verified and (
             document.status != "validated" or document.frame.handedness != "right"
         ):
             raise ValueError("registration_metric_basis_unverified")
+    source, target = documents
+    if any(
+        getattr(source, field) is not None
+        and getattr(target, field) is not None
+        and getattr(source, field) != getattr(target, field)
+        for field in ("building", "level")
+    ):
+        raise ValueError("registration_map_scope_mismatch")
     return register_planar(request)
 
 

@@ -122,7 +122,14 @@ def test_reject_unqualified_target_and_unsupported_units():
         RegistrationRequest.model_validate(original)
 
 
-def catalog_request(tmp_path, pending=False):
+def test_same_revision_rejected_even_when_qualification_flags_differ():
+    original = request().model_dump()
+    original["source"] = original["target"] | {"metric_verified": False}
+    with pytest.raises(ValueError, match="source_and_target_must_be_distinct"):
+        RegistrationRequest.model_validate(original)
+
+
+def catalog_request(tmp_path, pending=False, other_level=False):
     catalog = MapCatalog(tmp_path)
     data = request().model_dump()
     for key in ("source", "target"):
@@ -134,6 +141,7 @@ def catalog_request(tmp_path, pending=False):
                 "map_id": name,
                 "revision": "1",
                 "created_ms": 1000,
+                "level": "upper" if other_level and key == "target" else "ground",
                 "status": status,
                 "frame": {
                     "id": name,
@@ -165,6 +173,12 @@ def test_catalog_bound_request(tmp_path):
     wrong = original.source.model_copy(update={"sha256": "0" * 64})
     with pytest.raises(ValueError, match="reference_mismatch"):
         register_catalogued(original.model_copy(update={"source": wrong}), catalog)
+
+
+def test_catalog_rejects_conflicting_explicit_floor(tmp_path):
+    catalog, original = catalog_request(tmp_path, other_level=True)
+    with pytest.raises(ValueError, match="registration_map_scope_mismatch"):
+        register_catalogued(original, catalog)
 
 
 def test_catalog_rejects_unqualified_basis(tmp_path):
