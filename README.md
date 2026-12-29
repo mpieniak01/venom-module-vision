@@ -52,6 +52,8 @@ Detection profiles in the API publish bounded W1 object memory in `diagnostics.o
 
 Tracking is local to one process. Route a stream to the same worker. The pipeline holds up to 24 tracker states and evicts idle sessions on the next analysis after 60 seconds. It keeps the previous grayscale view and tracks in memory. It does not archive input media. Four HTTP requests can be in flight, with one serialized inference at a time. Discard old frames rather than building a queue. HTTP 409 indicates stale sequence or time, 413 a large packet, 415 a wrong media type, 422 invalid input, 429 backpressure and 503 unavailable analysis.
 
+Offline research on cross-camera appearance uses the [V18 adaptive masks](docs/V18_ADAPTIVE_MASKS.md) and [V17 selective handoff](docs/V17_BUDGETED_HANDOFF.md).
+
 ## Offline validation
 
 From this repository with the Venom environment and test dependencies active, run the following. Set `VISION_TEST_LOCAL_MODELS=1` for strict tests of the two cached snapshots. The native Rider contract test needs the sibling Rider package.
