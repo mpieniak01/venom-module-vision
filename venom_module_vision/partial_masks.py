@@ -201,12 +201,20 @@ def _recover_visible(work):
     return common, "stable_visible_component", agreement
 
 
+def _working_size(crop):
+    height, width = crop.shape[:2]
+    scale = min(1.0, CHEAP_SIDE / max(height, width))
+    size = round(width * scale), round(height * scale)
+    return size if min(size) >= MIN_PARTIAL_NATIVE_SIDE else None
+
+
 def _attempt_visible(result, crop):
-    if crop.shape[0] * crop.shape[1] > MAX_INSTANCE_INPUT_PIXELS:
+    if (
+        crop.shape[0] * crop.shape[1] > MAX_INSTANCE_INPUT_PIXELS
+        or _working_size(crop) is None
+    ):
         return result
     work = _resize_crop(crop, CHEAP_SIDE)
-    if min(work.shape[:2]) < MIN_PARTIAL_NATIVE_SIDE:
-        return result
     result = replace(
         result,
         partial_attempted=True,
@@ -278,12 +286,13 @@ def _normalize_silhouette(component):
         [[scale, 0, center - scale * center_x], [0, scale, center - scale * center_y]],
         dtype=np.float64,
     )
-    return cv2.warpAffine(
+    silhouette = cv2.warpAffine(
         component,
         transform,
         (SILHOUETTE_SIDE, SILHOUETTE_SIDE),
         flags=cv2.INTER_NEAREST,
     )
+    return silhouette if np.any(silhouette) else None
 
 
 def _foreground_appearance(rgb, component):
@@ -327,6 +336,28 @@ def _foreground_appearance(rgb, component):
     return chroma, histogram, texture, informative
 
 
+def _resize_foreground(rgb, binary, size):
+    if size == (rgb.shape[1], rgb.shape[0]):
+        return rgb, binary
+    # Area interpolation of unmasked RGB would introduce background samples
+    # into the foreground. Average only observed foreground pixels instead.
+    weights = cv2.resize(binary.astype(np.float32), size, interpolation=cv2.INTER_AREA)
+    weighted_rgb = cv2.resize(
+        rgb.astype(np.float32) * binary[:, :, None],
+        size,
+        interpolation=cv2.INTER_AREA,
+    )
+    foreground = np.divide(
+        weighted_rgb,
+        weights[:, :, None],
+        out=np.zeros_like(weighted_rgb),
+        where=weights[:, :, None] > 0,
+    )
+    binary = cv2.resize(binary, size, interpolation=cv2.INTER_NEAREST)
+    binary[weights <= 0] = 0
+    return np.rint(foreground).clip(0, 255).astype(np.uint8), binary
+
+
 def _prepare_foreground(rgb, mask):
     if (
         not isinstance(rgb, np.ndarray)
@@ -341,15 +372,10 @@ def _prepare_foreground(rgb, mask):
     if binary is None:
         return None
     partial = _touches_border(binary)
-    work_rgb = _resize_crop(rgb, CHEAP_SIDE)
-    if min(work_rgb.shape[:2]) < MIN_PARTIAL_NATIVE_SIDE:
+    size = _working_size(rgb)
+    if size is None:
         return None
-    if binary.shape != work_rgb.shape[:2]:
-        binary = cv2.resize(
-            binary,
-            (work_rgb.shape[1], work_rgb.shape[0]),
-            interpolation=cv2.INTER_NEAREST,
-        )
+    work_rgb, binary = _resize_foreground(rgb, binary, size)
     component, _ = _component(binary)
     if component is None:
         return None

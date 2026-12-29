@@ -74,10 +74,11 @@ def test_native_visible_region_recovery(size, clipped):
 
 
 def test_real_small_native_baseline_and_cutoff():
-    rgb, truth = scene(24, clipped=True)
-    result = v20.estimate_partial_mask(rgb, bbox(rgb))
-    assert result.status == "estimated"
-    assert _mask_iou(result.mask, truth) == 1
+    for size in (24, 31):
+        rgb, truth = scene(size, clipped=True)
+        result = v20.estimate_partial_mask(rgb, bbox(rgb))
+        assert result.status == "estimated"
+        assert _mask_iou(result.mask, truth) == 1
     for size in (20, 23):
         rgb, _ = scene(size)
         result = v20.estimate_partial_mask(rgb, bbox(rgb))
@@ -394,3 +395,37 @@ def test_same_silhouette_different_texture_is_conflict():
     assert result.shape_score == 1
     assert result.appearance_score < 0.35
     assert result.reason == "appearance_conflict"
+
+
+@pytest.mark.parametrize("shape", [(24, 20000), (20000, 24)])
+def test_extreme_aspect_ratio_is_unavailable_without_resize_error(shape):
+    rgb = np.zeros((*shape, 3), np.uint8)
+    mask = np.zeros(shape, np.uint8)
+    result = v20.estimate_partial_mask(rgb, bbox(rgb))
+    assert result.status == "unavailable"
+    assert not result.partial_attempted
+    assert result.partial_work_pixels == 0
+    assert v20.compare_partial_evidence(rgb, mask, rgb, mask) == v20.PartialEvidence()
+
+
+def test_vanishing_tiny_normalized_silhouette_is_unavailable():
+    mask = np.zeros((64, 1000), np.uint8)
+    mask[13:21, 20:980] = 1
+    rgb = np.full((*mask.shape, 3), (160, 30, 60), np.uint8)
+    rgb[mask > 0] = (180, 35, 70)
+    result = v20.compare_partial_evidence(rgb, mask, rgb, mask)
+    assert result == v20.PartialEvidence()
+
+
+def test_foreground_comparison_ignores_background_even_when_downsampling():
+    mask = np.zeros((64, 1000), np.uint8)
+    mask[13:29, 20:980] = 1
+    rgb = np.full((*mask.shape, 3), (160, 30, 60), np.uint8)
+    rgb[mask > 0] = (180, 35, 70)
+    other = rgb.copy()
+    other[mask == 0] = (255, 255, 255)
+    reference = v20.compare_partial_evidence(rgb, mask, rgb, mask)
+    compared = v20.compare_partial_evidence(rgb, mask, other, mask)
+    assert reference.status == "consistent"
+    assert compared == reference
+    assert compared.appearance_score == 1

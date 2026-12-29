@@ -13,7 +13,9 @@ and xyxy ROI. The additional stage requires a recoverable V19 abstention,
 including a valid 24–31-pixel crop previously rejected as invalid input.
 Each valid uint8 RGB crop must have a native short side of at least 24
 pixels, at most 1,000,000 native pixels and a working short side of at least
-24 pixels after any downsampling. The maximum working side is 384 pixels.
+24 pixels after any downsampling. The rounded working dimensions are
+checked before allocating a resized image. The maximum working side is 384
+pixels.
 
 1. Estimate a background in OpenCV Lab using three or four homogeneous
    corners with pairwise median distance ≤15 and within-patch 90th
@@ -60,9 +62,14 @@ fields `status`, `shape_score`, `appearance_score`, `partial` and
   Complete masks use IoU. If either native mask touches the ROI border,
   compare intersection over geometric mean of occupied areas, maximizing
   across five translations (zero and four cardinal shifts of 5 normalized
-  pixels). This allows some missing area and centroid displacement. The
-  symmetric search is bounded by 96 rotations and at most 480 overlaps.
-- Appearance uses observed foreground after one-pixel erosion, requiring
+  pixels). This allows some missing area and centroid displacement. An
+  empty normalized raster abstains. The symmetric search is bounded by 96
+  rotations and at most 480 overlaps.
+- When downsampling, use area averages weighted by the native binary mask
+  so that background RGB samples cannot contaminate the visible foreground.
+  The working mask uses nearest-neighbour sampling and excludes cells with
+  zero foreground support. Appearance uses observed foreground after
+  one-pixel erosion, requiring
   at least 24 samples and at least floor(25% of foreground area). Average
   the Bhattacharyya coefficient of smoothed 8 × 8 joint Lab chroma
   histograms and an exponential agreement on median chroma with distance
