@@ -78,8 +78,11 @@ Layers explicitly name the source id and revision, frame id and optional
 `semantic` label. Sources, frames, layers and the map may carry auxiliary
 `metadata` (JSON object, up to 128 keys and 64 KiB canonical UTF-8 JSON per
 record). Metadata has no metric status of its own. Limits are 512 layers,
-64 source revisions, 250,000 vertices and 500,000 triangles per layer,
-32 MiB for each complete exchange document.
+64 source revisions, 250,000 vertices and 500,000 triangles per layer.
+Both the raw import JSON and the complete canonical document (including
+normalized numbers and model defaults) must fit within 32 MiB. Exceeding
+either bound returns HTTP 413 `map_too_large`, including when the raw
+request fits but the normalized document exceeds the limit.
 
 An optional `data_sha256` is the digest of that layer's normalized JSON
 object excluding `data_sha256`. Use the parsed layer's `digest()` method
@@ -116,12 +119,17 @@ inspected, then a later qualified revision can be built with a reference to
 it. A validated document requires every layer to be validated, metre frame
 units with known handedness, and a known origin and step for grids. Only an
 explicit request to activate such a revision changes the active pointer.
+Activation accepts an application/json body of at most 4 KiB.
 
 Each immutable revision is stored as a complete JSON record. File writes use
 atomic publication, with exclusive creation of revisions and atomic
 replacement of the active pointer. A failed publication or a same-revision
 conflict preserves the existing state. If activation is interrupted, query
 `GET /active` to determine which complete revision is currently active.
+Power-loss durability depends on the filesystem's directory entry
+persistence guarantees. If a stored revision is corrupt, listing returns
+HTTP 503 `map_storage_corrupt` so the operator sees the storage problem;
+an intact revision can still be fetched by its map ID and revision.
 
 The catalogue provides interchange, validation and storage. It does not
 perform geometric registration, verify sensor accuracy, produce world-space
