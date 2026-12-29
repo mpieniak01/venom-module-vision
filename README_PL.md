@@ -50,6 +50,8 @@ oddzielone według źródła, sesji, profilu i kanału analizy. Nakładki i regu
 Smart Life nadal korzystają z bieżących detekcji. Szczegóły w
 [kontrakcie API W1](docs/motion.md#http-contract).
 
+Badania offline nad porównywaniem obrazu między kamerami opisano w dokumentach [V18 – odzyskiwanie masek](docs/V18_ADAPTIVE_MASKS.md) i [V17 – selektywne przekazanie obserwacji](docs/V17_BUDGETED_HANDOFF.md).
+
 ## Weryfikacja bez sprzętu
 
 W środowisku Venoma wykonaj w katalogu modułu `python -m pytest -q tests`. Zmienna `VISION_TEST_LOCAL_MODELS=1` wymusza sprawdzenie obu lokalnych modeli. Polecenie `python -m scripts.check_host` sprawdza rejestry Venoma i panel w Chromium z odizolowanym API. Wymaga zależności frontendu i FFmpeg z libvpx. Po zakończeniu zamyka tymczasowe API i zostawia podgląd w `test-results/panel.png`.
