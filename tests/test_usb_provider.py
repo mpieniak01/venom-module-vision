@@ -143,6 +143,9 @@ def test_manager_status_stop_retry_and_api(monkeypatch):
     monkeypatch.setattr(api, "_allow_mutation", lambda *_: None)
     monkeypatch.setattr(usb, "bridge_available", lambda: True)
     posts = []
+    timeouts = []
+    first_post = Event()
+    complete_cold_post = Event()
     item = Sample.read(
         io.BytesIO(wire({"status": "pair_valid", "skew_ms": 10}, raw(10))), "a" * 64
     )
@@ -155,7 +158,8 @@ def test_manager_status_stop_retry_and_api(monkeypatch):
 
     class Connection:
         def __init__(self, host, port, timeout):
-            assert (host, port, timeout) == ("127.0.0.1", 8800, 3)
+            assert (host, port) == ("127.0.0.1", 8800)
+            timeouts.append(timeout)
 
         def request(self, method, path, *, body, headers):
             assert (method, path) == ("POST", "/api/vision/v1/live")
@@ -163,6 +167,9 @@ def test_manager_status_stop_retry_and_api(monkeypatch):
             assert packet["source_id"] == "rgbd"
             assert "depth" not in packet
             posts.append((packet, headers["X-Vision-View"]))
+            if len(posts) == 1:
+                first_post.set()
+                assert complete_cold_post.wait(5)
 
         def getresponse(self):
             return self
@@ -193,10 +200,19 @@ def test_manager_status_stop_retry_and_api(monkeypatch):
             == 404
         )
         assert "view_key" not in client.get("/usb-rgb-ir/status").json()
+        try:
+            assert first_post.wait(2)
+            assert manager.status()["statistics"]["sent_pairs"] == 0
+            assert timeouts == [10]
+        finally:
+            complete_cold_post.set()
         end = time.monotonic() + 2
-        while not posts and time.monotonic() < end:
+        while len(posts) < 2 and time.monotonic() < end:
             time.sleep(0.01)
-        assert posts[0][1] == run["view_key"]
+        assert len(posts) >= 2
+        assert posts[0][1] == run["view_key"] == posts[1][1]
+        assert timeouts[:2] == [10, 3]
+        assert posts[0][0]["sequence"] < posts[1][0]["sequence"]
         assert (
             client.post(
                 "/usb-rgb-ir/stop", json={"session_id": run["session_id"]}
@@ -206,7 +222,7 @@ def test_manager_status_stop_retry_and_api(monkeypatch):
         final = until(manager, "stopped")
         manager.thread.join()
         assert final["statistics"]["valid_pairs"] > 0
-        assert final["statistics"]["sent_pairs"] > 0
+        assert final["statistics"]["sent_pairs"] >= 2
         assert final["statistics"]["skew_p95_ms"] == 10
         assert final["streams"][1]["conversion"] == "L8->Gray8"
         assert (
@@ -268,6 +284,111 @@ with patch("venom_module_vision.live_transport.HTTPConnection") as connection:
         timeout=15,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_stop_during_first_delivery_and_ttl_budget(monkeypatch):
+    manager = usb.UsbProvider()
+    monkeypatch.setattr(usb, "bridge_available", lambda: True)
+    item = Sample.read(
+        io.BytesIO(wire({"status": "pair_valid", "skew_ms": 10}, raw(10))), "a" * 64
+    )
+    released = Event()
+    posting = Event()
+    finish = Event()
+    timeouts = []
+
+    @contextmanager
+    def opened(config, stop):
+        try:
+            yield usb.BridgeInfo.model_validate(INFO), lambda: item
+        finally:
+            released.set()
+
+    def post(packet, key, *, timeout):
+        timeouts.append(timeout)
+        posting.set()
+        assert finish.wait(2)
+        return True
+
+    monkeypatch.setattr(usb, "open_bridge", opened)
+    monkeypatch.setattr(usb, "_post", post)
+    run = manager.start(usb.StartUsb(ttl_seconds=2))
+    try:
+        assert posting.wait(2)
+        assert 0 < timeouts[0] <= 2
+        assert manager.stop_session(run["session_id"])["state"] == "stopping"
+    finally:
+        finish.set()
+    assert until(manager, "stopped")["statistics"]["sent_pairs"] == 1
+    manager.thread.join()
+    assert released.is_set()
+    assert len(timeouts) == 1
+
+
+def test_expired_delivery_budget_stops_session(monkeypatch, caplog):
+    manager = usb.UsbProvider()
+    monkeypatch.setattr(usb, "bridge_available", lambda: True)
+    item = Sample.read(
+        io.BytesIO(wire({"status": "pair_valid", "skew_ms": 10}, raw(10))), "a" * 64
+    )
+    timeouts = []
+
+    @contextmanager
+    def opened(config, stop):
+        yield usb.BridgeInfo.model_validate(INFO), lambda: item
+
+    def post(packet, key, *, timeout):
+        timeouts.append(timeout)
+        time.sleep(timeout + 0.01)
+        raise TimeoutError
+
+    monkeypatch.setattr(usb, "open_bridge", opened)
+    monkeypatch.setattr(usb, "_post", post)
+    manager.start(usb.StartUsb(ttl_seconds=1))
+    final = until(manager, "stopped")
+    manager.thread.join()
+    assert len(timeouts) == 1 and 0 < timeouts[0] <= 1
+    assert final["statistics"]["sent_pairs"] == 0
+    assert "delivery timed out" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "error,status,log",
+    [
+        (TimeoutError, "transport_timeout", "delivery timed out"),
+        (OSError, "disconnected", "session failed (OSError)"),
+    ],
+)
+def test_transport_failure_is_reported_without_payload(
+    monkeypatch, caplog, error, status, log
+):
+    manager = usb.UsbProvider()
+    monkeypatch.setattr(usb, "bridge_available", lambda: True)
+    item = Sample.read(
+        io.BytesIO(wire({"status": "pair_valid", "skew_ms": 10}, raw(10))), "a" * 64
+    )
+    released = Event()
+
+    @contextmanager
+    def opened(config, stop):
+        try:
+            yield usb.BridgeInfo.model_validate(INFO), lambda: item
+        finally:
+            released.set()
+
+    def post(*args, **kwargs):
+        raise error("private-frame-or-key")
+
+    monkeypatch.setattr(usb, "open_bridge", opened)
+    monkeypatch.setattr(usb, "_post", post)
+    manager.start(usb.StartUsb())
+    final = until(manager, "failed")
+    manager.thread.join()
+    assert released.is_set()
+    assert final["capture_status"] == status
+    assert final["statistics"]["sent_pairs"] == 0
+    assert log in caplog.text
+    assert "private-frame-or-key" not in caplog.text
 
 
 def test_manager_failed_capture_retry_and_ttl(monkeypatch):
