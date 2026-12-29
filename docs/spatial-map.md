@@ -136,3 +136,25 @@ perform geometric registration, verify sensor accuracy, produce world-space
 poses from unknown inputs, or update Voyager object identity. These require
 independent measurement and subsequent integration. Use synthetic fixtures
 for shared tests; actual floorplans and raw geometry remain local.
+
+## Read-only Vision panel
+
+Open **Spatial maps** in the Vision workspace to load saved map summaries and
+select a specific revision. The independent panel requests only the catalogue
+and selected revision over same-origin GET requests and works alongside the
+camera wall and replay views. Closing it clears local preview state.
+
+Each map shows the declared revision, qualification status, unit, handedness
+and frame axes. The layer selector shows the source and source revision,
+layer qualification and optional semantic label. A grid displays the normalized
+occupancy values (-1 unknown, 0 free, 1 occupied). When its origin and step
+are known, the bounds are expressed in the map frame; otherwise the preview
+shows row and column indices. Polygon, mesh, pointcloud and points layers
+can be inspected in any of the three coordinate planes, with equal scale
+on both axes. Positive coordinates go right and down on screen; the selected
+native axis labels and original coordinate bounds are visible. Large geometry
+is sampled for display only, and the canvas is a visual preview.
+
+View selection is local to the panel. It has no activation, import, editing,
+registration or camera-control operations. A qualified revision indicates
+the catalogue status of the source data in its declared frame.
