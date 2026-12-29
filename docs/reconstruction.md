@@ -85,3 +85,37 @@ The voxel index is the floor of each local coordinate divided by voxel size. The
 The output status is pending. The tool consumes explicit local qualification evidence; it does not establish tracking, estimate pose, detect motion or calibrate the optical rig. It accepts only sensor depth and excludes stereo/monocular estimates. It also checks identity, the 35 ms timestamp window, frame revision, aligned intrinsics and the calibration digest. A digest binds the declared camera model but cannot independently attest physical accuracy.
 
 Before accepting the cloud for shared mapping, verify scale and alignment against physical distances from multiple stations and confirm stable/known surface masks, optical extrinsics and tracking reliability. The test fixtures verify metric projection, rotation, centroids, rejection and limits with synthetic measurements. Field validation and catalog registration are separate steps.
+
+## Neutral map export (M01)
+
+The same qualified JSONL can be exported directly as a pending source-neutral
+map. Supply the intended catalogue map ID, revision and export time in
+integer Unix milliseconds, explicitly:
+
+```bash
+python -m venom_module_vision.reconstruction \
+  --map-id local_room --revision r1 --created-ms 1700000000000 \
+  < reconstruction.jsonl > map.json
+```
+
+All three options are required together. Omitting all options emits the
+original detailed cloud. Map IDs and revisions follow the v1 exchange
+identifier syntax (1–128 ASCII characters beginning with a letter or digit,
+then letters, digits, underscores, dots, colons or hyphens). An empty cloud
+cannot be exported as a map.
+
+The neutral envelope keeps the metric frame and its survey revision, one
+pending pointcloud layer of voxel centroids and one derived source revision.
+The latter is the SHA-256 digest of the complete detailed reconstruction
+result, encoded as compact canonical UTF-8 JSON with sorted object keys,
+preserved non-ASCII text and finite numeric values. Its metadata summarizes
+the originating camera sessions, sample counts, convention and voxel size.
+The detailed cloud retains the per-capture qualification evidence and voxel
+indices/counts. Preserve it locally if provenance needs to be independently
+rechecked. The digest calculation accepts up to 64 MiB of canonical detailed
+cloud data and the neutral map is bounded to 32 MiB.
+
+The export works without importing the catalogue module. It produces a
+document suitable for the M01 spatial map interchange.
+Import into a catalogue remains an explicit operator action. The export
+status is pending and requires field qualification before activation.

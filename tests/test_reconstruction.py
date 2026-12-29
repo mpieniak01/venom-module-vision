@@ -1,6 +1,7 @@
 """Synthetic metric + rejection checks for the offline RGB-D pipeline."""
 
 import json
+from hashlib import sha256
 from io import BytesIO
 from types import SimpleNamespace
 
@@ -13,9 +14,11 @@ from venom_module_vision.reconstruction import (
     Sample,
     Setup,
     calibration_digest,
+    export_map,
     main,
     project_sample,
     reconstruct,
+    result_digest,
 )
 from venom_module_vision.sources import Calibration, Intrinsics, Pose
 
@@ -231,13 +234,13 @@ def test_cli_valid_and_invalid_streams(monkeypatch, capsys):
         "venom_module_vision.reconstruction.sys.stdin",
         SimpleNamespace(buffer=BytesIO(payload)),
     )
-    assert main() == 0
+    assert main([]) == 0
     assert json.loads(capsys.readouterr().out)["schema_version"] == 1
     monkeypatch.setattr(
         "venom_module_vision.reconstruction.sys.stdin",
         SimpleNamespace(buffer=BytesIO(b"{}")),
     )
-    assert main() == 2
+    assert main([]) == 2
     error = capsys.readouterr()
     assert error.err == "reconstruction_failed\n"
     assert error.out == ""
@@ -250,3 +253,98 @@ def test_cli_valid_and_invalid_streams(monkeypatch, capsys):
         reconstruct(BytesIO(payload))
     with pytest.raises(ValueError, match="invalid_reconstruction_setup"):
         reconstruct(BytesIO(b"a" * 513))
+
+
+def test_neutral_map_export_retains_frame_points_and_full_source_digest():
+    cloud = Reconstruction(setup())
+    cloud.add(sample())
+    cloud.add(sample(2, position=(0.2275, 0.025, 0), pixel=(32, 22)))
+    # All source evidence remains in the raw reconstruction, whose full digest
+    # directly identifies the derived map source revision.
+    source = cloud.result()
+    digest = sha256(
+        json.dumps(
+            source,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+    ).hexdigest()
+    document = export_map(cloud, map_id="room.map", revision="r1", created_ms=123)
+    assert document["schema_version"] == 1
+    assert (document["map_id"], document["revision"], document["created_ms"]) == (
+        "room.map",
+        "r1",
+        123,
+    )
+    assert document["status"] == "pending"
+    assert document["frame"] == {
+        "id": "room",
+        "unit": "m",
+        "handedness": "right",
+        "axes": ["x", "y", "z"],
+        "metadata": {"frame_revision": "v1"},
+    }
+    (source_record,) = document["sources"]
+    (layer,) = document["layers"]
+    assert layer["kind"] == "pointcloud"
+    assert layer["status"] == "pending"
+    assert layer["source_id"] == source_record["source_id"]
+    assert (
+        layer["source_revision"]
+        == source_record["revision"]
+        == source_record["sha256"]
+        == digest
+    )
+    assert layer["frame_id"] == "room"
+    np.testing.assert_allclose(layer["vertices"], [[0.025, 0.025, 2.025]])
+    assert source_record["metadata"]["source_sessions"] == [
+        {"source_id": "rgbd", "session_id": "survey"}
+    ]
+    assert source_record["metadata"]["observation_count"] == 2
+    assert source_record["metadata"]["merged_samples"] == 2
+    assert "observations" not in source_record["metadata"]
+    assert "voxels" not in source_record["metadata"]
+    # Re-export timestamps must not change source attestation.
+    newer = export_map(cloud, map_id="room.map", revision="r1", created_ms=124)
+    assert newer["sources"] == document["sources"]
+    cloud.add(sample(3))
+    assert result_digest(cloud.result()) != digest
+
+
+def test_neutral_export_rejects_empty_invalid_identity_and_oversize(monkeypatch):
+    cloud = Reconstruction(setup())
+    cloud.add(sample(mask=np.zeros((64, 64), dtype=np.uint8)))
+    with pytest.raises(ValueError, match="no_reconstruction_points"):
+        export_map(cloud, map_id="room", revision="r1", created_ms=0)
+    cloud.add(sample(2))
+    with pytest.raises(ValueError):
+        export_map(cloud, map_id="../room", revision="r1", created_ms=0)
+    with pytest.raises(ValueError):
+        export_map(cloud, map_id="room", revision="r1", created_ms=-1)
+    monkeypatch.setattr("venom_module_vision.reconstruction.MAX_NEUTRAL_MAP_BYTES", 1)
+    with pytest.raises(ValueError, match="neutral_map_too_large"):
+        export_map(cloud, map_id="room", revision="r1", created_ms=0)
+    monkeypatch.setattr("venom_module_vision.reconstruction.MAX_RESULT_BYTES", 1)
+    with pytest.raises(ValueError, match="reconstruction_result_too_large"):
+        export_map(cloud, map_id="room", revision="r1", created_ms=0)
+
+
+def test_cli_neutral_export_requires_all_identity_fields(monkeypatch, capsys):
+    payload = "\n".join(
+        [setup().model_dump_json(), sample().model_dump_json()]
+    ).encode()
+    monkeypatch.setattr(
+        "venom_module_vision.reconstruction.sys.stdin",
+        SimpleNamespace(buffer=BytesIO(payload)),
+    )
+    with pytest.raises(SystemExit) as exc:
+        main(["--map-id", "room"])
+    assert exc.value.code == 2
+    assert "required together" in capsys.readouterr().err
+    assert main(["--map-id", "room", "--revision", "r1", "--created-ms", "0"]) == 0
+    document = json.loads(capsys.readouterr().out)
+    assert document["map_id"] == "room"
+    assert document["created_ms"] == 0
+    assert document["layers"][0]["kind"] == "pointcloud"

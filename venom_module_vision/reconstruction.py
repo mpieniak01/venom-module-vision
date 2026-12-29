@@ -1,5 +1,6 @@
 """Bounded offline reconstruction of qualified, registered RGB-D measurements."""
 
+import argparse
 import json
 import sys
 from base64 import b64decode
@@ -21,7 +22,6 @@ from .sources import (
     MAX_BODY,
     MAX_SKEW_MS,
     SOURCES,
-    Calibration,
     Contract,
     Id,
     Image64,
@@ -32,7 +32,15 @@ from .sources import (
 
 MAX_RECORD_BYTES = MAX_BODY + 6 * 1024 * 1024 + 64 * 1024
 MAX_LOCAL_COORDINATE_M = 10000
+MAX_RESULT_BYTES = 64 * 1024 * 1024
+MAX_NEUTRAL_MAP_BYTES = 32 * 1024 * 1024
 Qualification = Literal["validated", "pending", "invalid"]
+
+
+class MapIdentity(Contract):
+    map_id: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$")
+    revision: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$")
+    created_ms: int = Field(ge=0, le=2**53 - 1)
 
 
 class Setup(Contract):
@@ -257,7 +265,94 @@ class Reconstruction:
         }
 
 
-def reconstruct(stream: BinaryIO) -> dict:
+def result_digest(result: dict) -> str:
+    """Hash the complete canonical reconstruction, bounded without a second copy."""
+    digest = sha256()
+    size = 0
+    encoder = json.JSONEncoder(
+        ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+    )
+    for chunk in encoder.iterencode(result):
+        data = chunk.encode("utf-8")
+        size += len(data)
+        if size > MAX_RESULT_BYTES:
+            raise ValueError("reconstruction_result_too_large")
+        digest.update(data)
+    return digest.hexdigest()
+
+
+def export_map(
+    reconstruction: Reconstruction, *, map_id: str, revision: str, created_ms: int
+) -> dict:
+    """Export a pending M01 v1 pointcloud without depending on its implementation."""
+    identity = MapIdentity(map_id=map_id, revision=revision, created_ms=created_ms)
+    if not reconstruction.voxels:
+        raise ValueError("no_reconstruction_points")
+    result = reconstruction.result()
+    digest = result_digest(result)
+    frame = result["frame"]
+    observations = result["observations"]
+    sessions = sorted(
+        {(item["source_id"], item["session_id"]) for item in observations}
+    )
+    source_id = "vision-rgbd-reconstruction"
+    document = {
+        "schema_version": 1,
+        **identity.model_dump(),
+        "status": "pending",
+        "frame": {
+            "id": frame["id"],
+            "unit": frame["unit"],
+            "handedness": frame["handedness"],
+            "axes": frame["axes"],
+            "metadata": {"frame_revision": frame["revision"]},
+        },
+        "sources": [
+            {
+                "source_id": source_id,
+                "revision": digest,
+                "sha256": digest,
+                "metadata": {
+                    "artifact": "offline_rgbd_reconstruction_v1",
+                    "digest_format": "canonical_json_utf8_sha256",
+                    "source_sessions": [
+                        {"source_id": source, "session_id": session}
+                        for source, session in sessions
+                    ],
+                    "observation_count": len(observations),
+                    "valid_samples": sum(
+                        item["valid_samples"] for item in observations
+                    ),
+                    "merged_samples": sum(
+                        item["merged_samples"] for item in observations
+                    ),
+                    "convention": result["convention"],
+                    "voxel_m": reconstruction.setup.voxel_m,
+                },
+            }
+        ],
+        "layers": [
+            {
+                "kind": "pointcloud",
+                "layer_id": "static-depth",
+                "source_id": source_id,
+                "source_revision": digest,
+                "frame_id": frame["id"],
+                "status": "pending",
+                "semantic": "static_sensor_depth",
+                "vertices": [voxel["point_m"] for voxel in result["voxels"]],
+            }
+        ],
+    }
+    encoded = json.dumps(document, separators=(",", ":"), allow_nan=False).encode(
+        "utf-8"
+    )
+    if len(encoded) > MAX_NEUTRAL_MAP_BYTES:
+        raise ValueError("neutral_map_too_large")
+    return document
+
+
+def read_reconstruction(stream: BinaryIO) -> Reconstruction:
     header = stream.readline(MAX_RECORD_BYTES + 1)
     if not header or len(header) > MAX_RECORD_BYTES:
         raise ValueError("invalid_reconstruction_setup")
@@ -268,12 +363,35 @@ def reconstruct(stream: BinaryIO) -> dict:
         result.add(Sample.model_validate_json(line))
     if not result.observations:
         raise ValueError("no_reconstruction_observations")
-    return result.result()
+    return result
 
 
-def main() -> int:
+def reconstruct(stream: BinaryIO) -> dict:
+    return read_reconstruction(stream).result()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--map-id")
+    parser.add_argument("--revision")
+    parser.add_argument("--created-ms", type=int)
+    args = parser.parse_args(argv)
+    map_args = (args.map_id, args.revision, args.created_ms)
+    exporting = any(value is not None for value in map_args)
+    if exporting and not all(value is not None for value in map_args):
+        parser.error("--map-id, --revision and --created-ms are required together")
     try:
-        result = reconstruct(sys.stdin.buffer)
+        cloud = read_reconstruction(sys.stdin.buffer)
+        result = (
+            export_map(
+                cloud,
+                map_id=args.map_id,
+                revision=args.revision,
+                created_ms=args.created_ms,
+            )
+            if exporting
+            else cloud.result()
+        )
     except ValueError:
         print("reconstruction_failed", file=sys.stderr)
         return 2
