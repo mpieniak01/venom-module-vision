@@ -2,12 +2,12 @@
 
 import sys
 from base64 import b64decode
+from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
-
 from venom_module_vision.adapters import Capture
 from venom_module_vision.depth_qualification import DepthCalibration
 from venom_module_vision.frames import decode, encoded
@@ -19,10 +19,12 @@ from venom_module_vision.scan_acquisition import (
     capture_realsense,
     main,
     prepare,
+    prepare_observations,
     prepare_sample,
     raw_depth_to_mm,
 )
 from venom_module_vision.scan_sessions import CreateScan, ScanStore
+from venom_module_vision.scan_transport import EvidenceManifest
 from venom_module_vision.sources import Calibration, Intrinsics, Pose
 
 
@@ -287,3 +289,67 @@ def test_capture_atomic_output_on_io_failure(tmp_path, monkeypatch):
     assert main(args) == 2
     assert destination.read_bytes() == original
     assert list(tmp_path.iterdir()) == [destination]
+
+
+def test_prepare_observation_manifest_references_actual_images(tmp_path):
+    packet, _, _, _ = example()
+    packet = packet.model_copy(
+        update={
+            "ir": encoded(np.zeros((64, 96), dtype=np.uint8)),
+            "timestamps": {**packet.timestamps, "ir": 1002},
+        }
+    )
+    path = tmp_path / "recording.json"
+    path.write_text(packet.model_dump_json())
+    output = tmp_path / "observations.json"
+    assert (
+        main(
+            [
+                "prepare-observations",
+                str(output),
+                str(path),
+                "--clock-domain",
+                "monotonic",
+            ]
+        )
+        == 0
+    )
+    observations = EvidenceManifest.model_validate_json(
+        output.read_bytes()
+    ).observations
+    assert [item.kind for item in observations] == ["rgb", "ir"]
+    assert [item.monotonic_ms for item in observations] == [1000, 1002]
+    assert all(item.captured_ms is None for item in observations)
+    assert all(
+        item.artifact_sha256 == sha256(path.read_bytes()).hexdigest()
+        for item in observations
+    )
+    assert all(item.capture_sequence == packet.sequence for item in observations)
+    with pytest.raises(FileExistsError):
+        prepare_observations([path], output, clock_domain="unix")
+    with pytest.raises(ValueError, match="evidence_sequence_not_increasing"):
+        prepare_observations([path, path], tmp_path / "bad.json", clock_domain="unix")
+    assert not (tmp_path / "bad.json").exists()
+
+
+def test_prepare_observations_refuses_missing_or_demo_images(tmp_path):
+    packet, _, _, _ = example()
+    path = tmp_path / "empty.json"
+    path.write_text(
+        packet.model_copy(
+            update={
+                "rgb": None,
+                "depth": None,
+                "calibration": None,
+                "timestamps": {},
+            }
+        ).model_dump_json()
+    )
+    with pytest.raises(ValueError, match="recorded_image_required"):
+        prepare_observations(
+            [path], tmp_path / "empty-observations.json", clock_domain="unix"
+        )
+    with pytest.raises(ValueError, match="invalid_observation_recording"):
+        prepare_observations(
+            [], tmp_path / "empty-observations.json", clock_domain="unix"
+        )

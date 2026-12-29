@@ -1,5 +1,6 @@
 """Operator-only scan session API with bounded, local artifact uploads."""
 
+import re
 import sqlite3
 from collections.abc import Callable
 from tempfile import SpooledTemporaryFile
@@ -16,14 +17,26 @@ from ..scan_sessions import (
     ScanError,
     ScanSession,
     ScanStore,
+    TransferView,
+)
+from ..scan_transport import (
+    MAX_CHUNK_BYTES,
+    MAX_CHUNKS,
+    ScanProgress,
+    SourceKind,
+    TokenRequest,
+    TransferCommit,
+    TransferToken,
 )
 from ..spatial_map import MAX_MAP_BYTES
-from .maps import _allow_mutation, _catalog, _operator_view
+from .maps import _allow_mutation, _catalog, _operator_view, _require_transport_context
 
 router = APIRouter(prefix="/scans")
 _NO_STORE = {"Cache-Control": "no-store"}
 _SMALL_BODY = 4096
 _UPLOADS = BoundedSemaphore(2)
+_TOKEN = re.compile(r"Bearer (smx2_[A-Za-z0-9_-]{43})", re.ASCII | re.IGNORECASE)
+_MAX_PROGRESS_BYTES = 8192
 
 
 def _store() -> ScanStore:
@@ -43,6 +56,12 @@ def _invoke(action: Callable, *args):
         code = str(exc)
         statuses = {
             "scan_not_found": 404,
+            "scan_preview_not_found": 404,
+            "scan_transfer_denied": 403,
+            "scan_transfer_conflict": 409,
+            "scan_contribution_mismatch": 409,
+            "scan_hash_mismatch": 422,
+            "invalid_scan_evidence": 422,
             "scan_conflict": 409,
             "scan_capacity": 409,
             "scan_not_open": 409,
@@ -68,8 +87,16 @@ def _invoke(action: Callable, *args):
         raise HTTPException(422, "invalid_scan", headers=_NO_STORE) from None
 
 
-def _mutation(request: Request, response: Response, operation: str) -> None:
+def _operator_only(request: Request, response: Response) -> None:
+    if any(
+        _TOKEN.fullmatch(value) for value in request.headers.getlist("authorization")
+    ):
+        raise HTTPException(403, "scan_transfer_denied", headers=_NO_STORE)
     _operator_view(request, response)
+
+
+def _mutation(request: Request, response: Response, operation: str) -> None:
+    _operator_only(request, response)
     _invoke(_allow_mutation, operation)
 
 
@@ -81,6 +108,10 @@ def _require_media(request: Request, allowed: set[str]) -> None:
 
 async def _read_json(request: Request, limit: int) -> bytes:
     _require_media(request, {"application/json"})
+    return await _read_body(request, limit)
+
+
+async def _read_body(request: Request, limit: int) -> bytes:
     data = bytearray()
     async for chunk in request.stream():
         if len(data) + len(chunk) > limit:
@@ -117,7 +148,7 @@ def _reserve_upload() -> None:
 
 @router.get("")
 def list_scans(request: Request, response: Response) -> dict[str, list[ScanSession]]:
-    _operator_view(request, response)
+    _operator_only(request, response)
     return _invoke(lambda: {"sessions": _store().list()})
 
 
@@ -132,7 +163,7 @@ async def create_scan(request: Request, response: Response) -> ScanSession:
 
 @router.get("/{session_id}")
 def get_scan(session_id: str, request: Request, response: Response) -> ScanSession:
-    _operator_view(request, response)
+    _operator_only(request, response)
     return _invoke(lambda: _store().get(session_id))
 
 
@@ -206,3 +237,152 @@ async def cancel_scan(
     _mutation(request, response, "cancel_scan")
     await _empty_body(request)
     return await run_in_threadpool(_invoke, lambda: _store().cancel(session_id))
+
+
+def _source_query(request: Request) -> SourceKind:
+    sources = request.query_params.getlist("source")
+    if len(sources) != 1 or sources[0] not in {"h40", "quest", "usb"}:
+        raise HTTPException(422, "invalid_scan", headers=_NO_STORE)
+    return sources[0]
+
+
+def _transfer_access(
+    request: Request,
+    response: Response,
+    operation: str | None = None,
+) -> str | None:
+    headers = request.headers.getlist("authorization")
+    if not headers:
+        _operator_only(request, response)
+        token = None
+    else:
+        match = _TOKEN.fullmatch(headers[0]) if len(headers) == 1 else None
+        if match is None:
+            raise HTTPException(403, "scan_transfer_denied", headers=_NO_STORE)
+        _require_transport_context(request)
+        response.headers.update(_NO_STORE)
+        token = match.group(1)
+    if operation is not None:
+        _invoke(_allow_mutation, operation)
+    return token
+
+
+@router.post("/{session_id}/transfer-token")
+async def issue_scan_token(
+    session_id: str,
+    request: Request,
+    response: Response,
+) -> TransferToken:
+    _mutation(request, response, "issue_scan_token")
+    raw = await _read_json(request, _SMALL_BODY)
+
+    def issue():
+        body = TokenRequest.model_validate_json(raw)
+        return _store().issue_token(session_id, body.source, reset=body.reset)
+
+    return await run_in_threadpool(_invoke, issue)
+
+
+@router.get("/{session_id}/transfer")
+def get_scan_transfer(
+    session_id: str, request: Request, response: Response
+) -> TransferView:
+    token = _transfer_access(request, response)
+    source = _source_query(request)
+    return _invoke(lambda: _store().transfer_view(session_id, source, token))
+
+
+@router.post("/{session_id}/progress")
+async def update_scan_progress(
+    session_id: str,
+    request: Request,
+    response: Response,
+) -> TransferView:
+    token = _transfer_access(request, response, "scan_progress")
+    source = _source_query(request)
+    raw = await _read_json(request, _MAX_PROGRESS_BYTES)
+    return await run_in_threadpool(
+        _invoke,
+        lambda: _store().update_progress(
+            session_id,
+            source,
+            ScanProgress.model_validate_json(raw),
+            token,
+        ),
+    )
+
+
+@router.post("/{session_id}/chunks")
+async def upload_scan_chunk(
+    session_id: str,
+    request: Request,
+    response: Response,
+) -> TransferView:
+    token = _transfer_access(request, response, "scan_chunk")
+    source = _source_query(request)
+    sequences = request.query_params.getlist("seq")
+    digests = request.headers.getlist("x-chunk-sha256")
+    if (
+        len(sequences) != 1
+        or re.fullmatch(r"[0-9]{1,3}", sequences[0]) is None
+        or int(sequences[0]) >= MAX_CHUNKS
+        or len(digests) != 1
+        or re.fullmatch(r"[0-9a-f]{64}", digests[0]) is None
+    ):
+        raise HTTPException(422, "invalid_scan", headers=_NO_STORE)
+    _reserve_upload()
+    try:
+        _require_media(request, {"application/octet-stream"})
+        raw = await _read_body(request, MAX_CHUNK_BYTES)
+        return await run_in_threadpool(
+            _invoke,
+            lambda: _store().upload_chunk(
+                session_id,
+                source,
+                int(sequences[0]),
+                digests[0],
+                raw,
+                token,
+            ),
+        )
+    finally:
+        _UPLOADS.release()
+
+
+@router.post("/{session_id}/commit")
+async def commit_scan_transfer(
+    session_id: str,
+    request: Request,
+    response: Response,
+) -> TransferView:
+    token = _transfer_access(request, response, "commit_scan_transfer")
+    source = _source_query(request)
+    _reserve_upload()
+    try:
+        raw = await _read_json(request, _SMALL_BODY)
+        return await run_in_threadpool(
+            _invoke,
+            lambda: _store().commit_transfer(
+                session_id,
+                source,
+                TransferCommit.model_validate_json(raw),
+                token,
+            ),
+        )
+    finally:
+        _UPLOADS.release()
+
+
+@router.get("/{session_id}/preview")
+def get_scan_preview(session_id: str, request: Request, response: Response):
+    _operator_only(request, response)
+    source = _source_query(request)
+
+    def read():
+        document = _store().preview(session_id, source)
+        return {
+            "sha256": document.digest(),
+            "document": document.model_dump(mode="json"),
+        }
+
+    return _invoke(read)
