@@ -1,0 +1,199 @@
+{
+  "schema_version": 1,
+  "status": "pending",
+  "reconstruction": {
+    "schema_version": 1,
+    "status": "pending",
+    "frame": {
+      "id": "room",
+      "revision": "v1",
+      "unit": "m",
+      "handedness": "right",
+      "axes": [
+        "x",
+        "y",
+        "z"
+      ]
+    },
+    "convention": "optical_to_local_xyzw",
+    "setup": {
+      "schema_version": 1,
+      "frame_id": "room",
+      "frame_revision": "v1",
+      "voxel_m": 0.05,
+      "min_depth_m": 0.2,
+      "max_depth_m": 6.0,
+      "stride_px": 1,
+      "max_samples_per_frame": 100000,
+      "max_voxels": 200000,
+      "max_frames": 64
+    },
+    "observations": [
+      {
+        "source_id": "rgbd",
+        "session_id": "survey",
+        "sequence": 1,
+        "captured_ms": 1100.0,
+        "pose_ms": 1101.0,
+        "pose": {
+          "frame": "room",
+          "orientation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "position_m": [
+            0.025,
+            0.025,
+            0.0
+          ]
+        },
+        "tracking": "fixed",
+        "calibration_status": "validated",
+        "pose_status": "validated",
+        "depth_kind": "sensor",
+        "camera_model": "undistorted_pinhole_axial_z",
+        "rgb_sha256": "ed90fd512f0b72bb17ae4df0bf95d486f643b4bf3f0f8b62ed23347e7be93340",
+        "depth_sha256": "e1e1cbefcaf0077a3664535fcf9d3ad6686b3285aec7a39c4862f03f5a60c9d8",
+        "static_mask_sha256": "488ad6a7152736991efb8c8c757fd4b6d7e87f73bfa0ed1bdc053a3211e1821b",
+        "calibration_sha256": "2c732f47ae9b99a0d74ca170ae1005bd5c69cd305f910bd8c4dd1010b65e95ae",
+        "valid_samples": 1,
+        "merged_samples": 1
+      },
+      {
+        "source_id": "rgbd",
+        "session_id": "survey",
+        "sequence": 2,
+        "captured_ms": 1200.0,
+        "pose_ms": 1201.0,
+        "pose": {
+          "frame": "room",
+          "orientation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "position_m": [
+            0.025,
+            0.025,
+            0.0
+          ]
+        },
+        "tracking": "fixed",
+        "calibration_status": "validated",
+        "pose_status": "validated",
+        "depth_kind": "sensor",
+        "camera_model": "undistorted_pinhole_axial_z",
+        "rgb_sha256": "ed90fd512f0b72bb17ae4df0bf95d486f643b4bf3f0f8b62ed23347e7be93340",
+        "depth_sha256": "e1e1cbefcaf0077a3664535fcf9d3ad6686b3285aec7a39c4862f03f5a60c9d8",
+        "static_mask_sha256": "488ad6a7152736991efb8c8c757fd4b6d7e87f73bfa0ed1bdc053a3211e1821b",
+        "calibration_sha256": "2c732f47ae9b99a0d74ca170ae1005bd5c69cd305f910bd8c4dd1010b65e95ae",
+        "valid_samples": 1,
+        "merged_samples": 1
+      }
+    ],
+    "voxels": [
+      {
+        "index": [
+          0,
+          0,
+          40
+        ],
+        "point_m": [
+          0.025,
+          0.025,
+          2.025
+        ],
+        "samples": 2
+      }
+    ]
+  },
+  "uncertain_voxels": [
+    {
+      "index": [
+        3,
+        0,
+        40
+      ],
+      "point_m": [
+        0.187,
+        0.025,
+        2.025
+      ],
+      "samples": 2
+    }
+  ],
+  "uncertain_semantic": "sensor_depth_excluded_from_static_mask",
+  "coverage": "observed_points_only",
+  "roi": {
+    "frame_id": "room",
+    "frame_revision": "v1",
+    "minimum_m": [
+      0.0,
+      0.0,
+      2.0
+    ],
+    "maximum_m": [
+      0.09,
+      0.09,
+      2.1
+    ],
+    "observed_voxels": {
+      "static-depth": 1,
+      "uncertain-depth": 0
+    },
+    "unobserved_volume": "unknown"
+  },
+  "receipts": [
+    {
+      "record_index": 0,
+      "record_sha256": "892a16c56c3ee0ec2eb8f9367cb6cdb0ed1c95f90fcfcd780b4bf4910cf90045",
+      "status": "accepted",
+      "source_id": "rgbd",
+      "session_id": "survey",
+      "sequence": 1,
+      "captured_ms": 1100.0,
+      "static_valid": 1,
+      "static_integrated": 1,
+      "uncertain_valid": 1,
+      "uncertain_integrated": 1
+    },
+    {
+      "record_index": 1,
+      "record_sha256": "b08eecb724bd65a86dcb2386c3addb2a411e738ca2dd33eea5fe93c70264449e",
+      "status": "accepted",
+      "source_id": "rgbd",
+      "session_id": "survey",
+      "sequence": 2,
+      "captured_ms": 1200.0,
+      "static_valid": 1,
+      "static_integrated": 1,
+      "uncertain_valid": 1,
+      "uncertain_integrated": 1
+    },
+    {
+      "record_index": 2,
+      "record_sha256": "01226cbf647804e423df9dfb4a129d0b7b3bfc5f744201522cba1403102897bf",
+      "status": "rejected",
+      "source_id": "rgbd",
+      "session_id": "survey",
+      "sequence": 3,
+      "captured_ms": 1300.0,
+      "reason": "qualified_6dof_pose_required"
+    },
+    {
+      "record_index": 3,
+      "record_sha256": "892a16c56c3ee0ec2eb8f9367cb6cdb0ed1c95f90fcfcd780b4bf4910cf90045",
+      "status": "retry",
+      "source_id": "rgbd",
+      "session_id": "survey",
+      "sequence": 1,
+      "captured_ms": 1100.0,
+      "original_record_index": 0,
+      "original_status": "accepted",
+      "reason": null
+    }
+  ]
+}

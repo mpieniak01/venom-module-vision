@@ -5,6 +5,8 @@ import type { ScanPose } from "./spatial-scans";
 import styles from "./vision.module.css";
 
 type Geometry = Exclude<Layer, { kind: "grid" }>;
+type Guide = { minimum: [number, number, number]; maximum: [number, number, number]; label: string };
+type LayerStyle = { label: string; color: string };
 type Camera = { yaw: number; pitch: number; zoom: number; x: number; y: number };
 const initialCamera: Camera = { yaw: -0.5, pitch: 0.6, zoom: 1, x: 0, y: 0 };
 const colors = ["#50e0c3", "#f7ad82", "#8ab8ff", "#d9a9fc", "#fadc81"];
@@ -25,7 +27,10 @@ function headsetForward(pose: ScanPose | undefined, frame: Frame) {
   return [-2 * (x * z + w * y), -2 * (y * z - w * x), -(1 - 2 * (x * x + y * y))];
 }
 
-export function OrbitPreview({ layers, frame, t, pose }: Readonly<{ layers: Geometry[]; frame: Frame; t: Translate; pose?: ScanPose }>) {
+export function OrbitPreview({ layers, frame, t, pose, guide, layerStyles }: Readonly<{
+  layers: Geometry[]; frame: Frame; t: Translate; pose?: ScanPose;
+  guide?: Guide; layerStyles?: Record<string, LayerStyle>;
+}>) {
   const marker = qualifiedPose(pose, frame);
   const direction = headsetForward(pose, frame);
   const namedUp = frame.axes.findIndex(axis => axis.toLowerCase() === "up");
@@ -44,9 +49,13 @@ export function OrbitPreview({ layers, frame, t, pose }: Readonly<{ layers: Geom
         max[axis] = Math.max(max[axis], point[axis]);
       }
     }
+    if (guide) for (let axis = 0; axis < 3; axis++) {
+      min[axis] = Math.min(min[axis], guide.minimum[axis]);
+      max[axis] = Math.max(max[axis], guide.maximum[axis]);
+    }
     const center = min.map((value, axis) => (value + max[axis]) / 2);
     return { center, radius: Math.hypot(...max.map((value, axis) => value - center[axis])) || 1 };
-  }, [layers]);
+  }, [layers, guide]);
   const budget = Math.max(1, Math.floor(maxPrimitives / Math.max(1, layers.length)));
   const sampled = layers.some(layer => (layer.kind === "mesh" ? layer.triangles.length : layer.vertices.length) > budget);
   useEffect(() => {
@@ -75,7 +84,7 @@ export function OrbitPreview({ layers, frame, t, pose }: Readonly<{ layers: Geom
     }
     layers.forEach((layer, index) => {
       if (hidden.includes(layer.layer_id)) return;
-      context.strokeStyle = context.fillStyle = colors[index % colors.length];
+      context.strokeStyle = context.fillStyle = layerStyles?.[layer.layer_id]?.color ?? colors[index % colors.length];
       if (layer.kind === "mesh") {
         const step = Math.max(1, Math.ceil(layer.triangles.length / budget));
         for (let i = 0; i < layer.triangles.length; i += step) {
@@ -90,6 +99,23 @@ export function OrbitPreview({ layers, frame, t, pose }: Readonly<{ layers: Geom
         }
       }
     });
+    if (guide) {
+      // Draw only the twelve box edges. This is a local ROI ruler, not scene geometry.
+      context.save();
+      context.strokeStyle = "#b9c9e6";
+      context.setLineDash([6, 4]);
+      for (let corner = 0; corner < 8; corner++) {
+        const point = [0, 1, 2].map(axis =>
+          corner & (1 << axis) ? guide.maximum[axis] : guide.minimum[axis]);
+        for (let axis = 0; axis < 3; axis++) {
+          if (corner & (1 << axis)) continue;
+          const other = [...point];
+          other[axis] = guide.maximum[axis];
+          line([point, other], false);
+        }
+      }
+      context.restore();
+    }
     if (marker) {
       const [x, y] = project(marker);
       context.fillStyle = context.strokeStyle = "#ffdd57";
@@ -102,7 +128,7 @@ export function OrbitPreview({ layers, frame, t, pose }: Readonly<{ layers: Geom
         context.lineWidth = 1;
       }
     }
-  }, [layers, camera, hidden, center, radius, budget, horizontalAxis, depthAxis, up, marker, direction]);
+  }, [layers, camera, hidden, center, radius, budget, horizontalAxis, depthAxis, up, guide, layerStyles, marker, direction]);
   function rotate(dx: number, dy: number) {
     setCamera(view => ({ ...view, yaw: view.yaw + dx, pitch: clamp(view.pitch + dy, -1.5, 1.5) }));
   }
@@ -116,10 +142,11 @@ export function OrbitPreview({ layers, frame, t, pose }: Readonly<{ layers: Geom
       {layers.map((layer, index) => <label key={layer.layer_id}>
         <input type="checkbox" checked={!hidden.includes(layer.layer_id)} onChange={event => {
           setHidden(items => event.target.checked ? items.filter(id => id !== layer.layer_id) : [...items, layer.layer_id]);
-        }} /><i className={styles.mapSwatch} style={{ background: colors[index % colors.length] }} />
-        {layer.layer_id} · {layer.vertices.length} {t("mapVertices")}
+        }} /><i className={styles.mapSwatch} style={{ background: layerStyles?.[layer.layer_id]?.color ?? colors[index % colors.length] }} />
+        {layerStyles?.[layer.layer_id]?.label ?? layer.layer_id} · {layer.vertices.length} {t("mapVertices")}
       </label>)}
     </fieldset>
+    {guide && <p data-orbit-guide>{guide.label}</p>}
     <canvas ref={canvas} width={width} height={height} className={styles.mapCanvas + " " + styles.mapOrbitCanvas}
       data-map-orbit data-map-up={frame.axes[up]} role="img" aria-label={t("mapOrbitPreview")} tabIndex={0}
       onPointerDown={event => {

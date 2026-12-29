@@ -43,6 +43,7 @@ import { useLive, type Pair } from "./live";
 import { NativeImage, useNativeCameras, type NativeCamera, type PreviewState } from "./native-cameras";
 import styles from "./vision.module.css";
 import { SpatialMaps } from "./spatial-maps";
+import { ActiveReplayPreview } from "./active-replay-preview";
 
 const icons = {
   xiaomi: Wifi,
@@ -1094,6 +1095,7 @@ export default function VisionPanel(props: Readonly<PanelProps>) {
         />
       )}
       <SpatialMaps request={request} uuid={props.uuid} t={t} />
+      <ActiveReplayPreview t={t} />
     </section>
   );
 }
