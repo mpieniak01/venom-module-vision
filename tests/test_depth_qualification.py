@@ -13,8 +13,7 @@ from venom_module_vision.depth_qualification import (
     qualify_packet,
 )
 from venom_module_vision.frames import encoded, unpack
-from venom_module_vision.sources import Calibration, Packet, SOURCES
-
+from venom_module_vision.sources import SOURCES, Calibration, Packet
 
 FIXTURES = Path(__file__).parent / "fixtures"
 PACKET_PATH = FIXTURES / "depth_qualification_packet.json"

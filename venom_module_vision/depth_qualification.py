@@ -6,7 +6,7 @@ import numpy as np
 from pydantic import Field, model_validator
 
 from .frames import Frame, check_size, unpack
-from .sources import Calibration, Contract, Id, Packet, SOURCES
+from .sources import SOURCES, Calibration, Contract, Id, Packet
 
 
 class DepthCalibration(Contract):
