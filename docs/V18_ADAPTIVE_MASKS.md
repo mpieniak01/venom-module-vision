@@ -8,15 +8,16 @@ candidate proposal, and its selective full contextual veto.
 
 `estimate_adaptive_mask(rgb, bbox, cheap_result=None)` in
 `venom_module_vision.adaptive_masks` takes the same RGB image, native xyxy
-ROI and optional cheap estimate as `estimate_budgeted_mask`. It evaluates
+ROI and optional cheap estimate as `estimate_budgeted_mask`. A supplied
+cheap estimate must be computed for that same image and ROI. It evaluates
 the V17 baseline first. Accepted V17 masks and explicit ambiguity are
 preserved. One further search is eligible only for a V17 unavailable mask
 due to heterogeneous border colour, unavailable colour region, unreliable
 region area or no significant colour component.
 
 The adaptive stage uses a native or downsampled crop with maximum side
-384 pixels and minimum side 32 pixels. The baseline's existing input and
-native area limits still apply. The stage searches up to 16 edge projection
+384 pixels and minimum working side 16 pixels. The baseline requires at least
+32 pixels per native side, and its existing native area limit still applies. The stage searches up to 16 edge projection
 peaks on each axis (at most 14,400 rectangle combinations) using the existing
 edge strength, support, area and ambiguity rules. A unique closed rectangle
 can provide a binary mask. Multiple competing boundaries end the search.
