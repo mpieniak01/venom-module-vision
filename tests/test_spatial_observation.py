@@ -6,7 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from venom_module_vision.frames import encoded
-from venom_module_vision.geometry import calibration_digest
+from venom_module_vision.geometry import calibration_digest, image_digest
 from venom_module_vision.sources import Calibration, Intrinsics, Packet, Pose
 from venom_module_vision.spatial_map import MapDocument
 from venom_module_vision.spatial_observation import (
@@ -126,6 +126,10 @@ def fixture(depth=None, mask=None, source="rgbd", pose=None, document=None):
     evidence = ProjectionEvidence(
         status="validated",
         origin="fixture",
+        depth_kind="sensor",
+        camera_model="undistorted_pinhole_axial_z",
+        convention="optical_to_local_xyzw",
+        depth_sha256=image_digest(packet.depth),
         source_id=source,
         session_id=packet.session_id,
         map_id=document.map_id,
@@ -205,6 +209,10 @@ def test_replay_pose_uses_shared_xyzw_camera_transform():
     ("field", "value", "reason"),
     [
         ("status", "pending", "projection_not_validated"),
+        ("depth_kind", "estimated", "sensor_depth_required"),
+        ("camera_model", "unknown", "unqualified_camera_model"),
+        ("convention", "unknown", "unqualified_camera_model"),
+        ("depth_sha256", "0" * 64, "depth_binding_mismatch"),
         ("map_revision", "r2", "map_binding_mismatch"),
         ("map_sha256", "0" * 64, "map_binding_mismatch"),
         ("session_id", "session2", "source_binding_mismatch"),
@@ -251,6 +259,7 @@ def test_sensor_sample_only_and_mobile_pose_required():
         == "sensor_depth_required"
     )
     packet = packet.model_copy(update={"depth": "AAAA"})
+    evidence = evidence.model_copy(update={"depth_sha256": image_digest("AAAA")})
     assert (
         observe(packet, mask, binding, document, evidence).observation.reason
         == "invalid_frame"
@@ -408,3 +417,42 @@ def test_calibration_hash_binds_dimensions_and_reconstruction_compatible():
     result = observe(packet, mask, binding, document, different_dimensions)
     assert result.observation.reason == "calibration_dimensions_mismatch"
     assert result.observation.region is None
+
+
+def test_saturated_sensor_depth_not_evidence_even_at_upper_limit():
+    depth = np.full((64, 64), 65535, dtype=np.uint16)
+    packet, mask, binding, document, evidence = fixture(depth=depth)
+    evidence = evidence.model_copy(update={"max_depth_m": 65.535})
+    result = observe(packet, mask, binding, document, evidence)
+    assert result.observation.reason == "insufficient_valid_depth"
+    assert result.observation.valid_depth_pixels == 0
+
+
+def test_pose_must_be_synchronized_with_all_packet_channels():
+    packet, mask, binding, document, evidence = fixture()
+    packet = Packet.model_validate(
+        {
+            **packet.model_dump(),
+            "ir": encoded(np.zeros((64, 64), dtype=np.uint8)),
+            "timestamps": {"depth": 1010, "ir": 975},
+        }
+    )
+    evidence = evidence.model_copy(update={"pose_ms": 1015})
+    result = observe(packet, mask, binding, document, evidence)
+    assert result.observation.reason == "pose_timestamp_mismatch"
+
+
+def test_replaced_depth_and_native_packet_limit(monkeypatch):
+    packet, mask, binding, document, evidence = fixture()
+    changed = packet.model_copy(
+        update={"depth": encoded(np.full((64, 64), 2000, np.uint16))}
+    )
+    assert (
+        observe(changed, mask, binding, document, evidence).observation.reason
+        == "depth_binding_mismatch"
+    )
+    monkeypatch.setattr("venom_module_vision.spatial_observation.MAX_BODY", 32)
+    assert (
+        observe(packet, mask, binding, document, evidence).observation.reason
+        == "packet_body_too_large"
+    )

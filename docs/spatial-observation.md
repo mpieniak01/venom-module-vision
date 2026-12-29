@@ -25,7 +25,10 @@ the visible measured surface of a foreground region.
   camera-to-map pose time. Mobile sources require that exact pose in the packet;
   a fixed source may supply it independently. The pose frame ID must
   match the map frame. Packet and projection timestamps must agree within
-  35 ms.
+  35 ms across all packet channels and the external pose. Supply the camera
+  model `undistorted_pinhole_axial_z`, convention
+  `optical_to_local_xyzw`, depth kind `sensor`, and the
+  `geometry.image_digest(packet.depth)` of the exact depth payload.
 - The projection qualifier supplies bounds for translation, rotation, optical
   ray calibration and axial depth error, a supported depth interval and
   allowed ROI depth span. Bounds include calibration, pose error, clock skew
@@ -50,6 +53,8 @@ optical axis convention (x right, y down, z forward) and active XYZW quaternion
 rotating a camera vector into the map frame. Translation is the camera origin
 in map metres.
 
+Zero and saturated 65535 sensor values are excluded. Both the camera position
+and projected points are bounded to 10000 m in each local coordinate.
 At least 16 valid depth samples and 80% of the foreground are required, spanning
 at least four rows and columns. A depth span beyond the qualified ROI limit
 causes abstention. The component-wise median, minimum and maximum summarize

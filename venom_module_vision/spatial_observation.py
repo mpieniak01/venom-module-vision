@@ -9,8 +9,14 @@ import numpy as np
 from pydantic import Field, model_validator
 
 from .frames import unpack
-from .geometry import calibration_digest, optical_to_local, project_depth_pixels
-from .sources import MAX_SKEW_MS, SOURCES, Contract, Millis, Packet, Pose
+from .geometry import (
+    MAX_LOCAL_COORDINATE_M,
+    calibration_digest,
+    image_digest,
+    optical_to_local,
+    project_depth_pixels,
+)
+from .sources import MAX_BODY, MAX_SKEW_MS, SOURCES, Contract, Millis, Packet, Pose
 from .spatial_map import (
     Digest,
     Identifier,
@@ -42,7 +48,7 @@ class SampleReference(Contract):
             session_id=packet.session_id,
             sequence=packet.sequence,
             captured_ms=packet.captured_ms,
-            rgb_sha256=sha256(packet.rgb.encode("ascii")).hexdigest(),
+            rgb_sha256=image_digest(packet.rgb),
         )
 
 
@@ -68,6 +74,8 @@ def _binary(mask: np.ndarray, shape: tuple[int, int]) -> np.ndarray | None:
 
 def mask_digest(binary: np.ndarray) -> str:
     """Digest of the shape and row-major binary foreground mask."""
+    if not isinstance(binary, np.ndarray):
+        raise ValueError("invalid_mask")
     normalized = _binary(binary, binary.shape)
     if normalized is None or binary.ndim != 2:
         raise ValueError("invalid_mask")
@@ -79,6 +87,10 @@ def mask_digest(binary: np.ndarray) -> str:
 class ProjectionEvidence(Contract):
     status: Literal["validated", "pending", "invalid"]
     origin: Literal["fixture", "measured"]
+    depth_kind: Literal["sensor", "stereo", "estimated", "unknown"]
+    camera_model: Literal["undistorted_pinhole_axial_z", "unknown"]
+    convention: Literal["optical_to_local_xyzw", "unknown"]
+    depth_sha256: Digest
     source_id: Identifier
     session_id: Identifier
     map_id: Identifier
@@ -187,8 +199,15 @@ def _qualification_error(
         evidence.session_id,
     ):
         return "source_binding_mismatch"
-    if packet.rgb is None or packet.depth is None:
+    if packet.rgb is None or packet.depth is None or evidence.depth_kind != "sensor":
         return "sensor_depth_required"
+    if (
+        evidence.camera_model != "undistorted_pinhole_axial_z"
+        or evidence.convention != "optical_to_local_xyzw"
+    ):
+        return "unqualified_camera_model"
+    if image_digest(packet.depth) != evidence.depth_sha256:
+        return "depth_binding_mismatch"
     if (
         packet.calibration is None
         or packet.calibration.intrinsics is None
@@ -197,7 +216,7 @@ def _qualification_error(
         != evidence.calibration_sha256
     ):
         return "calibration_binding_mismatch"
-    times = (packet.captured_ms, packet.timestamps["depth"], evidence.pose_ms)
+    times = (packet.captured_ms, *packet.timestamps.values(), evidence.pose_ms)
     if max(times) - min(times) > MAX_SKEW_MS:
         return "pose_timestamp_mismatch"
     if not (
@@ -368,11 +387,11 @@ def observe(
             canonical_json(evidence.model_dump(mode="json"))
         ).hexdigest(),
         "mask_sha256": mask_evidence.mask_sha256,
-        "rgb_sha256": sha256(packet.rgb.encode()).hexdigest() if packet.rgb else None,
-        "depth_sha256": sha256(packet.depth.encode()).hexdigest()
-        if packet.depth
-        else None,
+        "rgb_sha256": image_digest(packet.rgb) if packet.rgb else None,
+        "depth_sha256": image_digest(packet.depth) if packet.depth else None,
     }
+    if len(packet.model_dump_json(exclude_none=True).encode("utf-8")) > MAX_BODY:
+        return unknown("packet_body_too_large")
     error = _qualification_error(packet, document, evidence, map_sha256)
     if error is not None:
         return unknown(error)
@@ -395,8 +414,14 @@ def observe(
     if foreground < MIN_SAMPLES:
         return unknown("insufficient_foreground", foreground)
     rows, columns = np.nonzero(binary)
-    depths = frame.depth[rows, columns].astype(np.float64) / 1000
-    valid = (depths >= evidence.min_depth_m) & (depths <= evidence.max_depth_m)
+    raw_depth = frame.depth[rows, columns]
+    depths = raw_depth.astype(np.float64) / 1000
+    valid = (
+        (raw_depth != 0)
+        & (raw_depth != 65535)
+        & (depths >= evidence.min_depth_m)
+        & (depths <= evidence.max_depth_m)
+    )
     valid_count = int(valid.sum())
     if (
         valid_count < MIN_SAMPLES
@@ -408,10 +433,17 @@ def observe(
     depths = depths[valid]
     if np.ptp(depths) > evidence.max_roi_depth_span_m:
         return unknown("inconsistent_roi_depth", foreground, valid_count)
-    optical = project_depth_pixels(
-        rows[valid], columns[valid], depths, frame.calibration.intrinsics
-    )
-    points = optical_to_local(optical, evidence.pose)
+    try:
+        optical = project_depth_pixels(
+            rows[valid], columns[valid], depths, frame.calibration.intrinsics
+        )
+        points = optical_to_local(optical, evidence.pose)
+    except ValueError:
+        return unknown("invalid_projected_geometry", foreground, valid_count)
+    if np.max(np.abs(points)) > MAX_LOCAL_COORDINATE_M or any(
+        abs(v) > MAX_LOCAL_COORDINATE_M for v in evidence.pose.position_m
+    ):
+        return unknown("invalid_projected_geometry", foreground, valid_count)
     # Radial error includes depth along a non-central ray and independent
     # bounds for ray calibration and camera-to-map rotation.
     radius = np.linalg.norm(optical, axis=1)
@@ -427,8 +459,6 @@ def observe(
         * (float(radius.max()) + optical_bound)
         * sin(evidence.rotation_error_rad / 2)
     )
-    if not np.all(np.isfinite(points)) or np.max(np.abs(points)) > 1_000_000_000:
-        return unknown("invalid_projected_geometry", foreground, valid_count)
     region = VisibleRegion(
         minimum_m=points.min(axis=0).tolist(),
         maximum_m=points.max(axis=0).tolist(),
