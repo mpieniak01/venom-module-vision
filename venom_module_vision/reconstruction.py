@@ -10,7 +10,13 @@ import numpy as np
 from pydantic import Field
 
 from .frames import decode, unpack
-from .geometry import optical_to_local, project_depth_pixels
+from .geometry import (
+    calibration_digest as calibration_digest,
+)
+from .geometry import (
+    optical_to_local,
+    project_depth_pixels,
+)
 from .sources import (
     MAX_BODY,
     MAX_SKEW_MS,
@@ -65,19 +71,6 @@ class Sample(Contract):
     packet: Packet
     evidence: Evidence
     static_mask: Image64
-
-
-def calibration_digest(calibration: Calibration, width: int, height: int) -> str:
-    """Bind the attestation to the registered camera intrinsics and image dimensions."""
-    document = {
-        "calibration": calibration.model_dump(mode="json"),
-        "width": width,
-        "height": height,
-    }
-    encoded = json.dumps(
-        document, sort_keys=True, separators=(",", ":"), allow_nan=False
-    )
-    return sha256(encoded.encode("utf-8")).hexdigest()
 
 
 def qualified_frame(sample: Sample, setup: Setup):
