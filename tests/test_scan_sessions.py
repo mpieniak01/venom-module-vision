@@ -13,6 +13,7 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from test_reconstruction import document, setup
+
 from venom_module_vision.api import routes, scans
 from venom_module_vision.map_catalog import MapCatalog
 from venom_module_vision.scan_sessions import CreateScan, ScanError, ScanStore

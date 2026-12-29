@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+
 from venom_module_vision.adapters import Capture
 from venom_module_vision.depth_qualification import DepthCalibration
 from venom_module_vision.frames import decode, encoded
