@@ -83,13 +83,13 @@ def test_unspecified_device_sentinel_is_counted(packet, calibration, reference):
     [("right", "quest"), ("ir", "rgbd"), ("right", "recording"), (None, "recording")],
 )
 def test_non_depth_packets_fail(packet, calibration, reference, stream, source_id):
-    values = dict(
-        source_id=source_id,
-        session_id=packet.session_id,
-        sequence=1,
-        captured_ms=1000,
-        rgb=packet.rgb,
-    )
+    values = {
+        "source_id": source_id,
+        "session_id": packet.session_id,
+        "sequence": 1,
+        "captured_ms": 1000,
+        "rgb": packet.rgb,
+    }
     if stream:
         values.update({stream: packet.rgb, "timestamps": {stream: 1000}})
     sample = Packet(**values)
