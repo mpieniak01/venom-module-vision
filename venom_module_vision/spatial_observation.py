@@ -9,8 +9,8 @@ import numpy as np
 from pydantic import Field, model_validator
 
 from .frames import unpack
-from .geometry import optical_to_local, project_depth_pixels
-from .sources import MAX_SKEW_MS, SOURCES, Calibration, Contract, Millis, Packet, Pose
+from .geometry import calibration_digest, optical_to_local, project_depth_pixels
+from .sources import MAX_SKEW_MS, SOURCES, Contract, Millis, Packet, Pose
 from .spatial_map import (
     Digest,
     Identifier,
@@ -24,10 +24,6 @@ from .spatial_map import (
 MIN_SAMPLES = 16
 MIN_COVERAGE = 0.8
 MIN_CONTACT_SAMPLES = 4
-
-
-def calibration_digest(calibration: Calibration) -> str:
-    return sha256(canonical_json(calibration.model_dump(mode="json"))).hexdigest()
 
 
 class SampleReference(Contract):
@@ -197,7 +193,8 @@ def _qualification_error(
         packet.calibration is None
         or packet.calibration.intrinsics is None
         or not packet.calibration.depth_aligned
-        or calibration_digest(packet.calibration) != evidence.calibration_sha256
+        or calibration_digest(packet.calibration, evidence.width_px, evidence.height_px)
+        != evidence.calibration_sha256
     ):
         return "calibration_binding_mismatch"
     times = (packet.captured_ms, packet.timestamps["depth"], evidence.pose_ms)

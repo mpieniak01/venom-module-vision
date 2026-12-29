@@ -19,10 +19,11 @@ the visible measured surface of a foreground region.
   mask qualifier remains external.
 - An M01 `MapDocument` with validated status, metres and right-handed frame.
   `ProjectionEvidence` binds the exact map ID, revision and canonical digest,
-  source and session, calibration ID and canonical `calibration_digest`,
-  image dimensions, validity interval on the packet clock, and calibrated
-  6DoF camera-to-map pose time. Mobile sources require that exact pose in the
-  packet; a fixed source may supply it independently. The pose frame ID must
+  source and session, calibration ID and canonical M06-compatible
+  `geometry.calibration_digest(calibration, width, height)` including the image
+  dimensions, validity interval on the packet clock, and calibrated 6DoF
+  camera-to-map pose time. Mobile sources require that exact pose in the packet;
+  a fixed source may supply it independently. The pose frame ID must
   match the map frame. Packet and projection timestamps must agree within
   35 ms.
 - The projection qualifier supplies bounds for translation, rotation, optical

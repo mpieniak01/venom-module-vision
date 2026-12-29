@@ -6,6 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from venom_module_vision.frames import encoded
+from venom_module_vision.geometry import calibration_digest
 from venom_module_vision.sources import Calibration, Intrinsics, Packet, Pose
 from venom_module_vision.spatial_map import MapDocument
 from venom_module_vision.spatial_observation import (
@@ -13,7 +14,6 @@ from venom_module_vision.spatial_observation import (
     ProjectionEvidence,
     RelationRequest,
     SampleReference,
-    calibration_digest,
     mask_digest,
     observe,
 )
@@ -132,7 +132,7 @@ def fixture(depth=None, mask=None, source="rgbd", pose=None, document=None):
         map_revision=document.revision,
         map_sha256=document.digest(),
         calibration_id="cal1",
-        calibration_sha256=calibration_digest(calibration),
+        calibration_sha256=calibration_digest(calibration, 64, 64),
         width_px=64,
         height_px=64,
         valid_from_ms=900,
@@ -210,7 +210,7 @@ def test_replay_pose_uses_shared_xyzw_camera_transform():
         ("session_id", "session2", "source_binding_mismatch"),
         ("calibration_sha256", "0" * 64, "calibration_binding_mismatch"),
         ("pose_ms", 1100, "pose_timestamp_mismatch"),
-        ("width_px", 128, "calibration_dimensions_mismatch"),
+        ("width_px", 128, "calibration_binding_mismatch"),
         ("valid_until_ms", 1008, "calibration_out_of_interval"),
         ("pose", Pose(frame="room"), "metric_pose_required"),
     ],
@@ -394,3 +394,17 @@ def test_mask_digest_is_representation_independent():
     assert mask_digest(mask) == mask_digest(mask.astype(np.uint8) * 255)
     with pytest.raises(ValueError, match="invalid_mask"):
         mask_digest(mask.astype(np.uint8) * 42)
+
+
+def test_calibration_hash_binds_dimensions_and_reconstruction_compatible():
+    packet, mask, binding, document, evidence = fixture()
+    assert evidence.calibration_sha256 == calibration_digest(packet.calibration, 64, 64)
+    different_dimensions = evidence.model_copy(
+        update={
+            "width_px": 128,
+            "calibration_sha256": calibration_digest(packet.calibration, 128, 64),
+        }
+    )
+    result = observe(packet, mask, binding, document, different_dimensions)
+    assert result.observation.reason == "calibration_dimensions_mismatch"
+    assert result.observation.region is None

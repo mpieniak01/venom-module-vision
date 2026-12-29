@@ -1,8 +1,24 @@
 """Metric projection in the right-handed OpenCV optical camera convention."""
 
+import json
+from hashlib import sha256
+
 import numpy as np
 
-from .sources import Intrinsics, Pose
+from .sources import Calibration, Intrinsics, Pose
+
+
+def calibration_digest(calibration: Calibration, width: int, height: int) -> str:
+    """Bind the attestation to the registered camera intrinsics and image dimensions."""
+    document = {
+        "calibration": calibration.model_dump(mode="json"),
+        "width": width,
+        "height": height,
+    }
+    encoded = json.dumps(
+        document, sort_keys=True, separators=(",", ":"), allow_nan=False
+    )
+    return sha256(encoded.encode("utf-8")).hexdigest()
 
 
 def project_depth_pixels(
