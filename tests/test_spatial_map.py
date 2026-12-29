@@ -447,3 +447,59 @@ def test_catalogue_cleanup_failure_does_not_change_publication_result(
             catalog.import_map(MapDocument.model_validate(conflicting))
     assert "cleanup failed" in caplog.text
     assert "private path" not in caplog.text
+
+
+def test_registration_endpoint_uses_catalogue_and_operator_policy(grid, map_client):
+    client, _, operations = map_client
+    source = qualified(grid)
+    target = qualified(grid)
+    target["map_id"] = "target"
+
+    def basis(document):
+        result = client.post(BASE + "/import", json=document)
+        assert result.status_code == 200
+        return {
+            "map_id": document["map_id"],
+            "revision": document["revision"],
+            "frame_id": document["frame"]["id"],
+            "sha256": result.json()["sha256"],
+            "unit": "m",
+            "metric_verified": True,
+        }
+
+    def controls(prefix, points):
+        return [
+            {
+                "point_id": f"{prefix}{i}",
+                "source_xy": [x, y],
+                "target_xy": [x + 2, y + 3],
+            }
+            for i, (x, y) in enumerate(points)
+        ]
+
+    payload = {
+        "version": 1,
+        "source": basis(source),
+        "target": basis(target),
+        "fit": controls("f", [(0, 0), (3, 0), (0, 3), (3, 3)]),
+        "check": controls("c", [(1, 1), (2, 1), (1, 2)]),
+        "max_fit_error_m": 0.05,
+        "max_check_error_m": 0.05,
+    }
+    url = BASE + "/registration"
+    assert (
+        client.post(
+            url, json=payload, headers={"origin": "http://external"}
+        ).status_code
+        == 403
+    )
+    response = client.post(url, json=payload)
+    assert response.status_code == 200
+    assert response.json()["status"] == "validated"
+    assert response.json()["translation_m"] == pytest.approx([2, 3])
+    assert [operation["operation_name"] for operation in operations] == [
+        "import_map",
+        "import_map",
+    ]
+    payload["target"]["sha256"] = "0" * 64
+    assert client.post(url, json=payload).status_code == 422

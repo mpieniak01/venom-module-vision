@@ -55,6 +55,7 @@ Tracking is local to one process. Route a stream to the same worker. The pipelin
 Offline research on cross-camera appearance uses [V21 spatial foreground evidence](docs/V21_SPATIAL_EVIDENCE.md), [V20 stable visible regions and foreground evidence](docs/V20_PARTIAL_EVIDENCE.md), [V19 contour recovery and mask stability](docs/V19_CONTOUR_STABILITY.md), [V18 adaptive masks](docs/V18_ADAPTIVE_MASKS.md), and [V17 selective handoff](docs/V17_BUDGETED_HANDOFF.md).
 
 The [spatial map exchange](docs/spatial-map.md) supports operator import, inspection and activation of versioned maps with explicit source provenance and qualification state.
+The [scan session API](docs/scan-sessions.md) and [operator scanning guide (PL)](docs/scan-operator.md) cover H40, Quest and recorded USB RGB-D acquisition, catalogue staging and control-point registration.
 
 ## Offline validation
 

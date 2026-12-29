@@ -118,7 +118,7 @@ async function run() {
       import VisionPanel from "./web-next/panel";
       async function request(url, init){
         const result = await fetch(url,init);
-        if (!result.ok) throw Error(String(result.status));
+        if (!result.ok) throw Object.assign(Error(String(result.status)), { status: result.status });
         return result.json();
       }
       function camera({source,getFrame,onResult}) {
@@ -169,6 +169,12 @@ async function run() {
     let failMapDetail = false;
     let invalidMapDetail = false;
     const mapRequests = [];
+    const scanRequests = [];
+    const scanSessions = new Map();
+    let failQuestUpload = true;
+    let failVacuumImport = true;
+    let interruptFinish = true;
+    const mapRef = record => ({ map_id: record.document.map_id, revision: record.document.revision, sha256: record.sha256 });
     const nativeFrame = { id: "native-grid", unit: "cell", handedness: "unknown", axes: ["image_right", "image_down", "normal"] };
     const metricFrame = { id: "quest-local", unit: "m", handedness: "left", axes: ["right", "up", "forward"] };
     const localGrid = { kind: "grid", layer_id: "vacuum-grid", source_id: "h40", source_revision: "s1",
@@ -191,6 +197,75 @@ async function run() {
       ({ ...doc, sha256, layer_count: layers.length }));
     await page.route("**/*", async (route) => {
       const req = route.request();
+      if (!origin && req.url() === base + "/api/vision/v1/maps/registration") {
+        assert.equal(req.method(), "POST");
+        assert.equal(req.headers()["content-type"], "application/json");
+        assert.equal(req.postDataJSON().version, 1);
+        return route.fulfill({ json: {
+          version: 1, method: "sim2_diagnostic", status: "pending", reason: "metric_basis_unverified",
+          request_sha256: "f".repeat(64), rotation: [[1, 0], [0, 1]], translation_m: [2, 1], scale: 0.05,
+          fit: { residuals_m: [0.01, 0.02, 0.03, 0.04], median_m: 0.025, max_m: 0.04 },
+          check: { residuals_m: [0.06, 0.02, 0.03], median_m: 0.03, max_m: 0.06 },
+        } });
+      }
+      if (!origin && req.url().startsWith(base + "/api/vision/v1/scans")) {
+        const url = new URL(req.url());
+        const [id, command] = url.pathname.substring("/api/vision/v1/scans".length).split("/").filter(Boolean);
+        scanRequests.push([req.method(), url.pathname, url.search]);
+        if (!id && req.method() === "GET") return route.fulfill({ json: { sessions: [...scanSessions.values()] } });
+        if (!id && req.method() === "POST") {
+          const { session_id, label, sources } = req.postDataJSON();
+          const session = { schema_version: 1, session_id, label, status: "open", created_ms: 1, updated_ms: 1,
+            sources: sources.map(source => ({ source, status: "waiting", error: null, map: null, input_map: null,
+              layer_count: null, sample_count: null, point_count: null, input_kind: source === "usb" ? "reconstruction" : "map",
+              capture_available: false })) };
+          scanSessions.set(session_id, session);
+          return route.fulfill({ json: session });
+        }
+        const session = scanSessions.get(id);
+        if (!session) return route.fulfill({ status: 404 });
+        if (req.method() === "GET") return route.fulfill({ json: session });
+        assert.equal(req.method(), "POST");
+        if (command === "map") {
+          const source = session.sources.find(item => item.source === url.searchParams.get("source"));
+          assert(source);
+          assert.equal(req.headers()["content-type"], "application/json");
+          assert.equal(req.postDataJSON().schema_version, 1, "raw neutral document");
+          if (source.source === "quest" && failQuestUpload) {
+            failQuestUpload = false; source.status = "failed"; source.error = "invalid_scan_map";
+            return route.fulfill({ status: 422 });
+          }
+          source.status = "ready"; source.error = null; source.layer_count = source.source === "h40" ? 1 : 6;
+          source.input_map = mapRef(source.source === "h40" ? mapRecords[0] : mapRecords[1]);
+        } else if (command === "reconstruction") {
+          assert.equal(req.headers()["content-type"], "application/x-ndjson");
+          assert.equal(req.postData(), '{"sample":1}\n{"sample":2}\n');
+          const source = session.sources.find(item => item.source === "usb");
+          source.status = "ready"; source.layer_count = 1; source.sample_count = 2; source.point_count = 5;
+        } else if (command === "finish") {
+          assert(session.sources.every(item => item.status === "ready" || item.status === "published"));
+          if (interruptFinish) {
+            interruptFinish = false; session.status = "finalizing";
+            return route.fulfill({ status: 503 });
+          }
+          session.status = "finished";
+          session.sources.forEach(source => {
+            source.status = "published";
+            source.map = mapRef(source.source === "h40" ? mapRecords[0] : mapRecords[1]);
+          });
+        } else if (command === "cancel") session.status = "cancelled";
+        else throw Error("Unexpected scan command " + command);
+        return route.fulfill({ json: session });
+      }
+      if (!origin && req.url() === base + "/api/v1/smart-home/devices") {
+        assert.equal(req.method(), "GET");
+        return route.fulfill({ json: [{ entity_id: "vacuum.h40", name: "H40" }, { entity_id: "light.test", name: "Lamp" }] });
+      }
+      if (!origin && req.url() === base + "/api/v1/smart-home/devices/vacuum.h40/map/spatial") {
+        assert.equal(req.method(), "GET");
+        if (failVacuumImport) { failVacuumImport = false; return route.fulfill({ status: 409 }); }
+        return route.fulfill({ json: mapRecords[0].document });
+      }
       if (!origin && req.url().startsWith(base + "/api/vision/v1/maps")) {
         assert.equal(req.method(), "GET", "map browser must be read-only");
         mapRequests.push(req.url());
@@ -597,6 +672,7 @@ async function run() {
       await pairedRefresh;
       await page.getByRole("heading", { name: "Aktywne podglądy · 7" }).waitFor();
       assert.equal(mapRequests.length, 0, "maps are fetched only on demand");
+      assert.equal(scanRequests.length, 0, "scans are fetched only on demand");
       await page.getByText("Mapy przestrzeni", { exact: true }).click();
       await page.getByText("Brak zapisanych map.", { exact: true }).waitFor();
       assert.equal(await page.locator("[data-live] img").count(), 7);
@@ -614,6 +690,7 @@ async function run() {
       await page.getByLabel("Rzut 2D").selectOption({ label: "right / forward" });
       assert.equal(await page.locator("[data-map-bounds]").textContent(), "right [-1 … 1] · forward [-2 … 2]");
       await page.getByText("quest-local", { exact: true }).waitFor();
+      await page.getByText("b".repeat(64), { exact: true }).waitFor();
       await page.getByText("m", { exact: true }).first().waitFor();
       for (const [layerId, kind] of [["mesh", "mesh"], ["cloud", "pointcloud"], ["samples", "points"], ["registered-grid", "grid"]]) {
         await page.getByLabel("Warstwa", { exact: true }).selectOption(layerId);
@@ -624,6 +701,20 @@ async function run() {
             .getContext("2d").getImageData(0, 0, 640, 400).data.some((value, i) => i % 4 === 3 && value > 0), kind);
       }
       assert.equal(await page.locator("[data-map-bounds]").textContent(), "right [-1 … -0.8] · up [-2 … -1.8]");
+      await click("Widok 3D");
+      const orbit = page.locator("canvas[data-map-orbit]");
+      await orbit.waitFor();
+      assert.equal(await orbit.getAttribute("data-map-up"), "up");
+      await page.waitForFunction(() => document.querySelector("canvas[data-map-orbit]").getContext("2d")
+        .getImageData(0, 0, 640, 400).data.some((value, i) => i % 4 === 1 && value > 150));
+      const initialOrbit = await orbit.evaluate(canvas => canvas.toDataURL());
+      await click("Obrót w prawo");
+      await page.waitForFunction(before => document.querySelector("canvas[data-map-orbit]").toDataURL() !== before, initialOrbit);
+      await click("Dopasuj widok");
+      await page.waitForFunction(before => document.querySelector("canvas[data-map-orbit]").toDataURL() === before, initialOrbit);
+      await page.getByLabel("surface · 4 wierzchołków").uncheck();
+      await page.waitForFunction(before => document.querySelector("canvas[data-map-orbit]").toDataURL() !== before, initialOrbit);
+      await click("Widok 2D");
       await page.getByLabel("Warstwa", { exact: true }).selectOption("precision-grid");
       await page.waitForFunction(() =>
         document.querySelector("canvas[data-map-kind=grid]")
@@ -651,8 +742,74 @@ async function run() {
       await page.locator("canvas[data-map-kind=grid]").waitFor();
       await page.setViewportSize({ width: 375, height: 800 });
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "mobile map overflow");
+      await click("Kreator skanowania");
+      await page.getByText("Brak sesji skanowania.").waitFor();
+      await page.getByLabel("Nazwa sesji").fill("Test scan");
+      await page.getByLabel("H40 · mapa odkurzacza").check();
+      await page.getByLabel("Quest · geometria pomieszczenia").check();
+      await page.getByLabel("USB RGB-D · rekonstrukcja głębi").check();
+      await click("Utwórz sesję");
+      const session = page.locator("[data-scan-session=open]");
+      await session.waitFor();
+      assert(await page.getByRole("button", { name: "Zakończ i zapisz mapy" }).isDisabled());
+      const h40 = page.locator("[data-scan-source=h40]");
+      const quest = page.locator("[data-scan-source=quest]");
+      const usb = page.locator("[data-scan-source=usb]");
+      assert(await h40.getByRole("button", { name: "Przechwyć automatycznie" }).isDisabled());
+      await h40.getByRole("button", { name: "Pobierz listę odkurzaczy" }).click();
+      await h40.getByLabel("Odkurzacz").waitFor();
+      assert.deepEqual(await h40.getByLabel("Odkurzacz").locator("option").allTextContents(), ["H40"]);
+      await h40.getByRole("button", { name: "Pobierz mapę H40 ze Smart Life" }).click();
+      await page.getByText("Nie udało się pobrać mapy H40 ze Smart Life.", { exact: false }).waitFor();
+      await h40.getByRole("button", { name: "Pobierz mapę H40 ze Smart Life" }).click();
+      await h40.locator("[data-scan-stage=ready]").waitFor();
+      await quest.locator("input[type=file]").setInputFiles({
+        name: "quest.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(mapRecords[1].document)),
+      });
+      await quest.getByRole("button", { name: "Prześlij dane" }).click();
+      await quest.locator("[data-scan-stage=failed]").waitFor();
+      await quest.getByRole("button", { name: "Prześlij dane" }).click();
+      await quest.locator("[data-scan-stage=ready]").waitFor();
+      await usb.locator("input[type=file]").setInputFiles({
+        name: "reconstruction.jsonl", mimeType: "application/x-ndjson", buffer: Buffer.from('{"sample":1}\n{"sample":2}\n'),
+      });
+      await usb.getByRole("button", { name: "Prześlij dane" }).click();
+      await usb.locator("[data-scan-stage=ready]").waitFor();
+      await usb.getByText("Próbki 2", { exact: true }).waitFor();
+      await usb.getByText("Punkty 5", { exact: true }).waitFor();
+      await usb.getByText("Pokrycie przestrzeni nieznane").waitFor();
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "mobile wizard overflow");
+      await click("Zakończ i zapisz mapy");
+      await page.locator("[data-scan-session=finalizing]").waitFor();
+      await click("Dokończ zapis map");
+      await page.locator("[data-scan-session=finished]").waitFor();
+      await h40.getByRole("button", { name: "Pokaż zapisaną mapę" }).click();
+      await page.locator("canvas[data-map-kind=grid]").waitFor();
+      await click("Kreator skanowania");
+      await page.getByLabel("Nazwa sesji").fill("Cancel me");
+      await page.getByLabel("Quest · geometria pomieszczenia").check();
+      await click("Utwórz sesję");
+      await page.locator("[data-scan-session=open]").waitFor();
+      await click("Anuluj sesję");
+      await click("Potwierdź anulowanie sesji");
+      await page.locator("[data-scan-session=cancelled]").waitFor();
+      await click("Dopasowanie map");
+      await page.getByLabel("Plik żądania RegistrationRequest (.json)").setInputFiles({
+        name: "registration.json", mimeType: "application/json", buffer: Buffer.from('{"version":1}'),
+      });
+      await click("Oblicz dopasowanie");
+      await page.locator("[data-registration-status=pending]").waitFor();
+      await page.getByText("metric_basis_unverified", { exact: false }).waitFor();
+      const download = page.getByRole("link", { name: "Pobierz wynik JSON" });
+      await download.waitFor();
+      const resultDownload = await Promise.all([page.waitForEvent("download"), download.click()]);
+      assert.equal(resultDownload[0].suggestedFilename(), "registration-" + "f".repeat(64) + ".json");
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "mobile registration overflow");
+      await click("Zapisane mapy");
+      await page.locator("canvas[data-map-kind=grid]").waitFor();
       await page.getByText("Mapy przestrzeni", { exact: true }).click();
       await page.locator("canvas[data-map-kind]").waitFor({ state: "detached" });
+      console.log("Scan wizard OK: on-demand sessions, H40 read/retry, Quest upload/retry, USB JSONL counts, recover finish, cancel, open saved map, registration and mobile");
       assert.equal(await page.locator("[data-live] img").count(), 7);
       assert(mapRequests.every(path => !path.endsWith("/active")));
       console.log("Spatial maps OK: read-only catalogue, five layer kinds, native axes and indices, detail retry, mobile, unchanged camera wall");

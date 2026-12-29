@@ -3,10 +3,13 @@ import { Map, RefreshCw } from "lucide-react";
 import { api, type Transport } from "./stream";
 import { type Translate } from "./messages";
 import styles from "./vision.module.css";
+import { OrbitPreview } from "./spatial-orbit";
+import { SpatialScans, type MapRef } from "./spatial-scans";
+import { SpatialRegistration } from "./spatial-registration";
 
 type Status = "pending" | "validated" | "invalid";
 type Point = [number, number, number];
-type Frame = {
+export type Frame = {
   id: string;
   unit: "m" | "cell" | "unknown";
   handedness: "left" | "right" | "unknown";
@@ -20,7 +23,7 @@ type Summary = {
   frame: Frame;
   layer_count: number;
 };
-type Layer = {
+export type Layer = {
   layer_id: string;
   source_id: string;
   source_revision: string;
@@ -287,6 +290,8 @@ function RevisionView({ summary, request, t }: Readonly<{ summary: Summary; requ
   const current = result?.request === request && result.attempt === attempt ? result : undefined;
   const record = current?.failed === false ? current.value : undefined;
   const [selectedLayer, setSelectedLayer] = useState("");
+  const [view3D, setView3D] = useState(false);
+  const geometry = useMemo(() => record?.document.layers.filter(layer => layer.kind !== "grid") ?? [], [record]);
   useEffect(() => {
     const controller = new AbortController();
     const path = mapPath + "/" + encodeURIComponent(summary.map_id) + "/" + encodeURIComponent(summary.revision);
@@ -312,23 +317,31 @@ function RevisionView({ summary, request, t }: Readonly<{ summary: Summary; requ
         <span>{t("mapRevision")} <b>{doc.map_id} / {doc.revision}</b></span>
         <span>{t("mapQualification")} <b>{qualification(t, doc.status)}</b></span>
         <span>{t("mapFrame")} <b>{doc.frame.id}</b></span>
+        <span>SHA-256 <b>{record.sha256}</b></span>
         <span>{t("mapUnit")} <b>{doc.frame.unit}</b></span>
         <span>{t("mapHandedness")} <b>{doc.frame.handedness}</b></span>
         <span>{t("mapAxes")} <b>{doc.frame.axes.join(" / ")}</b></span>
       </div>
+      <div className={styles.scanActions}>
+        <button aria-pressed={!view3D} onClick={() => setView3D(false)}>{t("mapView2D")}</button>
+        <button aria-pressed={view3D} disabled={!geometry.length} onClick={() => setView3D(true)}>{t("mapView3D")}</button>
+      </div>
+      {geometry.length === 0 && <p>{t("mapNo3D")}</p>}
+      {view3D ? <OrbitPreview layers={geometry} frame={doc.frame} t={t} /> : <>
       <label>{t("mapLayer")}
         <select aria-label={t("mapLayer")} value={layer.layer_id} onChange={event => setSelectedLayer(event.target.value)}>
           {doc.layers.map(item => <option key={item.layer_id} value={item.layer_id}>{item.layer_id} · {item.kind}</option>)}
         </select>
       </label>
       <LayerPreview key={layer.layer_id} layer={layer} frame={doc.frame} t={t} />
+      </>}
     </div>
   );
 }
 
-function MapCatalog({ request, t }: Readonly<{ request: Transport["request"]; t: Translate }>) {
+function MapCatalog({ request, t, initialSelection }: Readonly<{ request: Transport["request"]; t: Translate; initialSelection: string }>) {
   const [result, setResult] = useState<ReadResult<Summary[]>>();
-  const [selected, setSelected] = useState("");
+  const [selected, setSelected] = useState(initialSelection);
   const [attempt, setAttempt] = useState(0);
   const loaded = result?.request === request && result.attempt === attempt ? result : undefined;
   const failed = loaded?.failed === true;
@@ -372,12 +385,24 @@ function MapCatalog({ request, t }: Readonly<{ request: Transport["request"]; t:
   );
 }
 
-export function SpatialMaps({ request, t }: Readonly<{ request: Transport["request"]; t: Translate }>) {
+export function SpatialMaps({ request, uuid, t }: Readonly<Transport & { t: Translate }>) {
   const [open, setOpen] = useState(false);
+  const [tab, setTab] = useState<"maps" | "scans" | "registration">("maps");
+  const [selection, setSelection] = useState("");
+  function openMap(ref: MapRef) { setSelection(mapKey(ref)); setTab("maps"); }
   return (
     <details className={styles.sources} onToggle={event => setOpen(event.currentTarget.open)}>
       <summary><span className={styles.mapTitle}><Map size={18}/>{t("mapTitle")}</span></summary>
-      {open && <MapCatalog request={request} t={t} />}
+      {open && <>
+        <nav className={styles.scanActions}>
+          <button aria-pressed={tab === "maps"} onClick={() => setTab("maps")}>{t("mapSaved")}</button>
+          <button aria-pressed={tab === "scans"} onClick={() => setTab("scans")}>{t("scanTitle")}</button>
+          <button aria-pressed={tab === "registration"} onClick={() => setTab("registration")}>{t("registrationTitle")}</button>
+        </nav>
+        {tab === "maps" && <MapCatalog request={request} t={t} initialSelection={selection} />}
+        {tab === "scans" && <SpatialScans request={request} uuid={uuid} t={t} onOpenMap={openMap} />}
+        {tab === "registration" && <SpatialRegistration request={request} t={t} />}
+      </>}
     </details>
   );
 }

@@ -60,3 +60,5 @@ W środowisku Venoma wykonaj w katalogu modułu `python -m pytest -q tests`. Zmi
 
 
 Rozpoznawanie robotów porównuje obraz z lokalnymi wzorcami zapisanymi przez `save_reference(label, rgb, bbox)` w `~/.local/share/venom/vision/robots`. Wynik określa podobieństwo do zapisanego widoku. Samo dopasowanie nie potwierdza tożsamości urządzenia.
+
+[Sesje skanowania przestrzeni i instrukcja operatora](docs/scan-operator.md) obejmują H40, Quest, RGB-D, zapis map i dopasowanie na punktach kontrolnych. [Kontrakt sesji](docs/scan-sessions.md).
