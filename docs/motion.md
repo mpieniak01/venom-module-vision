@@ -23,14 +23,17 @@ A sequence gap, non-increasing timestamp, interval above one second, image resiz
 
 This is an image-space estimate. Parallax, independently moving backgrounds, rapid viewpoint changes, weak texture and crossing objects can affect associations. Pixel displacement alone gives neither physical speed nor camera angles.
 
-## Optional object memory
+## W1 object memory
 
-Use `pipe = Pipeline(object_memory=True)` with a detection profile. The call
+The HTTP pipeline enables W1. In standalone Python, use `pipe = Pipeline(object_memory=True)` with a detection profile. The call
 `pipe.analyze(packet)["diagnostics"]["object_states"]` returns the last confirmed
 boxes, labels, scores, quality, capture times and sequence numbers. The regular
 `objects` array still contains only current detections. No packet fields change.
-Each tracker lifetime gets its own epoch within the pipeline. Treat instance
+Each memory lifetime gets its own epoch within the pipeline. Treat instance
 IDs as local to that epoch, source, session, profile, origin and channel.
+A successful analysis with a different profile for the same stream ends the
+previous memory epoch, including a switch to raw. Use a new session ID after
+reconnection. Restart and capacity or idle eviction also end the epoch.
 
 - `observed` means a confirmed observation on this frame. One missed detection
   can retain the instance ID if the tracker recovers it within one second.
@@ -39,6 +42,37 @@ IDs as local to that epoch, source, session, profile, origin and channel.
   missing frames and observations older than one second. Check `reason`.
 - `unknown` begins at ten seconds without confirmation. Expired records are
   removed on the next update. Each session retains up to 128 records.
+
+### HTTP contract
+
+`GET /api/vision/v1/status` advertises `object_memory.enabled`, the fresh
+and expiry limits, memory and session limits, and readback support.
+`POST /api/vision/v1/analyze` and `POST /api/vision/v1/live` return
+`diagnostics.object_states` with the accepted detection frame, plus
+`diagnostics.object_memory_key`. Raw and depth profiles have no W1 fields.
+
+To inspect the memory between frames, send
+`POST /api/vision/v1/object-states` with the `X-Vision-Memory` header
+set to the opaque key from the latest analysis. The endpoint returns the
+source, session, profile, origin, last accepted sequence and capture time,
+`elapsed_since_frame_ms` and the aged `object_states` snapshot. The age
+combines capture-clock differences with monotonic time elapsed on the API
+host since the last accepted frame. It makes no assumption that host and sensor
+clocks are synchronized. For example, a paused replay ages while no replay
+packet arrives, and each next accepted packet uses its own capture clock.
+Reads never advance the capture sequence or refresh the session idle timer.
+
+Keep the memory key private. It belongs to one source/session/profile/origin
+and analysis channel and is revoked on eviction, expiry of the 60-second
+session idle timer, accepted profile switch, or API restart. Trusted live
+providers must supply their existing `X-Vision-Automation` credential for
+readback. Paired previews omit the memory key and omit trusted memory states.
+Ordinary live feeds and offline analyses cannot read trusted memory. A
+malformed memory key yields HTTP 422, an inactive or inaccessible memory
+HTTP 404, and a busy analysis queue HTTP 429. No capture is started by reading
+memory. Smart Life rules continue to consume current detections.
+
+### Standalone replay
 
 When no frame arrives, call `pipe.object_states(packet, at_ms=now)` with the
 last packet and a time in the same capture clock. Reads never refresh sessions.

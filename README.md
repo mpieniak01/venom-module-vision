@@ -48,6 +48,8 @@ Supply `rgb` as raw base64 JPEG or PNG for an external frame. Use a new session 
 
 The default `demo` profile identifies colored regions. Select `segformer` for semantic regions, `hog` for upright people, `depth` for monocular estimation or `scene` for both learned models. The preview distinguishes aligned millimetre sensor data, calibrated rectified stereo and learned estimates. Object distances use the median of valid central samples only for sensor and stereo data. Missing measurements produce `null`. Synthetic distances describe the generated scene.
 
+Detection profiles in the API publish bounded W1 object memory in `diagnostics.object_states`. Use the returned memory key to read aging between frames. See the [W1 HTTP contract](docs/motion.md#http-contract).
+
 Tracking is local to one process. Route a stream to the same worker. The pipeline holds up to 24 tracker states and evicts idle sessions on the next analysis after 60 seconds. It keeps the previous grayscale view and tracks in memory. It does not archive input media. Four HTTP requests can be in flight, with one serialized inference at a time. Discard old frames rather than building a queue. HTTP 409 indicates stale sequence or time, 413 a large packet, 415 a wrong media type, 422 invalid input, 429 backpressure and 503 unavailable analysis.
 
 ## Offline validation
