@@ -1,14 +1,13 @@
 import json
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from types import SimpleNamespace
-import sys
 
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
-
 from venom_module_vision.api import maps, routes
 from venom_module_vision.map_catalog import CatalogError, MapCatalog
 from venom_module_vision.spatial_map import MapDocument, decode_map
@@ -283,7 +282,7 @@ BASE = "/api/vision/v1/maps"
 
 
 def test_map_api(grid, map_client):
-    client, policy, operations = map_client
+    client, _policy, operations = map_client
     assert (
         client.get(BASE + "/schema").json()["properties"]["schema_version"]["maximum"]
         == 1
