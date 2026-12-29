@@ -241,8 +241,9 @@ def client(tmp_path, monkeypatch):
     operations = []
     transport = SimpleNamespace(
         is_localhost_request=lambda request: request.client.host == "127.0.0.1",
-        is_same_origin_request=lambda request: request.headers.get("origin")
-        == "http://localhost",
+        is_same_origin_request=lambda request: (
+            request.headers.get("origin") == "http://localhost"
+        ),
         require_operator_request=lambda request: None,
     )
     policy = SimpleNamespace(
