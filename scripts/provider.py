@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 import cv2
 
 from venom_module_vision.frames import check_size, decode, encoded
+from venom_module_vision.live_transport import post_packet
 from venom_module_vision.sources import MAX_BODY, SOURCES, Packet
 
 
@@ -40,18 +41,9 @@ def _headers(args):
 
 
 def _post(packet, headers, *, timeout=30):
-    body = packet.model_dump_json(exclude_none=True).encode()
-    if len(body) > MAX_BODY:
-        raise ValueError("packet_too_large")
-    # Direct connection, fixed path. Never use proxy settings or follow a redirect.
-    with closing(HTTPConnection("127.0.0.1", 8800, timeout=timeout)) as conn:
-        conn.request("POST", "/api/vision/v1/live", body=body, headers=headers)
-        status = conn.getresponse().status
-    if status == 429:
-        return False
-    if not 200 <= status < 300:
-        raise RuntimeError(f"Vision HTTP {status}")
-    return True
+    return post_packet(
+        packet, headers, timeout=timeout, connection_factory=HTTPConnection
+    )
 
 
 def _packets(session, profile):
