@@ -853,6 +853,7 @@ async function run() {
       const resultDownload = await Promise.all([page.waitForEvent("download"), download.click()]);
       assert.equal(resultDownload[0].suggestedFilename(), "registration-" + "f".repeat(64) + ".json");
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "mobile registration overflow");
+      await require("./shared-space.cjs")(page, base);
       await click("Zapisane mapy");
       await page.locator("canvas[data-map-kind=grid]").waitFor();
       await click("Kreator skanowania");

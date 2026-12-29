@@ -168,6 +168,13 @@ All fixtures run under temporary storage.
 
 Physical gate D1 remains pending. It requires two independently measured
 registration sessions and the separate W2 field experiment. Active Quest/USB
-depth and robot/IR projection require their own physical evidence. The operator
-UI for browsing shared revisions and layer transforms is a separate integration
-step.
+depth and robot/IR projection require their own physical evidence. The Vision page exposes these records under Spatial maps / Shared space.
+The operator can inspect exact member revisions and registration diagnostics,
+open a member in the existing source map renderer, download JSON evidence,
+import a RegistrationSubmission file, and create a shared-space revision using
+a matching target and registrations. A local M07 output can be opened in an
+existing revision, where its map, revision and registration references are
+checked against that space. The displayed value is the reported offline
+result, without a new server-side physical qualification. Pending members
+retain their native geometry; the shared-space panel does not fuse vertical
+layers or infer full room coverage.

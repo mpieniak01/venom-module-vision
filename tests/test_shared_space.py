@@ -334,10 +334,13 @@ def test_corrupt_storage_is_not_reported_as_qualified(scope):
 def test_operator_api(scope, monkeypatch):
     catalog, quest, usb = scope
     operations = []
+
+    def same_origin(request):
+        return request.headers.get("origin") == "http://localhost"
+
     transport = SimpleNamespace(
         is_localhost_request=lambda request: request.client.host == "127.0.0.1",
-        is_same_origin_request=lambda request: request.headers.get("origin")
-        == "http://localhost",
+        is_same_origin_request=same_origin,
         require_operator_request=lambda request: None,
     )
     policy = SimpleNamespace(

@@ -6,6 +6,7 @@ import styles from "./vision.module.css";
 import { OrbitPreview } from "./spatial-orbit";
 import { SpatialScans, type MapRef, type ScanPose } from "./spatial-scans";
 import { SpatialRegistration } from "./spatial-registration";
+import { SpatialSpaces } from "./spatial-spaces";
 
 type Status = "pending" | "validated" | "invalid";
 type Point = [number, number, number];
@@ -424,7 +425,7 @@ function MapCatalog({ request, t, initialSelection }: Readonly<{ request: Transp
 
 export function SpatialMaps({ request, uuid, t }: Readonly<Transport & { t: Translate }>) {
   const [open, setOpen] = useState(false);
-  const [tab, setTab] = useState<"maps" | "scans" | "registration">("maps");
+  const [tab, setTab] = useState<"maps" | "scans" | "registration" | "spaces">("maps");
   const [selection, setSelection] = useState("");
   function openMap(ref: MapRef) { setSelection(mapKey(ref)); setTab("maps"); }
   return (
@@ -435,11 +436,13 @@ export function SpatialMaps({ request, uuid, t }: Readonly<Transport & { t: Tran
           <button aria-pressed={tab === "maps"} onClick={() => setTab("maps")}>{t("mapSaved")}</button>
           <button aria-pressed={tab === "scans"} onClick={() => setTab("scans")}>{t("scanTitle")}</button>
           <button aria-pressed={tab === "registration"} onClick={() => setTab("registration")}>{t("registrationTitle")}</button>
+          <button aria-pressed={tab === "spaces"} onClick={() => setTab("spaces")}>{t("spaceTitle")}</button>
         </nav>
         {tab === "maps" && <MapCatalog request={request} t={t} initialSelection={selection} />}
         {tab === "scans" && <SpatialScans request={request} uuid={uuid} t={t} onOpenMap={openMap}
           renderPreview={(url, ref, pose) => <StagedPreview key={ref.sha256} url={url} refValue={ref} request={request} t={t} pose={pose} />} />}
         {tab === "registration" && <SpatialRegistration request={request} t={t} validateMap={validSummary} renderMap={summary => <RevisionView key={summary.sha256} summary={summary} request={request} t={t} />} />}
+        {tab === "spaces" && <SpatialSpaces request={request} t={t} onOpenMap={openMap} />}
       </>}
     </details>
   );
