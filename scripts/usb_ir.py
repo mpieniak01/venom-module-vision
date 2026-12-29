@@ -10,27 +10,18 @@ from pathlib import Path
 from threading import Event
 
 import cv2
-from PIL import Image, ImageDraw
 
 from scripts.provider import _headers, _post
+from venom_module_vision.usb_calibration import board_pdf
 from venom_module_vision.usb_ir import POSES, Alignment, BoardSession
 from venom_module_vision.usb_provider import BridgeError, StartUsb, open_bridge
 
 
 def board(path: Path, square_mm: int):
     """Printable A4 target. The outer margin is part of the target."""
-    if not 10 <= square_mm <= 23:
-        raise ValueError("use_10_to_23_mm_squares")
-    image = Image.new("1", (2100, 2970), 1)
-    draw = ImageDraw.Draw(image)
-    side = square_mm * 10
-    for y in range(7):
-        for x in range(8):
-            if (x + y) % 2 == 0:
-                u, v = 1050 - 4 * side + x * side, 1485 - 7 * side // 2 + y * side
-                draw.rectangle((u, v, u + side - 1, v + side - 1), fill=0)
+    content = board_pdf(square_mm)
     with path.open("xb") as file:
-        image.save(file, format="PDF", resolution=254.0)
+        file.write(content)
 
 
 @contextmanager
