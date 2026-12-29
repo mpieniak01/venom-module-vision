@@ -1,0 +1,20 @@
+{
+  "calibration_id": "synthetic_fixture",
+  "source_id": "rgbd",
+  "width": 64,
+  "height": 64,
+  "calibration": {
+    "intrinsics": {
+      "fx": 60.0,
+      "fy": 60.0,
+      "cx": 32.0,
+      "cy": 32.0
+    },
+    "depth_aligned": true,
+    "rectified": false,
+    "baseline_m": null
+  },
+  "invalid_depth_mm": [
+    65535
+  ]
+}

@@ -55,3 +55,31 @@ For a raw pair, send `source_id=quest`, the left JPEG in `rgb`, right JPEG in `r
 Vision derives the baseline and rectifies both images. It reports stereo distance only when the time offset is at most 5 ms, there are at least 12 reliable feature matches with plausible disparity, and the median vertical error is at most 1.5 pixels. Inspect `diagnostics.skew_ms`, `stereo_matches`, `stereo_vertical_px`, `stereo_baseline_m` and `stereo_valid`. The app shows a center estimate when enough valid pixels are present. A blank reading can occur on plain surfaces, during head motion, or when cameras expose at different times. This estimates optical depth. Verify accuracy with measured distances for the intended environment.
 
 For a dual Windows camera with separate infrared and color channels, follow the [USB board procedure](usb-ir.md).
+
+## Qualify recorded sensor depth
+
+The offline qualification CLI accepts one local Vision Packet and an independently recorded expected calibration. It measures valid registered optical z within a rectangular ROI against a reference distance in metres. The checked-in files below are synthetic samples. They exercise the same production decoder used for recorded RGB-D frames.
+
+```bash
+python -m scripts.qualify_depth tests/fixtures/depth_qualification_packet.json \
+  --calibration tests/fixtures/depth_qualification_calibration.json \
+  --reference-m 1.0 --roi 20 20 24 24
+```
+
+The example has 14 valid samples, one zero and one configured device-invalid value. It reports 87.5% coverage, MAE about 0.0143 m and p95 absolute error 0.100 m.
+
+The expected calibration sidecar records a local calibration identifier, Vision source ID, registered RGB width and height, the exact Packet `calibration` metadata and any documented nonzero invalid-depth sentinels in millimetres. Use the actual calibrated profile, including registration to RGB. The sidecar identity is supplied by the operator. Matching metadata and dimensions demonstrate compatibility with that profile, while verification of physical calibration and device identity requires a measured target.
+
+The ROI uses half-open RGB coordinates `left top right bottom` and must fully contain target pixels. Coverage is the number of valid depth pixels divided by all ROI pixels. Zero and the declared device-invalid values are separately counted, excluded from error metrics, and retained in the coverage denominator. MAE is the mean absolute deviation of valid samples from the reference optical z; p95 is the linear 95th percentile of those deviations. A 16-bit millimetre sensor plane, registered RGB image, synchronized capture timestamps, matching calibration and a metric-depth-capable source are required. The CLI rejects stereo-only, estimated monocular, IR-only and implicit demo packets. Packet provenance still relies on the operator supplying genuine sensor recordings.
+
+Reports include capture identity and timestamps, ROI, reference, coverage, invalid counts, calibration profile and errors in metres. Exit code 0 means the metrics were calculated, 1 means no valid ROI depth remains (coverage zero, error metrics null), and 2 means invalid input. In all reports physical qualification remains unverified. The in-memory `measure_frame` helper is for already-decoded sensor Frames; use `qualify_packet` to validate recorded source/stream identity and avoid the implicit demo generator.
+
+### Physical acceptance
+
+1. Identify the actual RGB-D device and manufacturer depth scale, invalid values and operating range. Record the calibrated resolution and intrinsics independently, and produce the sidecar from that profile.
+2. Save synchronized RGB and uncolorized registered 16-bit optical z recordings from the existing provider or calibrated recording workflow. Verify the raw capture provenance and ensure registration is applied only once.
+3. Put a flat target perpendicular to the optical axis and measure the distance from the optical center to the target plane independently. Measure at five or more distances spanning the device working range, using repeat captures at each distance and several positions, textures and lighting conditions. Select ROIs inside the target.
+4. Save the local report for each packet, together with the device identifier, calibration profile, measured distance and acquisition conditions. Review registration near edges and invalid-pixel coverage alongside MAE and p95. Establish acceptance thresholds based on the actual device specification and intended mapping range before qualifying the source. Keep failures and repeats in the evidence.
+5. Establish the camera-to-map frame transform in a separate calibration before contributing geometry to a shared map.
+
+The procedure requires a physical depth camera and a known target. The offline tool has no camera acquisition, automatic device configuration or spatial-map write side effects.

@@ -1,0 +1,27 @@
+{
+  "camera2": null,
+  "source_id": "rgbd",
+  "session_id": "synthetic",
+  "sequence": 1,
+  "captured_ms": 1000.0,
+  "profile": "demo",
+  "rgb": "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAATUlEQVRoQ+3QAQ0AAADCoPdPbQ8HESgMGDBgwIABAwYMGDBgwIABAwYMGDBgwIABAwYMGDBgwIABAwYMGDBgwIABAwYMGDBgwICB94EBMEAAAXqs2doAAAAASUVORK5CYII=",
+  "right": null,
+  "depth": "iVBORw0KGgoAAAANSUhEUgAAAEAAAABAEAAAAADfkvJBAAAAbElEQVRoQ+3WwQ2AQAgEwEPtQQu8sixQe9BErwQSkvsMBbCb4UOsV5s6y9T0P1wBAgQIECBAgACBhED0dr5H9QsXuaf02be7tkKyQG342JY4QX24AgQIECBAgAABAgQIECBAgAABAgQIEBgCH8p8B1UYPWXbAAAAAElFTkSuQmCC",
+  "ir": null,
+  "pose": null,
+  "calibration": {
+    "intrinsics": {
+      "fx": 60.0,
+      "fy": 60.0,
+      "cx": 32.0,
+      "cy": 32.0
+    },
+    "depth_aligned": true,
+    "rectified": false,
+    "baseline_m": null
+  },
+  "timestamps": {
+    "depth": 1003.0
+  }
+}
