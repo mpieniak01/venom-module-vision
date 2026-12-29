@@ -791,3 +791,9 @@
 .mapSwatch { display: inline-block; flex: none; width: 10px; height: 10px; border-radius: 50%; }
 
 .registrationDownload { color: var(--teal); overflow-wrap: anywhere; }
+
+.scanWorkspace { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); align-items: start; }
+.scanPreviewPanel { min-width: 0; overflow-wrap: anywhere; }
+
+.registrationControl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr)); gap: .5rem; align-items: end; }
+.registrationControl input { width: 100%; min-width: 0; }

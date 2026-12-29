@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { type Translate } from "./messages";
 import { type Frame, type Layer } from "./spatial-maps";
+import type { ScanPose } from "./spatial-scans";
 import styles from "./vision.module.css";
 
 type Geometry = Exclude<Layer, { kind: "grid" }>;
@@ -10,7 +11,23 @@ const colors = ["#50e0c3", "#f7ad82", "#8ab8ff", "#d9a9fc", "#fadc81"];
 const width = 640, height = 400, maxPrimitives = 20_000;
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 
-export function OrbitPreview({ layers, frame, t }: Readonly<{ layers: Geometry[]; frame: Frame; t: Translate }>) {
+function qualifiedPose(pose: ScanPose | undefined, frame: Frame) {
+  if (pose?.tracking !== "tracked" || pose.frame_id !== frame.id || frame.unit !== "m" ||
+      !Array.isArray(pose.position_m) || pose.position_m.length !== 3 || !pose.position_m.every(Number.isFinite)) return;
+  return pose.position_m;
+}
+function headsetForward(pose: ScanPose | undefined, frame: Frame) {
+  if (pose?.kind !== "headset" || frame.handedness !== "right" ||
+      frame.axes.join("/") !== "right/up/back" || !Array.isArray(pose.orientation) ||
+      pose.orientation.length !== 4 || !pose.orientation.every(Number.isFinite)) return;
+  const [x, y, z, w] = pose.orientation;
+  if (Math.abs(Math.hypot(x, y, z, w) - 1) > 0.01) return;
+  return [-2 * (x * z + w * y), -2 * (y * z - w * x), -(1 - 2 * (x * x + y * y))];
+}
+
+export function OrbitPreview({ layers, frame, t, pose }: Readonly<{ layers: Geometry[]; frame: Frame; t: Translate; pose?: ScanPose }>) {
+  const marker = qualifiedPose(pose, frame);
+  const direction = headsetForward(pose, frame);
   const namedUp = frame.axes.findIndex(axis => axis.toLowerCase() === "up");
   const up = namedUp === -1 ? 2 : namedUp;
   const horizontalAxis = up === 0 ? 1 : 0;
@@ -73,7 +90,19 @@ export function OrbitPreview({ layers, frame, t }: Readonly<{ layers: Geometry[]
         }
       }
     });
-  }, [layers, camera, hidden, center, radius, budget, horizontalAxis, depthAxis, up]);
+    if (marker) {
+      const [x, y] = project(marker);
+      context.fillStyle = context.strokeStyle = "#ffdd57";
+      context.beginPath();
+      context.arc(x, y, 5, 0, Math.PI * 2);
+      context.fill();
+      if (direction) {
+        context.lineWidth = 2;
+        line([marker, marker.map((value, axis) => value + direction[axis] * 0.4)], false);
+        context.lineWidth = 1;
+      }
+    }
+  }, [layers, camera, hidden, center, radius, budget, horizontalAxis, depthAxis, up, marker, direction]);
   function rotate(dx: number, dy: number) {
     setCamera(view => ({ ...view, yaw: view.yaw + dx, pitch: clamp(view.pitch + dy, -1.5, 1.5) }));
   }
@@ -82,6 +111,7 @@ export function OrbitPreview({ layers, frame, t }: Readonly<{ layers: Geometry[]
   }
   return <div className={styles.mapPreview}>
     <p>{t("mapOrbitHelp")} {t("mapOrbitUp")} · {frame.axes[up]}.</p>
+    {marker && <p data-map-pose>{t("mapTrackedPose")}</p>}
     <fieldset className={styles.scanChoices}><legend>{t("mapShowLayers")}</legend>
       {layers.map((layer, index) => <label key={layer.layer_id}>
         <input type="checkbox" checked={!hidden.includes(layer.layer_id)} onChange={event => {

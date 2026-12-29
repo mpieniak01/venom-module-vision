@@ -176,9 +176,9 @@ async function run() {
     let interruptFinish = true;
     const mapRef = record => ({ map_id: record.document.map_id, revision: record.document.revision, sha256: record.sha256 });
     const nativeFrame = { id: "native-grid", unit: "cell", handedness: "unknown", axes: ["image_right", "image_down", "normal"] };
-    const metricFrame = { id: "quest-local", unit: "m", handedness: "left", axes: ["right", "up", "forward"] };
+    const metricFrame = { id: "quest-local", unit: "m", handedness: "right", axes: ["right", "up", "back"] };
     const localGrid = { kind: "grid", layer_id: "vacuum-grid", source_id: "h40", source_revision: "s1",
-      frame_id: nativeFrame.id, status: "pending", width: 2, height: 2, origin: null, step: null, cells: [-1, 0, 1, -1] };
+      frame_id: nativeFrame.id, status: "pending", width: 2, height: 2, origin: null, step: null, cells: [-1, 0, 1, -1], raw_cells_base64: "AAH/AA==", legend: {"255": "vendor-code"} };
     const baseLayer = { source_id: "quest", source_revision: "s2", frame_id: metricFrame.id, status: "validated" };
     const mapRecords = [
       { sha256: "a".repeat(64), document: { schema_version: 1, map_id: "vacuum", revision: "r1",
@@ -214,17 +214,31 @@ async function run() {
         scanRequests.push([req.method(), url.pathname, url.search]);
         if (!id && req.method() === "GET") return route.fulfill({ json: { sessions: [...scanSessions.values()] } });
         if (!id && req.method() === "POST") {
-          const { session_id, label, sources } = req.postDataJSON();
+          const { session_id, label, sources, contributions, building_id, level_id } = req.postDataJSON();
           const session = { schema_version: 1, session_id, label, status: "open", created_ms: 1, updated_ms: 1,
             sources: sources.map(source => ({ source, status: "waiting", error: null, map: null, input_map: null,
               layer_count: null, sample_count: null, point_count: null, input_kind: source === "usb" ? "reconstruction" : "map",
               capture_available: false })) };
+          if (label === "Direct scan") {
+            assert.equal(building_id, "building-1");
+            assert.equal(level_id, "level-1");
+            assert.deepEqual(contributions, {usb: "observation"});
+            const quest = session.sources.find(source => source.source === "quest");
+            Object.assign(quest, {contribution: "geometry", capabilities: ["map_upload", "chunk_transfer", "progress"], capture_status: "waiting"});
+            const usb = session.sources.find(source => source.source === "usb");
+            Object.assign(usb, {contribution: "observation", capabilities: ["evidence_upload"], input_kind: "evidence", capture_status: "waiting"});
+          }
           scanSessions.set(session_id, session);
           return route.fulfill({ json: session });
         }
         const session = scanSessions.get(id);
         if (!session) return route.fulfill({ status: 404 });
+        if (command === "preview" && req.method() === "GET") return route.fulfill({json: mapRecords[1]});
         if (req.method() === "GET") return route.fulfill({ json: session });
+        if (command === "transfer-token") {
+          assert.deepEqual(req.postDataJSON(), {source: "quest"});
+          return route.fulfill({json: {token: "test-pairing-token", expires_ms: Date.now() + 60000}});
+        }
         assert.equal(req.method(), "POST");
         if (command === "map") {
           const source = session.sources.find(item => item.source === url.searchParams.get("source"));
@@ -692,8 +706,8 @@ async function run() {
       await page.getByText("oczekuje na kwalifikację", { exact: true }).first().waitFor();
       await page.getByLabel("Rewizja").selectOption({ label: "room / r2 · zweryfikowana" });
       await page.locator("canvas[data-map-kind=polygon]").waitFor();
-      await page.getByLabel("Rzut 2D").selectOption({ label: "right / forward" });
-      assert.equal(await page.locator("[data-map-bounds]").textContent(), "right [-1 … 1] · forward [-2 … 2]");
+      await page.getByLabel("Rzut 2D").selectOption({ label: "right / back" });
+      assert.equal(await page.locator("[data-map-bounds]").textContent(), "right [-1 … 1] · back [-2 … 2]");
       await page.getByText("quest-local", { exact: true }).waitFor();
       await page.getByText("b".repeat(64), { exact: true }).waitFor();
       await page.getByText("m", { exact: true }).first().waitFor();
@@ -747,6 +761,9 @@ async function run() {
       await page.locator("canvas[data-map-kind=grid]").waitFor();
       await page.setViewportSize({ width: 375, height: 800 });
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "mobile map overflow");
+      await click("Kody surowe");
+      await page.getByText("255 · vendor-code", {exact: true}).waitFor();
+      await click("Mapa zajętości");
       await click("Kreator skanowania");
       await page.getByText("Brak sesji skanowania.").waitFor();
       await page.getByLabel("Nazwa sesji").fill("Test scan");
@@ -817,7 +834,7 @@ async function run() {
       scanSessions.set("usb-observation", {
         schema_version: 1, session_id: "usb-observation", label: "USB observations", status: "open", created_ms: 1, updated_ms: 1,
         sources: [{ source: "usb", status: "waiting", error: null, map: null, input_map: null,
-          layer_count: null, sample_count: null, point_count: null, input_kind: "evidence", capture_available: false }],
+          layer_count: null, sample_count: null, point_count: null, input_kind: "evidence", contribution: "observation", capture_available: false }],
       });
       await click("Odśwież sesje");
       await page.getByLabel("Wybierz sesję").selectOption("usb-observation");
@@ -836,6 +853,51 @@ async function run() {
       const resultDownload = await Promise.all([page.waitForEvent("download"), download.click()]);
       assert.equal(resultDownload[0].suggestedFilename(), "registration-" + "f".repeat(64) + ".json");
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "mobile registration overflow");
+      await click("Zapisane mapy");
+      await page.locator("canvas[data-map-kind=grid]").waitFor();
+      await click("Kreator skanowania");
+      await page.getByLabel("Nazwa sesji").fill("Direct scan");
+      await page.getByLabel("Budynek").fill("building-1");
+      await page.getByLabel("Kondygnacja").fill("level-1");
+      await page.getByLabel("Quest · geometria pomieszczenia").check();
+      await page.getByLabel("USB RGB-D · rekonstrukcja głębi").check();
+      await page.getByLabel("Rodzaj wkładu USB").selectOption("observation");
+      await click("Utwórz sesję");
+      await quest.locator("[data-capture-status=waiting]").waitFor();
+      assert.equal(await usb.locator("input[type=file]").count(), 0);
+      assert.match(await quest.getByRole("link", {name: "Otwórz skaner XR"}).getAttribute("href"), /^\/xr\?session=[^&]+$/);
+      await quest.getByRole("button", {name: "Wygeneruj token sesji"}).click();
+      await quest.getByLabel("Token skanera").waitFor();
+      assert.equal(await quest.getByLabel("Token skanera").inputValue(), "test-pairing-token");
+      const direct = [...scanSessions.values()].find(session => session.label === "Direct scan");
+      Object.assign(direct.sources.find(source => source.source === "quest"), {
+        status: "ready", map: mapRef(mapRecords[1]), capture_status: "ready",
+        progress: {seq: 3, status: "ready", accepted_count: 7, rejected_count: 1, frame_id: metricFrame.id,
+          pose: {tracking: "tracked", kind: "headset", position_m: [0, 1, 0], orientation: [0, 0, 0, 1]}},
+        transfer: {received_bytes: 4096, next_seq: 2},
+      });
+      direct.updated_ms += 1;
+      await quest.getByText("Przyjęte 7", {exact: true}).waitFor();
+      await quest.getByRole("button", {name: "Podgląd pomiaru"}).click();
+      await page.locator("canvas[data-map-kind=polygon]").waitFor();
+      await page.getByRole("button", {name: "Widok 3D"}).click();
+      await page.locator("[data-map-pose]").waitFor();
+      await click("Dopasowanie map");
+      await page.getByText("Edytor punktów FIT/CHECK", {exact: true}).click();
+      await page.getByLabel("Mapa źródłowa").selectOption({label: "vacuum / r1 · cell"});
+      await page.getByLabel("Mapa docelowa").selectOption({label: "room / r2 · m"});
+      const controlRows = page.getByRole("group", {name: "FIT", exact: true}).locator("input[type=number]")
+        .or(page.getByRole("group", {name: "CHECK", exact: true}).locator("input[type=number]"));
+      assert.equal(await controlRows.count(), 28);
+      for (let index = 0; index < 28; index++) {
+        const point = Math.floor(index / 4);
+        const coordinate = index % 4;
+        await controlRows.nth(index).fill(String(coordinate % 2 === 0 ? point : point ** 2));
+      }
+      const editorSubmit = page.getByRole("button", {name: "Oblicz dopasowanie"}).first();
+      assert(await editorSubmit.isEnabled());
+      await editorSubmit.click();
+      await page.locator("[data-registration-status=pending]").waitFor();
       await click("Zapisane mapy");
       await page.locator("canvas[data-map-kind=grid]").waitFor();
       await page.getByText("Mapy przestrzeni", { exact: true }).click();
