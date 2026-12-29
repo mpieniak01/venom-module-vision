@@ -168,11 +168,15 @@ def qualified_frame(sample: Sample, setup: Setup):
 
 def project_sample(sample: Sample, setup: Setup) -> tuple[np.ndarray, int]:
     frame, mask = qualified_frame(sample, setup)
+    return project_mask(frame, mask, sample.evidence.pose, setup, selected_value=255)
+
+
+def project_mask(frame, mask, pose: Pose, setup: Setup, *, selected_value: int):
     stride = setup.stride_px
     raw_depth = frame.depth[::stride, ::stride]
     depth = raw_depth.astype(np.float64) / 1000
     valid = (
-        (mask[::stride, ::stride] == 255)
+        (mask[::stride, ::stride] == selected_value)
         & (raw_depth != 0)
         & (raw_depth != 65535)
         & (depth >= setup.min_depth_m)
@@ -191,14 +195,39 @@ def project_sample(sample: Sample, setup: Setup) -> tuple[np.ndarray, int]:
         depth[rows, columns],
         frame.calibration.intrinsics,
     )
-    points = optical_to_local(optical, sample.evidence.pose)
+    points = optical_to_local(optical, pose)
     if (
         not np.isfinite(points).all()
         or np.any(np.abs(points) > MAX_LOCAL_COORDINATE_M)
-        or any(abs(v) > MAX_LOCAL_COORDINATE_M for v in sample.evidence.pose.position_m)
+        or any(abs(v) > MAX_LOCAL_COORDINATE_M for v in pose.position_m)
     ):
         raise ValueError("local_coordinate_out_of_bounds")
     return points, valid_count
+
+
+def voxel_additions(points: np.ndarray, voxel_m: float):
+    keys = np.floor(points / voxel_m).astype(np.int64)
+    unique, inverse, counts = np.unique(
+        keys, axis=0, return_inverse=True, return_counts=True
+    )
+    sums = np.zeros((len(unique), 3), dtype=np.float64)
+    np.add.at(sums, inverse, points)
+    return {
+        tuple(key.tolist()): (total, int(count))
+        for key, total, count in zip(unique, sums, counts, strict=True)
+    }
+
+
+def merge_voxels(voxels: dict, additions: dict, capacity: int):
+    if len(voxels.keys() | additions.keys()) > capacity:
+        raise ValueError("voxel_capacity_exceeded")
+    for key, (total, count) in additions.items():
+        previous = voxels.get(key)
+        if previous is not None:
+            total, count = previous[0] + total, previous[1] + count
+        else:
+            total = total.copy()
+        voxels[key] = total, count
 
 
 class Reconstruction:
@@ -218,25 +247,16 @@ class Reconstruction:
         if len(self.observations) >= self.setup.max_frames:
             raise ValueError("frame_capacity_exceeded")
         points, valid_count = project_sample(sample, self.setup)
-        keys = np.floor(points / self.setup.voxel_m).astype(np.int64)
-        unique, inverse, counts = np.unique(
-            keys, axis=0, return_inverse=True, return_counts=True
+        self._add_projected(sample, points, valid_count)
+
+    def _add_projected(self, sample: Sample, points: np.ndarray, valid_count: int):
+        packet = sample.packet
+        identity = packet.source_id, packet.session_id, packet.sequence
+        merge_voxels(
+            self.voxels,
+            voxel_additions(points, self.setup.voxel_m),
+            self.setup.max_voxels,
         )
-        sums = np.zeros((len(unique), 3), dtype=np.float64)
-        np.add.at(sums, inverse, points)
-        additions = {
-            tuple(key.tolist()): (total, int(count))
-            for key, total, count in zip(unique, sums, counts, strict=True)
-        }
-        if len(self.voxels.keys() | additions.keys()) > self.setup.max_voxels:
-            raise ValueError("voxel_capacity_exceeded")
-        for key, (total, count) in additions.items():
-            previous = self.voxels.get(key)
-            if previous is not None:
-                total, count = previous[0] + total, previous[1] + count
-            else:
-                total = total.copy()  # Detach each voxel from the per-frame sums array.
-            self.voxels[key] = total, count
         self.seen.add(identity)
         evidence = sample.evidence
         self.observations.append(
