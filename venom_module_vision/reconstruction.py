@@ -4,6 +4,7 @@ import argparse
 import json
 import sys
 from base64 import b64decode
+from copy import deepcopy
 from hashlib import sha256
 from typing import BinaryIO, Literal
 
@@ -273,7 +274,7 @@ class Reconstruction:
             },
             "convention": "optical_to_local_xyzw",
             "setup": self.setup.model_dump(mode="json"),
-            "observations": list(self.observations),
+            "observations": deepcopy(self.observations),
             "voxels": [
                 {
                     "index": list(key),

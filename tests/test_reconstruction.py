@@ -379,3 +379,13 @@ def test_mobile_capture_requires_packet_pose():
     data["packet"]["source_id"] = data["evidence"]["source_id"] = "recording"
     with pytest.raises(ValueError, match="packet_pose_required"):
         project_sample(Sample.model_validate(data), setup())
+
+
+def test_result_does_not_expose_mutable_reconstruction_evidence():
+    cloud = Reconstruction(setup())
+    cloud.add(sample())
+    digest = result_digest(cloud.result())
+    exported = cloud.result()
+    exported["observations"][0]["pose"]["position_m"][0] = 50
+    exported["observations"][0]["depth_sha256"] = "0" * 64
+    assert result_digest(cloud.result()) == digest
