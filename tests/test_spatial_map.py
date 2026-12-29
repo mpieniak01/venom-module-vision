@@ -1,0 +1,353 @@
+import json
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
+from types import SimpleNamespace
+import sys
+
+import pytest
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
+
+from venom_module_vision.api import maps, routes
+from venom_module_vision.map_catalog import CatalogError, MapCatalog
+from venom_module_vision.spatial_map import MapDocument, decode_map
+
+
+@pytest.fixture
+def grid():
+    return {
+        "schema_version": 1,
+        "map_id": "home",
+        "revision": "r1",
+        "created_ms": 1000,
+        "frame": {
+            "id": "h40",
+            "unit": "cell",
+            "handedness": "unknown",
+            "axes": ["image_right", "image_down", "normal"],
+        },
+        "sources": [{"source_id": "h40", "revision": "s1"}],
+        "layers": [
+            {
+                "kind": "grid",
+                "layer_id": "g",
+                "source_id": "h40",
+                "source_revision": "s1",
+                "frame_id": "h40",
+                "width": 2,
+                "height": 2,
+                "origin": [-3, 5],
+                "step": 1,
+                "cells": [-1, 0, 1, -1],
+                "raw_cells_base64": "AAECAw==",
+                "legend": {"0": "unknown"},
+            }
+        ],
+    }
+
+
+def qualified(grid):
+    document = deepcopy(grid)
+    document.update(status="validated")
+    document["frame"].update(unit="m", handedness="right", axes=["x", "y", "z"])
+    document["layers"][0].update(status="validated", step=0.05)
+    return document
+
+
+def test_grid_and_geometry_round_trip(grid):
+    document = MapDocument.model_validate(grid)
+    assert decode_map(document.encoded()) == document
+    assert len(document.digest()) == 64
+    layer = document.layers[0]
+    grid["layers"][0]["data_sha256"] = layer.digest()
+    assert MapDocument.model_validate(grid).layers[0].digest() == layer.digest()
+
+    extension = {
+        "source_id": "h40",
+        "source_revision": "s1",
+        "frame_id": "h40",
+        "vertices": [[0, 0, 0], [1, 0, 0], [1, 1, 0]],
+    }
+    grid["layers"] += [
+        {**extension, "layer_id": "surface", "kind": "polygon", "semantic": "floor"},
+        {**extension, "layer_id": "mesh", "kind": "mesh", "triangles": [[0, 1, 2]]},
+        {**extension, "layer_id": "points", "kind": "points"},
+        {**extension, "layer_id": "cloud", "kind": "pointcloud"},
+    ]
+    assert len(MapDocument.model_validate(grid).layers) == 5
+
+
+@pytest.mark.parametrize(
+    "section,update,reason",
+    [
+        ("map", {"schema_version": 2}, "less_than_equal"),
+        ("map", {"schema_version": True}, "int_type"),
+        ("map", {"map_id": "../secret"}, "string_pattern_mismatch"),
+        ("map", {"previous_revision": "r1"}, "self_referencing_revision"),
+        ("map", {"status": "validated"}, "validated_map_requires_validated_layers"),
+        ("map", {"metadata": {"secret": "a" * 65536}}, "metadata_too_large"),
+        ("map", {"path": "/tmp/x"}, "extra_forbidden"),
+        ("frame", {"axes": ["x", "-x", "z"]}, "invalid_frame_axes"),
+        ("frame", {"unit": "cm"}, "literal_error"),
+        ("frame", {"handedness": "other"}, "literal_error"),
+        ("layer", {"frame_id": "unknown"}, "unknown_layer_frame"),
+        ("layer", {"source_id": "unknown"}, "unknown_layer_source"),
+        ("layer", {"width": 0}, "greater_than_equal"),
+        ("layer", {"width": 2049}, "less_than_equal"),
+        ("layer", {"width": 3}, "grid_cell_count_mismatch"),
+        ("layer", {"cells": [-1, 2, 0, 0]}, "less_than_equal"),
+        ("layer", {"step": -1}, "greater_than"),
+        ("layer", {"origin": [1, 2, 3]}, "too_long"),
+        ("layer", {"raw_cells_base64": "?!"}, "invalid_raw_grid"),
+        ("layer", {"raw_cells_base64": "AA=="}, "raw_grid_cell_count_mismatch"),
+        (
+            "layer",
+            {"status": "validated", "origin": None},
+            "grid_origin_and_step_required",
+        ),
+        ("layer", {"status": "validated"}, "metric_frame_required"),
+        ("layer", {"data_sha256": "0" * 64}, "layer_digest_mismatch"),
+    ],
+)
+def test_invalid_document(grid, section, update, reason):
+    target = {"map": grid, "frame": grid["frame"], "layer": grid["layers"][0]}
+    target[section].update(update)
+    with pytest.raises(ValidationError, match=reason):
+        MapDocument.model_validate(grid)
+
+
+def test_duplicate_ids_and_invalid_geometry(grid):
+    grid["sources"].append(grid["sources"][0])
+    with pytest.raises(ValidationError, match="duplicate_source_revision"):
+        MapDocument.model_validate(grid)
+    grid["sources"].pop()
+    grid["layers"].append(grid["layers"][0])
+    with pytest.raises(ValidationError, match="duplicate_layer_id"):
+        MapDocument.model_validate(grid)
+    grid["layers"].pop()
+    extension = {
+        "layer_id": "shape",
+        "source_id": "h40",
+        "source_revision": "s1",
+        "frame_id": "h40",
+        "vertices": [[0, 0, 0], [1, 0, 0], [1, 0, 0]],
+    }
+    grid["layers"].append({**extension, "kind": "polygon"})
+    with pytest.raises(
+        ValidationError, match="polygon_requires_three_distinct_vertices"
+    ):
+        MapDocument.model_validate(grid)
+    for face in [[0, 1, 1], [0, 1, 3]]:
+        grid["layers"][-1] = {
+            **extension,
+            "kind": "mesh",
+            "triangles": [face],
+        }
+        with pytest.raises(ValidationError, match="invalid_triangle"):
+            MapDocument.model_validate(grid)
+
+
+def test_oversize(grid, monkeypatch):
+    from venom_module_vision import spatial_map
+
+    monkeypatch.setattr(spatial_map, "MAX_MAP_BYTES", 10)
+    with pytest.raises(ValueError, match="map_too_large"):
+        decode_map(json.dumps(grid).encode())
+    with pytest.raises(ValueError, match="map_too_large"):
+        MapDocument.model_validate(grid).encoded()
+
+
+def test_catalogue_revisions_activation_and_reopen(grid, tmp_path):
+    catalog = MapCatalog(tmp_path)
+    assert catalog.active() is None
+    assert catalog.summaries() == []
+    first = catalog.import_map(MapDocument.model_validate(grid))
+    assert catalog.get("home", "r1") == first
+    assert catalog.summaries() == [first.summary()]
+    grid["created_ms"] = 2000
+    assert catalog.import_map(MapDocument.model_validate(grid)) == first
+    with pytest.raises(CatalogError, match="map_not_validated"):
+        catalog.activate("home", "r1")
+    assert catalog.active() is None
+    with pytest.raises(CatalogError, match="map_revision_conflict"):
+        catalog.import_map(MapDocument.model_validate(qualified(grid)))
+
+    document = qualified(grid)
+    document.update(revision="r2", previous_revision="r1")
+    second = catalog.import_map(MapDocument.model_validate(document))
+    assert catalog.active() is None
+    assert catalog.activate("home", "r2") == second
+    reopened = MapCatalog(tmp_path)
+    assert reopened.active() == second
+    assert reopened.get("home", "r1") == first
+    assert [item["revision"] for item in reopened.summaries()] == ["r1", "r2"]
+
+    document.update(revision="r3", previous_revision="missing")
+    with pytest.raises(CatalogError, match="previous_revision_not_found"):
+        catalog.import_map(MapDocument.model_validate(document))
+    assert catalog.active() == second
+    with pytest.raises(CatalogError, match="map_not_found"):
+        catalog.get("home", "r3")
+    with pytest.raises(CatalogError, match="invalid_map_reference"):
+        catalog.get("../secret", "r1")
+
+
+def test_catalogue_corruption_and_escape(grid, tmp_path):
+    catalog = MapCatalog(tmp_path / "catalog")
+    catalog.import_map(MapDocument.model_validate(grid))
+    stored_path = catalog._version("home", "r1")
+    stored = json.loads(stored_path.read_text())
+    stored["document"]["created_ms"] += 1
+    stored_path.write_text(json.dumps(stored))
+    with pytest.raises(CatalogError, match="map_storage_corrupt"):
+        catalog.get("home", "r1")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (catalog.root / "versions" / "escape").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(CatalogError, match="invalid_map_reference"):
+        catalog.get("escape", "r1")
+    active = catalog.root / "active.json"
+    active.write_text("{}")
+    with pytest.raises(CatalogError, match="map_storage_corrupt"):
+        catalog.active()
+
+    second = deepcopy(grid)
+    second["revision"] = "r2"
+    pending = catalog.import_map(MapDocument.model_validate(second))
+    active.write_text(pending.reference().model_dump_json())
+    with pytest.raises(CatalogError, match="map_storage_corrupt"):
+        catalog.active()
+
+
+def test_catalogue_concurrent_import_and_interrupted_activation(
+    grid, tmp_path, monkeypatch
+):
+    catalog = MapCatalog(tmp_path)
+    first = MapDocument.model_validate(qualified(grid))
+    other_data = qualified(grid)
+    other_data["layers"][0]["cells"] = [0, 0, 0, 0]
+    second = MapDocument.model_validate(other_data)
+
+    def write(doc):
+        try:
+            return catalog.import_map(doc)
+        except CatalogError as exc:
+            assert str(exc) == "map_revision_conflict"
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(write, (first, second)))
+    accepted = [item for item in results if item is not None]
+    assert len(accepted) == 1
+    assert catalog.get("home", "r1") == accepted[0]
+    catalog.activate("home", "r1")
+    next_grid = qualified(grid)
+    next_grid.update(revision="r2", previous_revision="r1")
+    catalog.import_map(MapDocument.model_validate(next_grid))
+
+    def fail(_self, _target):
+        raise OSError("interrupted")
+
+    monkeypatch.setattr(type(tmp_path), "replace", fail)
+    with pytest.raises(OSError):
+        catalog.activate("home", "r2")
+    assert catalog.active() == accepted[0]
+    assert sorted(p.name for p in catalog.root.iterdir()) == ["active.json", "versions"]
+
+
+@pytest.fixture
+def map_client(monkeypatch, tmp_path):
+    operations = []
+    transport = SimpleNamespace(
+        is_localhost_request=lambda request: request.client.host == "127.0.0.1",
+        is_same_origin_request=lambda request: request.headers.get("origin")
+        == "http://localhost",
+        require_operator_request=lambda request: None,
+    )
+    policy = SimpleNamespace(
+        resolve_module_state_path=lambda **kwargs: tmp_path,
+        ensure_module_mutation_allowed=lambda **kwargs: operations.append(kwargs),
+    )
+    monkeypatch.setitem(sys.modules, "venom_core.api.transport_access", transport)
+    monkeypatch.setitem(sys.modules, "venom_core.core.module_data_policy", policy)
+    app = FastAPI()
+    app.include_router(routes.router)
+    with TestClient(
+        app, base_url="http://localhost", client=("127.0.0.1", 5001)
+    ) as session:
+        yield session, policy, operations
+
+
+BASE = "/api/vision/v1/maps"
+
+
+def test_map_api(grid, map_client):
+    client, policy, operations = map_client
+    assert (
+        client.get(BASE + "/schema").json()["properties"]["schema_version"]["maximum"]
+        == 1
+    )
+    assert client.get(BASE).json() == {"maps": []}
+    assert client.get(BASE + "/active").json() is None
+    response = client.post(BASE + "/import", json=grid)
+    assert (
+        response.status_code == 200 and response.headers["cache-control"] == "no-store"
+    )
+    assert operations == [{"module_id": "vision", "operation_name": "import_map"}]
+    ref = {"map_id": "home", "revision": "r1"}
+    assert client.put(BASE + "/active", json=ref).status_code == 409
+    assert client.get(BASE + "/home/r1").json()["document"]["map_id"] == "home"
+    assert client.get(BASE + "/home/missing").status_code == 404
+    assert client.get(BASE).json()["maps"][0]["revision"] == "r1"
+    document = qualified(grid)
+    document.update(revision="r2", previous_revision="r1")
+    assert client.post(BASE + "/import", json=document).status_code == 200
+    assert (
+        client.put(BASE + "/active", json={**ref, "revision": "r2"}).status_code == 200
+    )
+    assert client.get(BASE + "/active").json()["document"]["revision"] == "r2"
+
+
+def test_map_api_redaction_permissions_and_errors(grid, map_client, monkeypatch):
+    client, policy, _ = map_client
+    url = BASE + "/import"
+    assert client.get(BASE, headers={"origin": "http://external"}).status_code == 403
+    assert client.get(BASE, headers={"sec-fetch-site": "cross-site"}).status_code == 403
+    assert client.get(BASE, headers={"host": "malicious.example"}).status_code == 403
+
+    def refuse(_request):
+        raise HTTPException(403, "secret_policy")
+
+    transport = sys.modules["venom_core.api.transport_access"]
+    with monkeypatch.context() as context:
+        context.setattr(transport, "require_operator_request", refuse)
+        response = client.get(BASE)
+        assert response.status_code == 403 and "secret_policy" not in response.text
+        assert response.headers["cache-control"] == "no-store"
+    assert client.post(url, content="{}").status_code == 415
+    response = client.post(url, json={**grid, "path": "hidden_path"})
+    assert response.status_code == 422 and "hidden_path" not in response.text
+
+    def deny(**kwargs):
+        raise PermissionError("secret_policy")
+
+    monkeypatch.setattr(policy, "ensure_module_mutation_allowed", deny)
+    response = client.post(url, json=grid)
+    assert response.status_code == 403 and "secret_policy" not in response.text
+    monkeypatch.setattr(maps, "MAX_MAP_BYTES", 32)
+    assert client.post(url, json=grid).status_code == 413
+
+    def fail(**kwargs):
+        raise OSError("secret_directory")
+
+    monkeypatch.setattr(policy, "resolve_module_state_path", fail)
+    response = client.get(BASE)
+    assert response.status_code == 503 and "secret_directory" not in response.text
+
+
+def test_operator_policy_missing(monkeypatch):
+    monkeypatch.setitem(sys.modules, "venom_core.api.transport_access", None)
+    with pytest.raises(HTTPException) as error:
+        maps._require_access(SimpleNamespace())
+    assert error.value.status_code == 503
