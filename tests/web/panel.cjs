@@ -127,7 +127,10 @@ async function run() {
         window.cameraResults[source]=onResult;
         return ()=>{window.cameraStopped=true;delete window.cameraResults[source];};
       }
-      createRoot(document.getElementById("app")).render(<VisionPanel request={request} startCamera={camera} uuid={()=>crypto.randomUUID()} language="pl"/>);
+      const root = createRoot(document.getElementById("app"));
+      const uuid = ()=>crypto.randomUUID();
+      root.render(<VisionPanel request={request} startCamera={camera} uuid={uuid} language="pl"/>);
+      window.changeTransport = () => root.render(<VisionPanel request={(url,init)=>request(url,init)} startCamera={camera} uuid={uuid} language="pl"/>);
     `,
       resolveDir: root,
       loader: "tsx",
@@ -164,6 +167,7 @@ async function run() {
     let seq = 0;
     let mapMode = "empty";
     let failMapDetail = false;
+    let invalidMapDetail = false;
     const mapRequests = [];
     const nativeFrame = { id: "native-grid", unit: "cell", handedness: "unknown", axes: ["image_right", "image_down", "normal"] };
     const metricFrame = { id: "quest-local", unit: "m", handedness: "left", axes: ["right", "up", "forward"] };
@@ -172,17 +176,18 @@ async function run() {
     const baseLayer = { source_id: "quest", source_revision: "s2", frame_id: metricFrame.id, status: "validated" };
     const mapRecords = [
       { sha256: "a".repeat(64), document: { schema_version: 1, map_id: "vacuum", revision: "r1",
-        status: "pending", frame: nativeFrame, layers: [localGrid] } },
+        status: "pending", frame: nativeFrame, sources: [{ source_id: "h40", revision: "s1" }], layers: [localGrid] } },
       { sha256: "b".repeat(64), document: { schema_version: 1, map_id: "room", revision: "r2",
-        status: "validated", frame: metricFrame, layers: [
+        status: "validated", frame: metricFrame, sources: [{ source_id: "quest", revision: "s2" }], layers: [
           { ...baseLayer, kind: "polygon", layer_id: "surface", semantic: "floor", vertices: [[-1, 0, -2], [1, 0, -2], [1, 0, 2], [-1, 0, 2]] },
           { ...baseLayer, kind: "mesh", layer_id: "mesh", vertices: [[0, 0, 0], [1, 0, 0], [0, 1, 0]], triangles: [[0, 1, 2]] },
           { ...baseLayer, kind: "pointcloud", layer_id: "cloud", vertices: [[0, 0, 0], [1, 1, 1]] },
           { ...baseLayer, kind: "points", layer_id: "samples", vertices: [[0, 0, 0]] },
           { ...baseLayer, kind: "grid", layer_id: "registered-grid", width: 2, height: 2, origin: [-1, -2], step: 0.1, cells: [0, 1, -1, 0] },
+          { ...baseLayer, kind: "grid", layer_id: "precision-grid", width: 2, height: 2, origin: [1e9, 1e9], step: 1e-12, cells: [0, 1, -1, 0] },
         ] } },
     ];
-    const mapSummaries = mapRecords.map(({ sha256, document: { layers, schema_version, ...doc } }) =>
+    const mapSummaries = mapRecords.map(({ sha256, document: { layers, schema_version, sources, ...doc } }) =>
       ({ ...doc, sha256, layer_count: layers.length }));
     await page.route("**/*", async (route) => {
       const req = route.request();
@@ -196,6 +201,9 @@ async function run() {
         const record = mapRecords.find(({ document }) =>
           req.url() === base + "/api/vision/v1/maps/" + document.map_id + "/" + document.revision);
         if (!record || failMapDetail) return route.fulfill({ status: 403 });
+        if (invalidMapDetail) return route.fulfill({ json: {
+          ...record, document: { ...record.document, sources: [{ source_id: "unknown", revision: "other" }] },
+        } });
         return route.fulfill({ json: record });
       }
       if (!origin && req.url() === base + "/api/vision/v1/live-profile") {
@@ -616,14 +624,31 @@ async function run() {
             .getContext("2d").getImageData(0, 0, 640, 400).data.some((value, i) => i % 4 === 3 && value > 0), kind);
       }
       assert.equal(await page.locator("[data-map-bounds]").textContent(), "right [-1 … -0.8] · up [-2 … -1.8]");
+      await page.getByLabel("Warstwa", { exact: true }).selectOption("precision-grid");
+      await page.waitForFunction(() =>
+        document.querySelector("canvas[data-map-kind=grid]")
+          .getContext("2d").getImageData(0, 0, 640, 400).data.some((value, i) => i % 4 === 3 && value > 0));
       failMapDetail = true;
       await page.getByLabel("Rewizja").selectOption({ label: "vacuum / r1 · oczekuje na kwalifikację" });
       await page.getByText("Nie udało się odczytać mapy.", { exact: false }).waitFor();
       assert.equal(await page.locator("canvas[data-map-kind]").count(), 0);
       failMapDetail = false;
+      invalidMapDetail = true;
+      await click("Ponów");
+      await page.getByText("Nie udało się odczytać mapy.", { exact: false }).waitFor();
+      assert.equal(await page.locator("canvas[data-map-kind]").count(), 0, "references must match map provenance");
+      invalidMapDetail = false;
       await click("Ponów");
       await page.locator("canvas[data-map-kind=grid]").waitFor();
       assert.equal(await page.locator("[data-live] img").count(), 7);
+      mapMode = "failed";
+      await page.evaluate(() => window.changeTransport());
+      await page.getByText("Nie udało się odczytać mapy.", { exact: false }).waitFor();
+      assert.equal(await page.locator("canvas[data-map-kind]").count(), 0, "transport change must not retain old maps");
+      assert.equal(await page.getByLabel("Rewizja").count(), 0);
+      mapMode = "ready";
+      await click("Odśwież mapy");
+      await page.locator("canvas[data-map-kind=grid]").waitFor();
       await page.setViewportSize({ width: 375, height: 800 });
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "mobile map overflow");
       await page.getByText("Mapy przestrzeni", { exact: true }).click();

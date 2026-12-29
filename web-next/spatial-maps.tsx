@@ -35,9 +35,13 @@ type Layer = {
 );
 type MapRecord = {
   sha256: string;
-  document: Omit<Summary, "sha256" | "layer_count"> & { schema_version: 1; layers: Layer[] };
+  document: Omit<Summary, "sha256" | "layer_count"> & {
+    schema_version: 1; layers: Layer[]; sources: { source_id: string; revision: string }[];
+  };
 };
 type Bounds = [number, number, number, number];
+type ReadResult<T> = { request: Transport["request"]; attempt: number } &
+  ({ failed: false; value: T } | { failed: true });
 const axesOptions = [[0, 1], [0, 2], [1, 2]] as const;
 const WIDTH = 640;
 const HEIGHT = 400;
@@ -51,53 +55,86 @@ function mapKey(item: Pick<Summary, "map_id" | "revision">) {
   return JSON.stringify([item.map_id, item.revision]);
 }
 
+function validIdentifier(value: unknown): value is string {
+  return typeof value === "string" && identifier.test(value);
+}
+
+function validLabel(value: unknown) {
+  return typeof value === "string" && [...value].length <= 128 && /\S/.test(value);
+}
+
+function validCoordinate(value: number) {
+  return Number.isFinite(value) && Math.abs(value) <= 1e9;
+}
+
 function validFrame(frame: Frame) {
-  return typeof frame.id === "string" && ["m", "cell", "unknown"].includes(frame.unit)
-    && ["left", "right", "unknown"].includes(frame.handedness)
-    && Array.isArray(frame.axes) && frame.axes.length === 3
-    && frame.axes.every(axis => typeof axis === "string");
+  if (!validIdentifier(frame.id) || !["m", "cell", "unknown"].includes(frame.unit)
+    || !["left", "right", "unknown"].includes(frame.handedness)
+    || !Array.isArray(frame.axes) || frame.axes.length !== 3
+    || !frame.axes.every(validLabel)) return false;
+  const basis = frame.axes.map(axis => axis.trim().toLowerCase().replace(/^[+-]+/, ""));
+  return basis.every(Boolean) && new Set(basis).size === 3;
 }
 
 function validSummary(item: Summary) {
-  return typeof item.map_id === "string" && identifier.test(item.map_id) &&
-    typeof item.revision === "string" && identifier.test(item.revision) &&
-    /^[a-f0-9]{64}$/.test(item.sha256) && statusValues.includes(item.status) &&
+  return validIdentifier(item.map_id) && validIdentifier(item.revision) &&
+    typeof item.sha256 === "string" && /^[a-f0-9]{64}$/.test(item.sha256) && statusValues.includes(item.status) &&
     validFrame(item.frame) && Number.isInteger(item.layer_count) && item.layer_count >= 1 && item.layer_count <= 512;
 }
 
-function validLayer(layer: Layer, frameId: string) {
+function validLayer(layer: Layer, frame: Frame) {
   if (
-    typeof layer.layer_id !== "string" || typeof layer.source_id !== "string" ||
-    typeof layer.source_revision !== "string" || layer.frame_id !== frameId ||
-    !statusValues.includes(layer.status)
+    !validIdentifier(layer.layer_id) || !validIdentifier(layer.source_id) ||
+    !validIdentifier(layer.source_revision) || layer.frame_id !== frame.id ||
+    !statusValues.includes(layer.status) ||
+    (layer.semantic != null && !validLabel(layer.semantic)) ||
+    (layer.status === "validated" && (frame.unit !== "m" || frame.handedness === "unknown"))
   ) return false;
   if (layer.kind === "grid") {
     return Number.isInteger(layer.width) && layer.width > 0 && layer.width <= 2048 &&
       Number.isInteger(layer.height) && layer.height > 0 && layer.height <= 2048 &&
       Array.isArray(layer.cells) && layer.cells.length === layer.width * layer.height &&
       layer.cells.every(cell => cell === -1 || cell === 0 || cell === 1) &&
-      (layer.origin === null || (layer.origin.length === 2 && layer.origin.every(Number.isFinite))) &&
-      (layer.step === null || (Number.isFinite(layer.step) && layer.step > 0));
+      (layer.origin === null || (Array.isArray(layer.origin) && layer.origin.length === 2 && layer.origin.every(validCoordinate))) &&
+      (layer.step === null || (Number.isFinite(layer.step) && layer.step > 0 && layer.step <= 1e9)) &&
+      (layer.status !== "validated" || (layer.origin !== null && layer.step !== null));
   }
   if (!["polygon", "mesh", "points", "pointcloud"].includes(layer.kind) ||
     !Array.isArray(layer.vertices) || !layer.vertices.length ||
     layer.vertices.length > 250_000 ||
-    !layer.vertices.every(point => Array.isArray(point) && point.length === 3 && point.every(Number.isFinite))) return false;
+    !layer.vertices.every(point => Array.isArray(point) && point.length === 3 && point.every(validCoordinate))) return false;
+  if (layer.kind === "polygon") {
+    const distinct = new Set<string>();
+    for (const point of layer.vertices) {
+      distinct.add(JSON.stringify(point));
+      if (distinct.size === 3) return true;
+    }
+    return false;
+  }
   return layer.kind !== "mesh" ||
-    (Array.isArray(layer.triangles) && layer.triangles.length > 0 && layer.triangles.length <= 500_000 &&
+    (layer.vertices.length >= 3 && Array.isArray(layer.triangles) && layer.triangles.length > 0 && layer.triangles.length <= 500_000 &&
       layer.triangles.every(face => Array.isArray(face) && face.length === 3 &&
-        face.every(index => Number.isInteger(index) && index >= 0 && index < layer.vertices.length)));
+        new Set(face).size === 3 && face.every(index => Number.isInteger(index) && index >= 0 && index < layer.vertices.length)));
+}
+
+function sourceKey(sourceId: string, revision: string) {
+  return JSON.stringify([sourceId, revision]);
 }
 
 function validRecord(record: MapRecord, summary: Summary) {
   const doc = record.document;
-  return record.sha256 === summary.sha256 && doc.schema_version === 1 &&
+  if (!Array.isArray(doc.sources) || doc.sources.length < 1 || doc.sources.length > 64 ||
+    !doc.sources.every(source => validIdentifier(source.source_id) && validIdentifier(source.revision))) return false;
+  const sources = new Set(doc.sources.map(source => sourceKey(source.source_id, source.revision)));
+  return sources.size === doc.sources.length && record.sha256 === summary.sha256 && doc.schema_version === 1 &&
     mapKey(doc) === mapKey(summary) && doc.status === summary.status &&
     validFrame(doc.frame) && doc.frame.id === summary.frame.id &&
     doc.frame.unit === summary.frame.unit && doc.frame.handedness === summary.frame.handedness &&
     doc.frame.axes.every((axis, index) => axis === summary.frame.axes[index]) &&
     Array.isArray(doc.layers) && doc.layers.length === summary.layer_count &&
-    doc.layers.every(layer => validLayer(layer, doc.frame.id)) &&
+    doc.layers.every(layer => validLayer(layer, doc.frame) &&
+      sources.has(sourceKey(layer.source_id, layer.source_revision)) &&
+      (doc.status !== "validated" || layer.status === "validated")) &&
     new Set(doc.layers.map(layer => layer.layer_id)).size === doc.layers.length;
 }
 
@@ -147,6 +184,15 @@ function drawGrid(ctx: CanvasRenderingContext2D, layer: Extract<Layer, {kind: "g
 function drawLayer(ctx: CanvasRenderingContext2D, layer: Layer, a: number, b: number,
   bounds: Bounds) {
   ctx.clearRect(0, 0, WIDTH, HEIGHT);
+  if (layer.kind === "grid") {
+    // The raster's aspect ratio comes from its dimensions, even when adding a
+    // small measured step to a large origin loses floating-point precision.
+    const scale = Math.min((WIDTH - 2 * PAD) / layer.width, (HEIGHT - 2 * PAD) / layer.height);
+    const width = layer.width * scale;
+    const height = layer.height * scale;
+    drawGrid(ctx, layer, (WIDTH - width) / 2, (HEIGHT - height) / 2, width, height);
+    return;
+  }
   const [minX, minY, maxX, maxY] = bounds;
   const spanX = maxX - minX;
   const spanY = maxY - minY;
@@ -155,10 +201,6 @@ function drawLayer(ctx: CanvasRenderingContext2D, layer: Layer, a: number, b: nu
   const safeScale = Number.isFinite(scale) ? scale : 1;
   const left = (WIDTH - spanX * safeScale) / 2;
   const top = (HEIGHT - spanY * safeScale) / 2;
-  if (layer.kind === "grid") {
-    drawGrid(ctx, layer, left, top, spanX * safeScale, spanY * safeScale);
-    return;
-  }
   const position = (point: Point) => [left + (point[a] - minX) * safeScale,
     top + (point[b] - minY) * safeScale] as const;
   const line = (vertices: Point[], stride = 1) => {
@@ -240,9 +282,10 @@ function LayerPreview({ layer, frame, t }: Readonly<{ layer: Layer; frame: Frame
 }
 
 function RevisionView({ summary, request, t }: Readonly<{ summary: Summary; request: Transport["request"]; t: Translate }>) {
-  const [record, setRecord] = useState<MapRecord>();
-  const [failed, setFailed] = useState(false);
+  const [result, setResult] = useState<ReadResult<MapRecord>>();
   const [attempt, setAttempt] = useState(0);
+  const current = result?.request === request && result.attempt === attempt ? result : undefined;
+  const record = current?.failed === false ? current.value : undefined;
   const [selectedLayer, setSelectedLayer] = useState("");
   useEffect(() => {
     const controller = new AbortController();
@@ -250,15 +293,15 @@ function RevisionView({ summary, request, t }: Readonly<{ summary: Summary; requ
     request<MapRecord>(path, { signal: controller.signal, method: "GET", cache: "no-store", redirect: "error" })
       .then(result => {
         if (!validRecord(result, summary)) throw new Error("map_document");
-        if (!controller.signal.aborted) setRecord(result);
+        if (!controller.signal.aborted) setResult({ request, attempt, failed: false, value: result });
       })
       .catch(() => {
-        if (!controller.signal.aborted) setFailed(true);
+        if (!controller.signal.aborted) setResult({ request, attempt, failed: true });
       });
     return () => controller.abort();
   }, [request, summary, attempt]);
-  if (failed) return <div role="alert" className={styles.alert}>
-    {t("mapReadFailed")} <button onClick={() => { setFailed(false); setAttempt(n => n + 1); }}>{t("retry")}</button>
+  if (current?.failed) return <div role="alert" className={styles.alert}>
+    {t("mapReadFailed")} <button onClick={() => setAttempt(n => n + 1)}>{t("retry")}</button>
   </div>;
   if (!record) return <p role="status">{t("loading")}</p>;
   const { document: doc } = record;
@@ -284,13 +327,13 @@ function RevisionView({ summary, request, t }: Readonly<{ summary: Summary; requ
 }
 
 function MapCatalog({ request, t }: Readonly<{ request: Transport["request"]; t: Translate }>) {
-  const [maps, setMaps] = useState<Summary[]>();
+  const [result, setResult] = useState<ReadResult<Summary[]>>();
   const [selected, setSelected] = useState("");
-  const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const loaded = result?.request === request && result.attempt === attempt ? result : undefined;
+  const failed = loaded?.failed === true;
+  const maps = loaded?.failed === false ? loaded.value : undefined;
   function refresh() {
-    setFailed(false);
-    setMaps(undefined);
     setAttempt(n => n + 1);
   }
   useEffect(() => {
@@ -298,10 +341,10 @@ function MapCatalog({ request, t }: Readonly<{ request: Transport["request"]; t:
     request<{ maps: Summary[] }>(mapPath, { signal: controller.signal, method: "GET", cache: "no-store", redirect: "error" })
       .then(result => {
         if (!Array.isArray(result.maps) || !result.maps.every(validSummary)) throw new Error("map_catalog");
-        if (!controller.signal.aborted) setMaps(result.maps);
+        if (!controller.signal.aborted) setResult({ request, attempt, failed: false, value: result.maps });
       })
       .catch(() => {
-        if (!controller.signal.aborted) setFailed(true);
+        if (!controller.signal.aborted) setResult({ request, attempt, failed: true });
       });
     return () => controller.abort();
   }, [request, attempt]);
@@ -323,7 +366,7 @@ function MapCatalog({ request, t }: Readonly<{ request: Transport["request"]; t:
             </option>)}
           </select>
         </label>
-        <RevisionView key={mapKey(current)} summary={current} request={request} t={t} />
+        <RevisionView key={JSON.stringify([mapKey(current), current.sha256])} summary={current} request={request} t={t} />
       </>}
     </div>
   );
