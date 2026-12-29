@@ -6,7 +6,7 @@ import numpy as np
 from pydantic import Field, model_validator
 
 from .frames import Frame, check_size, unpack
-from .sources import SOURCES, Calibration, Contract, Id, Packet
+from .sources import MAX_BODY, SOURCES, Calibration, Contract, Id, Packet
 
 
 class DepthCalibration(Contract):
@@ -101,6 +101,8 @@ def qualify_packet(
     packet: Packet, expected: DepthCalibration, reference: DepthReference
 ) -> dict:
     """Use the production decoder and disallow inferred or demo-only depth."""
+    if len(packet.model_dump_json(exclude_none=True).encode("utf-8")) > MAX_BODY:
+        raise ValueError("packet_body_too_large")
     source = packet.validate_source(SOURCES)
     if packet.rgb is None or packet.depth is None:
         raise ValueError("recorded_sensor_depth_packet_required")

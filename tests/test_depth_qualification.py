@@ -254,3 +254,38 @@ def test_cli_invalid_input(tmp_path, capsys, monkeypatch):
         main(cli_args())
     assert error.value.code == 2
     assert "input_too_large" in capsys.readouterr().err
+
+
+def test_packet_api_enforces_body_bound(packet, calibration, reference, monkeypatch):
+    monkeypatch.setattr("venom_module_vision.depth_qualification.MAX_BODY", 2)
+    with pytest.raises(ValueError, match="packet_body_too_large"):
+        qualify_packet(packet, calibration, reference)
+
+
+def test_cli_redacts_extra_field_name(tmp_path, capsys):
+    data = json.loads(CALIBRATION_PATH.read_bytes())
+    data["calibration"]["private-room-name\nterminal-control"] = "private value"
+    path = tmp_path / "invalid.json"
+    path.write_text(json.dumps(data))
+    with pytest.raises(SystemExit) as result:
+        main(cli_args(calibration_path=path))
+    assert result.value.code == 2
+    output = capsys.readouterr()
+    assert not output.out
+    assert "calibration.<unexpected>" in output.err
+    assert "private" not in output.err
+    assert "terminal-control" not in output.err
+
+
+def test_cli_redacts_unknown_timestamp_key(tmp_path, capsys):
+    data = json.loads(PACKET_PATH.read_bytes())
+    data["timestamps"]["private-camera-name"] = "private value"
+    path = tmp_path / "invalid.json"
+    path.write_text(json.dumps(data))
+    with pytest.raises(SystemExit) as result:
+        main(cli_args(packet_path=path))
+    assert result.value.code == 2
+    output = capsys.readouterr()
+    assert not output.out
+    assert "timestamps.<unexpected>" in output.err
+    assert "private" not in output.err

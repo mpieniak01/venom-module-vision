@@ -57,10 +57,22 @@ def main(argv=None):
         report = qualify_packet(packet, calibration, reference)
     except ValidationError as error:
         # A validation exception may include the raw image or calibration input.
-        fields = ", ".join(
-            ".".join(map(str, issue["loc"])) or "document"
-            for issue in error.errors(include_input=False, include_url=False)
-        )
+        fields = []
+        for issue in error.errors(
+            include_input=False, include_url=False, include_context=False
+        )[:20]:
+            # Extra-field locations may contain private, caller-supplied property names.
+            location = issue["loc"]
+            if issue["type"] == "extra_forbidden":
+                location = (*location[:-1], "<unexpected>")
+            elif (
+                len(location) >= 2
+                and location[0] == "timestamps"
+                and location[1] not in {"ir", "right", "depth", "pose"}
+            ):
+                location = ("timestamps", "<unexpected>")
+            fields.append(".".join(map(str, location)) or "document")
+        fields = ", ".join(fields)
         cli.exit(2, f"Invalid qualification input: {fields}\n")
     except OSError:
         cli.exit(2, "Could not read local packet or calibration file\n")
