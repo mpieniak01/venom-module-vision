@@ -10,8 +10,8 @@ from venom_module_vision.spatial_map import MapDocument
 from venom_module_vision.spatial_registration import (
     RegistrationRequest,
     main,
-    register_planar,
     register_catalogued,
+    register_planar,
 )
 
 FIT = ((0, 0), (4, 0), (0, 3), (4, 3))
@@ -66,7 +66,7 @@ def test_known_rigid_transform_and_independent_check():
 def test_bad_heldout_does_not_change_fit():
     control = request().check[0].model_copy(update={"target_xy": (8, 3)})
     original = request()
-    changed = original.model_copy(update={"check": (control,) + original.check[1:]})
+    changed = original.model_copy(update={"check": (control, *original.check[1:])})
     result = register_planar(changed)
     assert result.status == "invalid"
     assert result.reason == "residual_threshold_exceeded"
