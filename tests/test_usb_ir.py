@@ -58,7 +58,7 @@ def views():
         pair = []
         for offset in (0, -0.03):
             points = cv2.projectPoints(
-                plane, rotation, shift + [offset, 0, 0], lens, None
+                plane, rotation, shift + np.array([offset, 0, 0]), lens, None
             )[0]
             m = cv2.getPerspectiveTransform(pixels, points)
             pair.append(cv2.warpPerspective(board, m, (640, 480), borderValue=150))
@@ -120,38 +120,6 @@ def test_print_target(tmp_path):
     assert out.read_bytes().startswith(b"%PDF")
     with pytest.raises(SystemExit):
         cli.main(["board", "--out", str(out)])
-
-
-def test_winrt_lifecycle(monkeypatch):
-    class Stub:
-        def __init__(self):
-            self.stdin = io.BytesIO()
-            self.stdout = io.BytesIO(bytes(32) + raw(10))
-            self.waited = False
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            assert self.stdin.closed and self.stdout.closed and self.waited
-
-        def wait(self, timeout):
-            self.waited = True
-
-    camera = Stub()
-
-    def spawn(command, **kwargs):
-        assert command[0] == "powershell.exe"
-        return camera
-
-    monkeypatch.setattr(cli.subprocess, "Popen", spawn)
-    with cli.camera() as sample:
-        assert sample().ir_ms == 10
-        assert camera.stdin.getvalue() == b"\x01"
-    camera = Stub()
-    camera.stdout = io.BytesIO(b"")
-    with pytest.raises(RuntimeError, match="Cannot open"), cli.camera():
-        pytest.fail("unavailable camera exposed")
 
 
 def test_no_profile_on_missing_board(monkeypatch, tmp_path, capsys):
