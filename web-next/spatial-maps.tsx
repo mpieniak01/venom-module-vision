@@ -1,0 +1,340 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Map, RefreshCw } from "lucide-react";
+import { api, type Transport } from "./stream";
+import { type Translate } from "./messages";
+import styles from "./vision.module.css";
+
+type Status = "pending" | "validated" | "invalid";
+type Point = [number, number, number];
+type Frame = {
+  id: string;
+  unit: "m" | "cell" | "unknown";
+  handedness: "left" | "right" | "unknown";
+  axes: [string, string, string];
+};
+type Summary = {
+  map_id: string;
+  revision: string;
+  sha256: string;
+  status: Status;
+  frame: Frame;
+  layer_count: number;
+};
+type Layer = {
+  layer_id: string;
+  source_id: string;
+  source_revision: string;
+  frame_id: string;
+  status: Status;
+  semantic?: string | null;
+} & (
+  | { kind: "grid"; width: number; height: number; origin: [number, number] | null;
+      step: number | null; cells: number[] }
+  | { kind: "polygon" | "points" | "pointcloud"; vertices: Point[] }
+  | { kind: "mesh"; vertices: Point[]; triangles: Point[] }
+);
+type MapRecord = {
+  sha256: string;
+  document: Omit<Summary, "sha256" | "layer_count"> & { schema_version: 1; layers: Layer[] };
+};
+type Bounds = [number, number, number, number];
+const axesOptions = [[0, 1], [0, 2], [1, 2]] as const;
+const WIDTH = 640;
+const HEIGHT = 400;
+const PAD = 18;
+const PREVIEW_LIMIT = 20_000;
+const mapPath = api + "/maps";
+const statusValues = ["pending", "validated", "invalid"];
+const identifier = /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/;
+
+function mapKey(item: Pick<Summary, "map_id" | "revision">) {
+  return JSON.stringify([item.map_id, item.revision]);
+}
+
+function validFrame(frame: Frame) {
+  return typeof frame.id === "string" && ["m", "cell", "unknown"].includes(frame.unit)
+    && ["left", "right", "unknown"].includes(frame.handedness)
+    && Array.isArray(frame.axes) && frame.axes.length === 3
+    && frame.axes.every(axis => typeof axis === "string");
+}
+
+function validSummary(item: Summary) {
+  return typeof item.map_id === "string" && identifier.test(item.map_id) &&
+    typeof item.revision === "string" && identifier.test(item.revision) &&
+    /^[a-f0-9]{64}$/.test(item.sha256) && statusValues.includes(item.status) &&
+    validFrame(item.frame) && Number.isInteger(item.layer_count) && item.layer_count >= 1 && item.layer_count <= 512;
+}
+
+function validLayer(layer: Layer, frameId: string) {
+  if (
+    typeof layer.layer_id !== "string" || typeof layer.source_id !== "string" ||
+    typeof layer.source_revision !== "string" || layer.frame_id !== frameId ||
+    !statusValues.includes(layer.status)
+  ) return false;
+  if (layer.kind === "grid") {
+    return Number.isInteger(layer.width) && layer.width > 0 && layer.width <= 2048 &&
+      Number.isInteger(layer.height) && layer.height > 0 && layer.height <= 2048 &&
+      Array.isArray(layer.cells) && layer.cells.length === layer.width * layer.height &&
+      layer.cells.every(cell => cell === -1 || cell === 0 || cell === 1) &&
+      (layer.origin === null || (layer.origin.length === 2 && layer.origin.every(Number.isFinite))) &&
+      (layer.step === null || (Number.isFinite(layer.step) && layer.step > 0));
+  }
+  if (!["polygon", "mesh", "points", "pointcloud"].includes(layer.kind) ||
+    !Array.isArray(layer.vertices) || !layer.vertices.length ||
+    layer.vertices.length > 250_000 ||
+    !layer.vertices.every(point => Array.isArray(point) && point.length === 3 && point.every(Number.isFinite))) return false;
+  return layer.kind !== "mesh" ||
+    (Array.isArray(layer.triangles) && layer.triangles.length > 0 && layer.triangles.length <= 500_000 &&
+      layer.triangles.every(face => Array.isArray(face) && face.length === 3 &&
+        face.every(index => Number.isInteger(index) && index >= 0 && index < layer.vertices.length)));
+}
+
+function validRecord(record: MapRecord, summary: Summary) {
+  const doc = record.document;
+  return record.sha256 === summary.sha256 && doc.schema_version === 1 &&
+    mapKey(doc) === mapKey(summary) && doc.status === summary.status &&
+    validFrame(doc.frame) && doc.frame.id === summary.frame.id &&
+    doc.frame.unit === summary.frame.unit && doc.frame.handedness === summary.frame.handedness &&
+    doc.frame.axes.every((axis, index) => axis === summary.frame.axes[index]) &&
+    Array.isArray(doc.layers) && doc.layers.length === summary.layer_count &&
+    doc.layers.every(layer => validLayer(layer, doc.frame.id)) &&
+    new Set(doc.layers.map(layer => layer.layer_id)).size === doc.layers.length;
+}
+
+function qualification(t: Translate, status: Status) {
+  return t(status === "validated" ? "mapValidated" : status === "invalid" ? "mapInvalid" : "mapPending");
+}
+
+function boundsFor(layer: Layer, a: number, b: number): Bounds {
+  if (layer.kind === "grid") {
+    const origin = layer.origin && layer.step !== null ? layer.origin : [0, 0];
+    const step = layer.origin && layer.step !== null ? layer.step : 1;
+    return [origin[0], origin[1], origin[0] + layer.width * step, origin[1] + layer.height * step];
+  }
+  const bounds: Bounds = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const point of layer.vertices) {
+    bounds[0] = Math.min(bounds[0], point[a]);
+    bounds[1] = Math.min(bounds[1], point[b]);
+    bounds[2] = Math.max(bounds[2], point[a]);
+    bounds[3] = Math.max(bounds[3], point[b]);
+  }
+  return bounds;
+}
+
+const gridColors = [[78, 93, 109], [179, 212, 204], [248, 154, 105]];
+
+function drawGrid(ctx: CanvasRenderingContext2D, layer: Extract<Layer, {kind: "grid"}>,
+  x: number, y: number, width: number, height: number) {
+  const raster = document.createElement("canvas");
+  raster.width = layer.width;
+  raster.height = layer.height;
+  const pixels = raster.getContext("2d");
+  if (!pixels) return;
+  const image = pixels.createImageData(layer.width, layer.height);
+  layer.cells.forEach((value, i) => {
+    const rgb = gridColors[value + 1];
+    const offset = i * 4;
+    image.data[offset] = rgb[0];
+    image.data[offset + 1] = rgb[1];
+    image.data[offset + 2] = rgb[2];
+    image.data[offset + 3] = 255;
+  });
+  pixels.putImageData(image, 0, 0);
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(raster, x, y, width, height);
+}
+
+function drawLayer(ctx: CanvasRenderingContext2D, layer: Layer, a: number, b: number,
+  bounds: Bounds) {
+  ctx.clearRect(0, 0, WIDTH, HEIGHT);
+  const [minX, minY, maxX, maxY] = bounds;
+  const spanX = maxX - minX;
+  const spanY = maxY - minY;
+  const scale = Math.min(spanX ? (WIDTH - 2 * PAD) / spanX : Infinity,
+    spanY ? (HEIGHT - 2 * PAD) / spanY : Infinity);
+  const safeScale = Number.isFinite(scale) ? scale : 1;
+  const left = (WIDTH - spanX * safeScale) / 2;
+  const top = (HEIGHT - spanY * safeScale) / 2;
+  if (layer.kind === "grid") {
+    drawGrid(ctx, layer, left, top, spanX * safeScale, spanY * safeScale);
+    return;
+  }
+  const position = (point: Point) => [left + (point[a] - minX) * safeScale,
+    top + (point[b] - minY) * safeScale] as const;
+  const line = (vertices: Point[], stride = 1) => {
+    ctx.moveTo(...position(vertices[0]));
+    for (let i = stride; i < vertices.length; i += stride) ctx.lineTo(...position(vertices[i]));
+    if (stride > 1) ctx.lineTo(...position(vertices[vertices.length - 1]));
+    ctx.closePath();
+  };
+  if (layer.kind === "mesh") {
+    const stride = Math.ceil(layer.triangles.length / PREVIEW_LIMIT);
+    ctx.strokeStyle = "#50e0c3";
+    ctx.lineWidth = 0.6;
+    ctx.beginPath();
+    for (let i = 0; i < layer.triangles.length; i += stride)
+      line(layer.triangles[i].map(index => layer.vertices[index]));
+    ctx.stroke();
+  } else if (layer.kind === "polygon") {
+    ctx.fillStyle = "#50e0c330";
+    ctx.strokeStyle = "#50e0c3";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    line(layer.vertices, Math.ceil(layer.vertices.length / PREVIEW_LIMIT));
+    ctx.fill();
+    ctx.stroke();
+  } else {
+    const stride = Math.ceil(layer.vertices.length / PREVIEW_LIMIT);
+    ctx.fillStyle = "#50e0c3";
+    for (let i = 0; i < layer.vertices.length; i += stride) {
+      const [x, y] = position(layer.vertices[i]);
+      ctx.fillRect(x - 1, y - 1, 3, 3);
+    }
+  }
+}
+
+function LayerPreview({ layer, frame, t }: Readonly<{ layer: Layer; frame: Frame; t: Translate }>) {
+  const [projection, setProjection] = useState(0);
+  const [a, b] = axesOptions[projection];
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const bounds = useMemo(() => boundsFor(layer, a, b), [layer, a, b]);
+  useEffect(() => {
+    const ctx = canvas.current?.getContext("2d");
+    if (ctx) drawLayer(ctx, layer, a, b, bounds);
+  }, [layer, a, b, bounds]);
+  const nativeGrid = layer.kind === "grid" && (layer.origin === null || layer.step === null);
+  const axisLabels = nativeGrid ? [t("mapColumn"), t("mapRow")] : [frame.axes[a], frame.axes[b]];
+  const count = layer.kind === "grid" ? layer.cells.length :
+    layer.kind === "mesh" ? layer.triangles.length : layer.vertices.length;
+  const sampled = layer.kind !== "grid" && count > PREVIEW_LIMIT;
+  return (
+    <div className={styles.mapPreview}>
+      <div className={styles.mapDetails}>
+        <span>{t("mapSource")} <b>{layer.source_id} / {layer.source_revision}</b></span>
+        <span>{t("mapQualification")} <b>{qualification(t, layer.status)}</b></span>
+        {layer.semantic && <span>{t("mapSemantic")} <b>{layer.semantic}</b></span>}
+        <span>{layer.kind === "grid" ? layer.width + " × " + layer.height :
+          count.toLocaleString() + " " + t(layer.kind === "mesh" ? "mapTriangles" : "mapVertices")}</span>
+      </div>
+      {layer.kind !== "grid" && (
+        <label>{t("mapProjection")}
+          <select aria-label={t("mapProjection")} value={projection} onChange={event => setProjection(Number(event.target.value))}>
+            {axesOptions.map(([x, y], i) => <option key={i} value={i}>{frame.axes[x]} / {frame.axes[y]}</option>)}
+          </select>
+        </label>
+      )}
+      <p>{t("mapHorizontal")} {axisLabels[0]} → · {t("mapVertical")} {axisLabels[1]} ↓
+        {nativeGrid ? " · " + t("mapLocalIndices") : " · " + frame.unit}</p>
+      <canvas ref={canvas} width={WIDTH} height={HEIGHT} className={styles.mapCanvas}
+        data-map-kind={layer.kind} role="img" aria-label={t("mapPreview") + " " + layer.layer_id} />
+      <p data-map-bounds>{axisLabels[0]} [{bounds[0]} … {bounds[2]}] · {axisLabels[1]} [{bounds[1]} … {bounds[3]}]</p>
+      {layer.kind === "grid" && <div className={styles.mapLegend}>
+        {(["mapCellUnknown", "mapCellFree", "mapCellOccupied"] as const).map((label, index) => (
+          <span key={label}><i style={{ background: "rgb(" + gridColors[index].join(",") + ")" }} />{t(label)}</span>
+        ))}
+      </div>}
+      {sampled && <p>{t("mapSampled")}</p>}
+      {nativeGrid && <p>{t("mapGridUncalibrated")}</p>}
+    </div>
+  );
+}
+
+function RevisionView({ summary, request, t }: Readonly<{ summary: Summary; request: Transport["request"]; t: Translate }>) {
+  const [record, setRecord] = useState<MapRecord>();
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [selectedLayer, setSelectedLayer] = useState("");
+  useEffect(() => {
+    const controller = new AbortController();
+    const path = mapPath + "/" + encodeURIComponent(summary.map_id) + "/" + encodeURIComponent(summary.revision);
+    request<MapRecord>(path, { signal: controller.signal, method: "GET", cache: "no-store", redirect: "error" })
+      .then(result => {
+        if (!validRecord(result, summary)) throw new Error("map_document");
+        if (!controller.signal.aborted) setRecord(result);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setFailed(true);
+      });
+    return () => controller.abort();
+  }, [request, summary, attempt]);
+  if (failed) return <div role="alert" className={styles.alert}>
+    {t("mapReadFailed")} <button onClick={() => { setFailed(false); setAttempt(n => n + 1); }}>{t("retry")}</button>
+  </div>;
+  if (!record) return <p role="status">{t("loading")}</p>;
+  const { document: doc } = record;
+  const layer = doc.layers.find(item => item.layer_id === selectedLayer) ?? doc.layers[0];
+  return (
+    <div className={styles.mapPreview}>
+      <div className={styles.mapDetails}>
+        <span>{t("mapRevision")} <b>{doc.map_id} / {doc.revision}</b></span>
+        <span>{t("mapQualification")} <b>{qualification(t, doc.status)}</b></span>
+        <span>{t("mapFrame")} <b>{doc.frame.id}</b></span>
+        <span>{t("mapUnit")} <b>{doc.frame.unit}</b></span>
+        <span>{t("mapHandedness")} <b>{doc.frame.handedness}</b></span>
+        <span>{t("mapAxes")} <b>{doc.frame.axes.join(" / ")}</b></span>
+      </div>
+      <label>{t("mapLayer")}
+        <select aria-label={t("mapLayer")} value={layer.layer_id} onChange={event => setSelectedLayer(event.target.value)}>
+          {doc.layers.map(item => <option key={item.layer_id} value={item.layer_id}>{item.layer_id} · {item.kind}</option>)}
+        </select>
+      </label>
+      <LayerPreview key={layer.layer_id} layer={layer} frame={doc.frame} t={t} />
+    </div>
+  );
+}
+
+function MapCatalog({ request, t }: Readonly<{ request: Transport["request"]; t: Translate }>) {
+  const [maps, setMaps] = useState<Summary[]>();
+  const [selected, setSelected] = useState("");
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  function refresh() {
+    setFailed(false);
+    setMaps(undefined);
+    setAttempt(n => n + 1);
+  }
+  useEffect(() => {
+    const controller = new AbortController();
+    request<{ maps: Summary[] }>(mapPath, { signal: controller.signal, method: "GET", cache: "no-store", redirect: "error" })
+      .then(result => {
+        if (!Array.isArray(result.maps) || !result.maps.every(validSummary)) throw new Error("map_catalog");
+        if (!controller.signal.aborted) setMaps(result.maps);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setFailed(true);
+      });
+    return () => controller.abort();
+  }, [request, attempt]);
+  const current = maps?.find(item => mapKey(item) === selected) ?? maps?.[0];
+  return (
+    <div className={styles.mapPreview}>
+      <div className={styles.bar}>
+        <p>{t("mapLocalOnly")}</p>
+        <button onClick={refresh} disabled={!failed && !maps}><RefreshCw size={16} />{t("mapRefresh")}</button>
+      </div>
+      {failed && <p role="alert">{t("mapReadFailed")}</p>}
+      {!failed && !maps && <p role="status">{t("loading")}</p>}
+      {maps?.length === 0 && <p role="status">{t("mapEmpty")}</p>}
+      {current && <>
+        <label>{t("mapRevision")}
+          <select aria-label={t("mapRevision")} value={mapKey(current)} onChange={event => setSelected(event.target.value)}>
+            {maps?.map(item => <option key={mapKey(item)} value={mapKey(item)}>
+              {item.map_id} / {item.revision} · {qualification(t, item.status)}
+            </option>)}
+          </select>
+        </label>
+        <RevisionView key={mapKey(current)} summary={current} request={request} t={t} />
+      </>}
+    </div>
+  );
+}
+
+export function SpatialMaps({ request, t }: Readonly<{ request: Transport["request"]; t: Translate }>) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details className={styles.sources} onToggle={event => setOpen(event.currentTarget.open)}>
+      <summary><span className={styles.mapTitle}><Map size={18}/>{t("mapTitle")}</span></summary>
+      {open && <MapCatalog request={request} t={t} />}
+    </details>
+  );
+}

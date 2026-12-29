@@ -162,8 +162,42 @@ async function run() {
     const scans = [];
     const previewRequests = [];
     let seq = 0;
+    let mapMode = "empty";
+    let failMapDetail = false;
+    const mapRequests = [];
+    const nativeFrame = { id: "native-grid", unit: "cell", handedness: "unknown", axes: ["image_right", "image_down", "normal"] };
+    const metricFrame = { id: "quest-local", unit: "m", handedness: "left", axes: ["right", "up", "forward"] };
+    const localGrid = { kind: "grid", layer_id: "vacuum-grid", source_id: "h40", source_revision: "s1",
+      frame_id: nativeFrame.id, status: "pending", width: 2, height: 2, origin: null, step: null, cells: [-1, 0, 1, -1] };
+    const baseLayer = { source_id: "quest", source_revision: "s2", frame_id: metricFrame.id, status: "validated" };
+    const mapRecords = [
+      { sha256: "a".repeat(64), document: { schema_version: 1, map_id: "vacuum", revision: "r1",
+        status: "pending", frame: nativeFrame, layers: [localGrid] } },
+      { sha256: "b".repeat(64), document: { schema_version: 1, map_id: "room", revision: "r2",
+        status: "validated", frame: metricFrame, layers: [
+          { ...baseLayer, kind: "polygon", layer_id: "surface", semantic: "floor", vertices: [[-1, 0, -2], [1, 0, -2], [1, 0, 2], [-1, 0, 2]] },
+          { ...baseLayer, kind: "mesh", layer_id: "mesh", vertices: [[0, 0, 0], [1, 0, 0], [0, 1, 0]], triangles: [[0, 1, 2]] },
+          { ...baseLayer, kind: "pointcloud", layer_id: "cloud", vertices: [[0, 0, 0], [1, 1, 1]] },
+          { ...baseLayer, kind: "points", layer_id: "samples", vertices: [[0, 0, 0]] },
+          { ...baseLayer, kind: "grid", layer_id: "registered-grid", width: 2, height: 2, origin: [-1, -2], step: 0.1, cells: [0, 1, -1, 0] },
+        ] } },
+    ];
+    const mapSummaries = mapRecords.map(({ sha256, document: { layers, schema_version, ...doc } }) =>
+      ({ ...doc, sha256, layer_count: layers.length }));
     await page.route("**/*", async (route) => {
       const req = route.request();
+      if (!origin && req.url().startsWith(base + "/api/vision/v1/maps")) {
+        assert.equal(req.method(), "GET", "map browser must be read-only");
+        mapRequests.push(req.url());
+        if (req.url() === base + "/api/vision/v1/maps") {
+          if (mapMode === "failed") return route.fulfill({ status: 503 });
+          return route.fulfill({ json: { maps: mapMode === "empty" ? [] : mapSummaries } });
+        }
+        const record = mapRecords.find(({ document }) =>
+          req.url() === base + "/api/vision/v1/maps/" + document.map_id + "/" + document.revision);
+        if (!record || failMapDetail) return route.fulfill({ status: 403 });
+        return route.fulfill({ json: record });
+      }
       if (!origin && req.url() === base + "/api/vision/v1/live-profile") {
         assert.equal(req.method(), "PUT");
         const { source, profile } = req.postDataJSON();
@@ -554,6 +588,49 @@ async function run() {
       await click("Odśwież kamery");
       await pairedRefresh;
       await page.getByRole("heading", { name: "Aktywne podglądy · 7" }).waitFor();
+      assert.equal(mapRequests.length, 0, "maps are fetched only on demand");
+      await page.getByText("Mapy przestrzeni", { exact: true }).click();
+      await page.getByText("Brak zapisanych map.", { exact: true }).waitFor();
+      assert.equal(await page.locator("[data-live] img").count(), 7);
+      mapMode = "failed";
+      await click("Odśwież mapy");
+      await page.getByText("Nie udało się odczytać mapy.", { exact: false }).waitFor();
+      mapMode = "ready";
+      await click("Odśwież mapy");
+      await page.locator("canvas[data-map-kind=grid]").waitFor();
+      await page.getByText("Brak kompletnego przeliczenia indeksów", { exact: false }).waitFor();
+      assert.equal(await page.locator("[data-map-bounds]").textContent(), "kolumna [0 … 2] · wiersz [0 … 2]");
+      await page.getByText("oczekuje na kwalifikację", { exact: true }).first().waitFor();
+      await page.getByLabel("Rewizja").selectOption({ label: "room / r2 · zweryfikowana" });
+      await page.locator("canvas[data-map-kind=polygon]").waitFor();
+      await page.getByLabel("Rzut 2D").selectOption({ label: "right / forward" });
+      assert.equal(await page.locator("[data-map-bounds]").textContent(), "right [-1 … 1] · forward [-2 … 2]");
+      await page.getByText("quest-local", { exact: true }).waitFor();
+      await page.getByText("m", { exact: true }).first().waitFor();
+      for (const [layerId, kind] of [["mesh", "mesh"], ["cloud", "pointcloud"], ["samples", "points"], ["registered-grid", "grid"]]) {
+        await page.getByLabel("Warstwa", { exact: true }).selectOption(layerId);
+        const canvas = page.locator("canvas[data-map-kind=" + kind + "]");
+        await canvas.waitFor();
+        await page.waitForFunction(kind =>
+          document.querySelector("canvas[data-map-kind=" + kind + "]")
+            .getContext("2d").getImageData(0, 0, 640, 400).data.some((value, i) => i % 4 === 3 && value > 0), kind);
+      }
+      assert.equal(await page.locator("[data-map-bounds]").textContent(), "right [-1 … -0.8] · up [-2 … -1.8]");
+      failMapDetail = true;
+      await page.getByLabel("Rewizja").selectOption({ label: "vacuum / r1 · oczekuje na kwalifikację" });
+      await page.getByText("Nie udało się odczytać mapy.", { exact: false }).waitFor();
+      assert.equal(await page.locator("canvas[data-map-kind]").count(), 0);
+      failMapDetail = false;
+      await click("Ponów");
+      await page.locator("canvas[data-map-kind=grid]").waitFor();
+      assert.equal(await page.locator("[data-live] img").count(), 7);
+      await page.setViewportSize({ width: 375, height: 800 });
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "mobile map overflow");
+      await page.getByText("Mapy przestrzeni", { exact: true }).click();
+      await page.locator("canvas[data-map-kind]").waitFor({ state: "detached" });
+      assert.equal(await page.locator("[data-live] img").count(), 7);
+      assert(mapRequests.every(path => !path.endsWith("/active")));
+      console.log("Spatial maps OK: read-only catalogue, five layer kinds, native axes and indices, detail retry, mobile, unchanged camera wall");
       await page.setViewportSize({ width: 375, height: 800 });
       assert(
         await page.evaluate(

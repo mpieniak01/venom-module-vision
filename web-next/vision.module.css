@@ -670,3 +670,59 @@
     justify-content: center;
   }
 }
+
+.mapTitle,
+.mapLegend,
+.mapDetails {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+.mapTitle {
+  color: var(--ink);
+  font-size: 15px;
+}
+.mapPreview {
+  display: grid;
+  gap: 12px;
+}
+.mapPreview > .bar {
+  margin-top: 12px;
+}
+.mapPreview label {
+  align-items: center;
+}
+.mapPreview select {
+  max-width: 100%;
+}
+.mapDetails,
+.mapLegend {
+  color: var(--text);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.mapDetails b {
+  color: var(--ink);
+  font-weight: 500;
+}
+.mapCanvas {
+  width: min(100%, 640px);
+  height: auto;
+  display: block;
+  background: #071420;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  justify-self: center;
+}
+.mapLegend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.mapLegend i {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  flex: none;
+}
