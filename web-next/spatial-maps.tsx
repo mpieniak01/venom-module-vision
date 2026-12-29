@@ -4,7 +4,7 @@ import { api, type Transport } from "./stream";
 import { type Translate } from "./messages";
 import styles from "./vision.module.css";
 import { OrbitPreview } from "./spatial-orbit";
-import { SpatialScans, type MapRef } from "./spatial-scans";
+import { SpatialScans, type MapRef, type ScanPose } from "./spatial-scans";
 import { SpatialRegistration } from "./spatial-registration";
 
 type Status = "pending" | "validated" | "invalid";
@@ -15,7 +15,7 @@ export type Frame = {
   handedness: "left" | "right" | "unknown";
   axes: [string, string, string];
 };
-type Summary = {
+export type Summary = {
   map_id: string;
   revision: string;
   sha256: string;
@@ -32,7 +32,7 @@ export type Layer = {
   semantic?: string | null;
 } & (
   | { kind: "grid"; width: number; height: number; origin: [number, number] | null;
-      step: number | null; cells: number[] }
+      step: number | null; cells: number[]; raw_cells_base64?: string | null; legend?: Record<string, string> | null }
   | { kind: "polygon" | "points" | "pointcloud"; vertices: Point[] }
   | { kind: "mesh"; vertices: Point[]; triangles: Point[] }
 );
@@ -79,10 +79,20 @@ function validFrame(frame: Frame) {
   return basis.every(Boolean) && new Set(basis).size === 3;
 }
 
-function validSummary(item: Summary) {
+export function validSummary(item: Summary) {
   return validIdentifier(item.map_id) && validIdentifier(item.revision) &&
     typeof item.sha256 === "string" && /^[a-f0-9]{64}$/.test(item.sha256) && statusValues.includes(item.status) &&
     validFrame(item.frame) && Number.isInteger(item.layer_count) && item.layer_count >= 1 && item.layer_count <= 512;
+}
+
+function rawCells(layer: Extract<Layer, {kind: "grid"}>): Uint8Array | undefined {
+  const raw = layer.raw_cells_base64;
+  if (typeof raw !== "string" || raw.length > 4 * Math.ceil(layer.cells.length / 3)) return;
+  try {
+    const bytes = atob(raw);
+    if (bytes.length !== layer.cells.length) return;
+    return Uint8Array.from(bytes, value => value.charCodeAt(0));
+  } catch { return; }
 }
 
 function validLayer(layer: Layer, frame: Frame) {
@@ -162,9 +172,11 @@ function boundsFor(layer: Layer, a: number, b: number): Bounds {
 }
 
 const gridColors = [[78, 93, 109], [179, 212, 204], [248, 154, 105]];
+const rawColors = Array.from({length: 256}, (_, value) => value === 0 ? [78, 93, 109] :
+  [56 + value * 131 % 192, 56 + value * 73 % 192, 56 + value * 197 % 192]);
 
 function drawGrid(ctx: CanvasRenderingContext2D, layer: Extract<Layer, {kind: "grid"}>,
-  x: number, y: number, width: number, height: number) {
+  x: number, y: number, width: number, height: number, raw?: Uint8Array) {
   const raster = document.createElement("canvas");
   raster.width = layer.width;
   raster.height = layer.height;
@@ -172,7 +184,7 @@ function drawGrid(ctx: CanvasRenderingContext2D, layer: Extract<Layer, {kind: "g
   if (!pixels) return;
   const image = pixels.createImageData(layer.width, layer.height);
   layer.cells.forEach((value, i) => {
-    const rgb = gridColors[value + 1];
+    const rgb = raw ? rawColors[raw[i]] : gridColors[value + 1];
     const offset = i * 4;
     image.data[offset] = rgb[0];
     image.data[offset + 1] = rgb[1];
@@ -185,7 +197,7 @@ function drawGrid(ctx: CanvasRenderingContext2D, layer: Extract<Layer, {kind: "g
 }
 
 function drawLayer(ctx: CanvasRenderingContext2D, layer: Layer, a: number, b: number,
-  bounds: Bounds) {
+  bounds: Bounds, raw?: Uint8Array) {
   ctx.clearRect(0, 0, WIDTH, HEIGHT);
   if (layer.kind === "grid") {
     // The raster's aspect ratio comes from its dimensions, even when adding a
@@ -193,7 +205,7 @@ function drawLayer(ctx: CanvasRenderingContext2D, layer: Layer, a: number, b: nu
     const scale = Math.min((WIDTH - 2 * PAD) / layer.width, (HEIGHT - 2 * PAD) / layer.height);
     const width = layer.width * scale;
     const height = layer.height * scale;
-    drawGrid(ctx, layer, (WIDTH - width) / 2, (HEIGHT - height) / 2, width, height);
+    drawGrid(ctx, layer, (WIDTH - width) / 2, (HEIGHT - height) / 2, width, height, raw);
     return;
   }
   const [minX, minY, maxX, maxY] = bounds;
@@ -240,13 +252,16 @@ function drawLayer(ctx: CanvasRenderingContext2D, layer: Layer, a: number, b: nu
 
 function LayerPreview({ layer, frame, t }: Readonly<{ layer: Layer; frame: Frame; t: Translate }>) {
   const [projection, setProjection] = useState(0);
+  const [showRaw, setShowRaw] = useState(false);
+  const raw = useMemo(() => layer.kind === "grid" ? rawCells(layer) : undefined, [layer]);
+  const codes = useMemo(() => showRaw && raw ? Array.from(new Set(raw)).sort((a, b) => a - b) : [], [showRaw, raw]);
   const [a, b] = axesOptions[projection];
   const canvas = useRef<HTMLCanvasElement>(null);
   const bounds = useMemo(() => boundsFor(layer, a, b), [layer, a, b]);
   useEffect(() => {
     const ctx = canvas.current?.getContext("2d");
-    if (ctx) drawLayer(ctx, layer, a, b, bounds);
-  }, [layer, a, b, bounds]);
+    if (ctx) drawLayer(ctx, layer, a, b, bounds, showRaw ? raw : undefined);
+  }, [layer, a, b, bounds, showRaw, raw]);
   const nativeGrid = layer.kind === "grid" && (layer.origin === null || layer.step === null);
   const axisLabels = nativeGrid ? [t("mapColumn"), t("mapRow")] : [frame.axes[a], frame.axes[b]];
   const count = layer.kind === "grid" ? layer.cells.length :
@@ -273,7 +288,16 @@ function LayerPreview({ layer, frame, t }: Readonly<{ layer: Layer; frame: Frame
       <canvas ref={canvas} width={WIDTH} height={HEIGHT} className={styles.mapCanvas}
         data-map-kind={layer.kind} role="img" aria-label={t("mapPreview") + " " + layer.layer_id} />
       <p data-map-bounds>{axisLabels[0]} [{bounds[0]} … {bounds[2]}] · {axisLabels[1]} [{bounds[1]} … {bounds[3]}]</p>
-      {layer.kind === "grid" && <div className={styles.mapLegend}>
+      {raw && <div className={styles.scanActions}>
+        <button aria-pressed={!showRaw} onClick={() => setShowRaw(false)}>{t("mapNormalized")}</button>
+        <button aria-pressed={showRaw} onClick={() => setShowRaw(true)}>{t("mapRawCodes")}</button>
+      </div>}
+      {showRaw && layer.kind === "grid" && raw && <>
+        <p>{t("mapRawHelp")}</p>
+        <div className={styles.mapLegend}>{codes.map(code => <span key={code}><i style={{ background: "rgb(" + rawColors[code].join(",") + ")" }} />
+          {code}{typeof layer.legend?.[String(code)] === "string" && " · " + layer.legend[String(code)]}</span>)}</div>
+      </>}
+      {layer.kind === "grid" && !(showRaw && raw) && <div className={styles.mapLegend}>
         {(["mapCellUnknown", "mapCellFree", "mapCellOccupied"] as const).map((label, index) => (
           <span key={label}><i style={{ background: "rgb(" + gridColors[index].join(",") + ")" }} />{t(label)}</span>
         ))}
@@ -284,7 +308,9 @@ function LayerPreview({ layer, frame, t }: Readonly<{ layer: Layer; frame: Frame
   );
 }
 
-function RevisionView({ summary, request, t }: Readonly<{ summary: Summary; request: Transport["request"]; t: Translate }>) {
+function RevisionView({ summary, staged, request, t, pose }: Readonly<{
+  summary?: Summary; staged?: { url: string; ref: MapRef }; pose?: ScanPose; request: Transport["request"]; t: Translate;
+}>) {
   const [result, setResult] = useState<ReadResult<MapRecord>>();
   const [attempt, setAttempt] = useState(0);
   const current = result?.request === request && result.attempt === attempt ? result : undefined;
@@ -294,17 +320,20 @@ function RevisionView({ summary, request, t }: Readonly<{ summary: Summary; requ
   const geometry = useMemo(() => record?.document.layers.filter(layer => layer.kind !== "grid") ?? [], [record]);
   useEffect(() => {
     const controller = new AbortController();
-    const path = mapPath + "/" + encodeURIComponent(summary.map_id) + "/" + encodeURIComponent(summary.revision);
+    const path = staged?.url ?? (summary && mapPath + "/" + encodeURIComponent(summary.map_id) + "/" + encodeURIComponent(summary.revision));
+    if (!path) return;
     request<MapRecord>(path, { signal: controller.signal, method: "GET", cache: "no-store", redirect: "error" })
       .then(result => {
-        if (!validRecord(result, summary)) throw new Error("map_document");
+        const expected = summary ?? (staged && { ...staged.ref, frame: result.document.frame,
+          status: result.document.status, layer_count: result.document.layers.length });
+        if (!expected || !validSummary(expected) || !validRecord(result, expected)) throw new Error("map_document");
         if (!controller.signal.aborted) setResult({ request, attempt, failed: false, value: result });
       })
       .catch(() => {
         if (!controller.signal.aborted) setResult({ request, attempt, failed: true });
       });
     return () => controller.abort();
-  }, [request, summary, attempt]);
+  }, [request, summary, staged, attempt]);
   if (current?.failed) return <div role="alert" className={styles.alert}>
     {t("mapReadFailed")} <button onClick={() => setAttempt(n => n + 1)}>{t("retry")}</button>
   </div>;
@@ -327,7 +356,7 @@ function RevisionView({ summary, request, t }: Readonly<{ summary: Summary; requ
         <button aria-pressed={view3D} disabled={!geometry.length} onClick={() => setView3D(true)}>{t("mapView3D")}</button>
       </div>
       {geometry.length === 0 && <p>{t("mapNo3D")}</p>}
-      {view3D ? <OrbitPreview layers={geometry} frame={doc.frame} t={t} /> : <>
+      {view3D ? <OrbitPreview layers={geometry} frame={doc.frame} t={t} pose={pose} /> : <>
       <label>{t("mapLayer")}
         <select aria-label={t("mapLayer")} value={layer.layer_id} onChange={event => setSelectedLayer(event.target.value)}>
           {doc.layers.map(item => <option key={item.layer_id} value={item.layer_id}>{item.layer_id} · {item.kind}</option>)}
@@ -337,6 +366,14 @@ function RevisionView({ summary, request, t }: Readonly<{ summary: Summary; requ
       </>}
     </div>
   );
+}
+
+function StagedPreview({ url, refValue, request, t, pose }: Readonly<{
+  url: string; refValue: MapRef; pose?: ScanPose; request: Transport["request"]; t: Translate;
+}>) {
+  const {map_id, revision, sha256} = refValue;
+  const staged = useMemo(() => ({url, ref: {map_id, revision, sha256}}), [url, map_id, revision, sha256]);
+  return <RevisionView staged={staged} request={request} t={t} pose={pose} />;
 }
 
 function MapCatalog({ request, t, initialSelection }: Readonly<{ request: Transport["request"]; t: Translate; initialSelection: string }>) {
@@ -400,8 +437,9 @@ export function SpatialMaps({ request, uuid, t }: Readonly<Transport & { t: Tran
           <button aria-pressed={tab === "registration"} onClick={() => setTab("registration")}>{t("registrationTitle")}</button>
         </nav>
         {tab === "maps" && <MapCatalog request={request} t={t} initialSelection={selection} />}
-        {tab === "scans" && <SpatialScans request={request} uuid={uuid} t={t} onOpenMap={openMap} />}
-        {tab === "registration" && <SpatialRegistration request={request} t={t} />}
+        {tab === "scans" && <SpatialScans request={request} uuid={uuid} t={t} onOpenMap={openMap}
+          renderPreview={(url, ref, pose) => <StagedPreview key={ref.sha256} url={url} refValue={ref} request={request} t={t} pose={pose} />} />}
+        {tab === "registration" && <SpatialRegistration request={request} t={t} validateMap={validSummary} renderMap={summary => <RevisionView key={summary.sha256} summary={summary} request={request} t={t} />} />}
       </>}
     </details>
   );
