@@ -8,6 +8,7 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
+
 from venom_module_vision.api import maps, routes
 from venom_module_vision.map_catalog import CatalogError, MapCatalog
 from venom_module_vision.spatial_map import MapDocument, decode_map
