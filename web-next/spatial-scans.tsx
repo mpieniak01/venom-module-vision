@@ -6,6 +6,7 @@ import styles from "./vision.module.css";
 const path = api + "/scans";
 const sourceIds = ["h40", "quest", "usb"] as const;
 type SourceId = typeof sourceIds[number];
+export type ScanPose = { frame_id?: string; tracking: string; kind?: string; position_m?: number[]; orientation?: number[] };
 export type MapRef = { map_id: string; revision: string; sha256: string };
 type Stage = "waiting" | "unavailable" | "failed" | "ready" | "published";
 type SessionState = "open" | "finalizing" | "finished" | "cancelled";
@@ -14,10 +15,17 @@ type Source = {
   map: MapRef | null; input_map: MapRef | null;
   layer_count: number | null; sample_count: number | null; point_count: number | null;
   input_kind: "map" | "reconstruction" | "evidence"; capture_available: boolean;
+  contribution?: "geometry" | "observation";
+  capabilities?: string[];
+  capture_status?: string;
+  progress?: { seq: number; status: string; accepted_count?: number; rejected_count?: number;
+    frame_id?: string; reason?: string; pose?: Omit<ScanPose, "frame_id"> };
+  transfer?: { received_bytes: number; next_seq: number; expires_ms?: number };
+  evidence?: { observations: unknown[] } | null;
 };
 type Session = {
   schema_version: 1; session_id: string; label: string; status: SessionState;
-  created_ms: number; updated_ms: number; sources: Source[];
+  created_ms: number; updated_ms: number; sources: Source[]; building_id?: string | null; level_id?: string | null;
 };
 type Request = Transport["request"];
 type Message = Parameters<Translate>[0];
@@ -39,7 +47,9 @@ function validSession(session: Session): boolean {
       && validRef(source.map) && validRef(source.input_map)
       && [source.layer_count, source.sample_count, source.point_count].every(count => count === null || (Number.isSafeInteger(count) && count >= 0))
       && typeof source.capture_available === "boolean" && (source.error === null || typeof source.error === "string")
-      && (source.source === "usb" ? ["reconstruction", "evidence"].includes(source.input_kind) : source.input_kind === "map")));
+      && (source.input_kind === (source.source === "usb" ? "reconstruction" : "map")
+        || (source.input_kind === "evidence" && source.contribution === "observation"))
+      && (source.capabilities === undefined || (Array.isArray(source.capabilities) && source.capabilities.every(item => typeof item === "string")))));
 }
 const sessionPath = (id: string) => path + "/" + encodeURIComponent(id);
 const read = (signal: AbortSignal): RequestInit => ({ method: "GET", signal, cache: "no-store", redirect: "error" });
@@ -58,11 +68,21 @@ function errorMessage(error: unknown): Message {
 type Mutate = (operation: (signal: AbortSignal) => Promise<Session>, id?: string) => Promise<boolean>;
 type Device = { entity_id: string; name: string };
 
-function SourceEditor({ session, source, request, mutate, busy, onOpenMap, t }: Readonly<{
+function SourceEditor({ session, source, request, mutate, busy, onOpenMap, onPreview, t }: Readonly<{
   session: Session; source: Source; request: Request; mutate: Mutate; busy: boolean;
-  onOpenMap: (ref: MapRef) => void; t: Translate;
+  onOpenMap: (ref: MapRef) => void; onPreview: (source: SourceId) => void; t: Translate;
 }>) {
   const [file, setFile] = useState<File>();
+  const [pairing, setPairing] = useState<{ token: string; expires_ms: number }>();
+  const [pairingError, setPairingError] = useState(false);
+  const [pairingBusy, setPairingBusy] = useState(false);
+  const pairingController = useRef<AbortController | null>(null);
+  useEffect(() => () => pairingController.current?.abort(), []);
+  useEffect(() => {
+    if (!pairing) return;
+    const timeout = setTimeout(() => setPairing(undefined), Math.max(0, pairing.expires_ms - Date.now()));
+    return () => clearTimeout(timeout);
+  }, [pairing]);
   const [fileError, setFileError] = useState(false);
   const [devices, setDevices] = useState<Device[]>();
   const [deviceId, setDeviceId] = useState("");
@@ -73,11 +93,24 @@ function SourceEditor({ session, source, request, mutate, busy, onOpenMap, t }: 
   const editable = session.status === "open";
   const url = sessionPath(session.session_id);
   const mapUploadUrl = url + "/map?source=" + source.source;
+  async function pairQuest() {
+    pairingController.current?.abort();
+    const current = new AbortController();
+    pairingController.current = current;
+    setPairingBusy(true); setPairingError(false); setPairing(undefined);
+    try {
+      const result = await request<{ token: string; expires_ms: number }>(url + "/transfer-token",
+        post(current.signal, JSON.stringify({ source: source.source })));
+      if (typeof result.token !== "string" || !Number.isFinite(result.expires_ms) || result.expires_ms <= Date.now()) throw Error("token");
+      if (!current.signal.aborted) setPairing(result);
+    } catch { if (!current.signal.aborted) setPairingError(true); }
+    finally { if (!current.signal.aborted) setPairingBusy(false); }
+  }
   const uploadPath = source.input_kind === "reconstruction" ? url + "/reconstruction" : mapUploadUrl;
   const maxBytes = (source.input_kind === "reconstruction" ? 128 : 32) * 1024 * 1024;
   const contentType = source.input_kind === "reconstruction" ? "application/x-ndjson" : "application/json";
   function upload() {
-    if (source.input_kind === "evidence" || !file || !file.size || file.size > maxBytes) { setFileError(true); return; }
+    if (!file || !file.size || file.size > maxBytes) { setFileError(true); return; }
     void mutate(signal => request<Session>(uploadPath, post(signal, file, contentType)), session.session_id);
   }
   async function loadDevices() {
@@ -109,18 +142,39 @@ function SourceEditor({ session, source, request, mutate, busy, onOpenMap, t }: 
   return <section className={styles.scanSource} data-scan-source={source.source}>
     <h3>{t(sourceLabels[source.source])}</h3>
     <p data-scan-stage={source.status}>{t(stages[source.status])}</p>
+    {source.contribution && <p>{t(source.contribution === "observation" ? "scanObservation" : "scanGeometry")}</p>}
+    {source.capture_status && <p data-capture-status={source.capture_status}>{t("scanCaptureStatus")} <b>{source.capture_status}</b></p>}
     <div className={styles.mapDetails}>
+      {Number.isSafeInteger(source.progress?.accepted_count) && <span>{t("scanAccepted")} <b>{source.progress?.accepted_count}</b></span>}
+      {Number.isSafeInteger(source.progress?.rejected_count) && <span>{t("scanRejected")} <b>{source.progress?.rejected_count}</b></span>}
+      {Number.isSafeInteger(source.transfer?.received_bytes) && <span>{t("scanTransferBytes")} <b>{source.transfer?.received_bytes}</b></span>}
+      {Array.isArray(source.evidence?.observations) && <span>{t("scanObservation")} <b>{source.evidence.observations.length}</b></span>}
       {source.layer_count !== null && <span>{t("scanInputLayers")} <b>{source.layer_count}</b></span>}
       {source.sample_count !== null && <span>{t("scanSamples")} <b>{source.sample_count}</b></span>}
       {source.point_count !== null && <span>{t("scanPoints")} <b>{source.point_count}</b></span>}
       {(source.status === "ready" || source.status === "published") && <span>{t("scanCoverageUnknown")}</span>}
       {source.input_map && <span>{t("mapRevision")} <b>{source.input_map.map_id} / {source.input_map.revision}</b></span>}
     </div>
+    {source.progress?.reason && <p>{source.progress.reason}</p>}
+    {source.progress?.pose?.tracking && <p>{t("scanTracking")} <b>{source.progress.pose.tracking}</b>
+      {source.progress.pose.tracking === "tracked" && Array.isArray(source.progress.pose.position_m) &&
+        source.progress.pose.position_m.length === 3 && source.progress.pose.position_m.every(Number.isFinite) &&
+        <span> · {source.progress.frame_id} · {source.progress.pose.position_m.map(value => value.toFixed(2)).join(", ")} m</span>}</p>}
     {source.error && source.status === "failed" && <p role="alert">{t("scanRejectedError")}</p>}
-    {editable && source.input_kind === "evidence" && <p>{t("scanUsbObservationHelp")}</p>}
-    {editable && source.input_kind !== "evidence" && <>
-      {source.source === "quest" && <p>{t("scanQuestHelp")}</p>}
-      {source.source === "usb" && <p>{t("scanUsbHelp")}</p>}
+    {editable && <>
+      {source.source === "quest" && <>
+        <p>{t("scanQuestHelp")}</p>
+        {source.capabilities?.includes("chunk_transfer") && <>
+          <a href={"/xr?session=" + encodeURIComponent(session.session_id)}>{t("scanOpenXR")}</a>
+          <div className={styles.scanActions}>
+            <button disabled={busy || pairingBusy} onClick={() => void pairQuest()}>{t("scanPair")}</button>
+            {pairing && <label>{t("scanPairToken")} <input readOnly value={pairing.token} onFocus={event => event.target.select()} /></label>}
+          </div>
+          {pairing && <p>{t("scanPairUntil")} {new Date(pairing.expires_ms).toLocaleTimeString()}</p>}
+          {pairingError && <p role="alert">{t("scanActionError")}</p>}
+        </>}
+      </>}
+      {source.source === "usb" && <p>{t(source.contribution === "observation" ? "scanUsbObservationHelp" : "scanUsbHelp")}</p>}
       {source.source === "h40" && <>
         <button disabled={busy || loadingDevices} onClick={() => void loadDevices()}>{t("scanChooseVacuum")}</button>
         {deviceError && <p role="alert">{t("scanH40Error")}</p>}
@@ -134,21 +188,27 @@ function SourceEditor({ session, source, request, mutate, busy, onOpenMap, t }: 
       <button disabled={busy || !source.capture_available} onClick={() => void mutate(signal => request<Session>(
         url + "/capture", post(signal, JSON.stringify({ source: source.source }))), session.session_id)}>{t("scanCapture")}</button>
       {!source.capture_available && <p>{t("scanUnavailable")}</p>}
-      <label className={styles.scanFile}>{t(source.input_kind === "reconstruction" ? "scanManualReconstruction" : "scanManualMap")}
+      {source.input_kind !== "evidence" && <><label className={styles.scanFile}>{t(source.input_kind === "reconstruction" ? "scanManualReconstruction" : "scanManualMap")}
         <input type="file" accept={source.input_kind === "reconstruction" ? ".jsonl,.ndjson,application/x-ndjson" : ".json,application/json"}
           disabled={busy} onChange={event => { setFile(event.target.files?.[0]); setFileError(false); }} />
       </label>
       {fileError && <p role="alert">{t("scanFileSize")}</p>}
-      <button disabled={busy || !file} onClick={upload}>{t("scanUpload")}</button>
+      <button disabled={busy || !file} onClick={upload}>{t("scanUpload")}</button></>}
     </>}
+    {source.map && source.status === "ready" && source.capabilities?.includes("map_upload") && <button onClick={() => onPreview(source.source)}>{t("scanPreview")}</button>}
     {source.status === "published" && source.map && <button onClick={() => onOpenMap(source.map!)}>{t("scanOpenMap")}</button>}
   </section>;
 }
 
-export function SpatialScans({ request, uuid, t, onOpenMap }: Readonly<{
+export function SpatialScans({ request, uuid, t, onOpenMap, renderPreview }: Readonly<{
   request: Request; uuid: Transport["uuid"]; t: Translate; onOpenMap: (ref: MapRef) => void;
+  renderPreview?: (url: string, ref: MapRef, pose?: ScanPose) => React.ReactNode;
 }>) {
   const [label, setLabel] = useState("");
+  const [building, setBuilding] = useState("");
+  const [level, setLevel] = useState("");
+  const [usbContribution, setUsbContribution] = useState<"geometry" | "observation">("geometry");
+  const [preview, setPreview] = useState<{ id: string; source: SourceId }>();
   const [selectedSources, setSelectedSources] = useState<SourceId[]>([]);
   const [draftId, setDraftId] = useState("");
   const [sessions, setSessions] = useState<{ request: Request; value?: Session[]; failed?: boolean }>();
@@ -177,13 +237,28 @@ export function SpatialScans({ request, uuid, t, onOpenMap }: Readonly<{
   useEffect(() => {
     if (!selectedId) return;
     const controller = new AbortController();
-    request<Session>(sessionPath(selectedId), read(controller.signal)).then(result => {
-      if (!validSession(result) || result.session_id !== selectedId) throw new Error("scan_session");
-      if (!controller.signal.aborted) setDetail({ request, id: selectedId, value: result });
-    }).catch(() => {
-      if (!controller.signal.aborted) setDetail({ request, id: selectedId, failed: true });
-    });
-    return () => controller.abort();
+    let timer: ReturnType<typeof setTimeout>;
+    async function refresh() {
+      if (!controller.signal.aborted && !operation.current && !document.hidden) {
+        try {
+          const result = await request<Session>(sessionPath(selectedId!), read(controller.signal));
+          if (!validSession(result) || result.session_id !== selectedId) throw new Error("scan_session");
+          if (!controller.signal.aborted && !operation.current) setDetail(previous => {
+            if (previous?.request === request && previous.id === selectedId && previous.value &&
+                previous.value.updated_ms > result.updated_ms) return previous;
+            return { request, id: selectedId!, value: result };
+          });
+          if (result.status === "finished" || result.status === "cancelled") return;
+        } catch {
+          if (!controller.signal.aborted) setDetail(previous =>
+            previous?.request === request && previous.id === selectedId
+              ? { ...previous, failed: true } : { request, id: selectedId!, failed: true });
+        }
+      }
+      if (!controller.signal.aborted) timer = setTimeout(() => void refresh(), 2500);
+    }
+    void refresh();
+    return () => { controller.abort(); clearTimeout(timer); };
   }, [request, selectedId, epoch]);
   useEffect(() => () => { operation.current?.abort(); operation.current = null; }, [request]);
   const mutate: Mutate = async (execute, id) => {
@@ -217,19 +292,25 @@ export function SpatialScans({ request, uuid, t, onOpenMap }: Readonly<{
     setDraftId(id);
     if (await mutate(signal => request<Session>(path, post(signal, JSON.stringify({
       session_id: id, label: label.trim(), sources: selectedSources,
-    }))), id)) { setLabel(""); setSelectedSources([]); setDraftId(""); setConfirm(""); }
+      ...(building.trim() && { building_id: building.trim() }),
+      ...(level.trim() && { level_id: level.trim() }),
+      ...(selectedSources.includes("usb") && usbContribution === "observation" && { contributions: { usb: "observation" } }),
+    }))), id)) { setLabel(""); setBuilding(""); setLevel(""); setUsbContribution("geometry"); setSelectedSources([]); setDraftId(""); setConfirm(""); }
   }
   function sessionAction(command: "finish" | "cancel") {
     if (!session) return;
     setConfirm("");
     void mutate(signal => request<Session>(sessionPath(session.session_id) + "/" + command, post(signal)), session.session_id);
   }
+  const previewSource = session?.session_id === preview?.id ? session?.sources.find(source => source.source === preview?.source) : undefined;
   return <div className={styles.scanPane}>
     <p>{t("scanIntro")}</p>
     <section className={styles.scanSource}>
       <h3>{t("scanNew")}</h3>
       <label>{t("scanLabel")} <input value={label} maxLength={128} disabled={busy}
         onChange={event => { setLabel(event.target.value); setDraftId(""); }} /></label>
+      <label>{t("scanBuilding")} <input value={building} maxLength={128} disabled={busy} onChange={event => { setBuilding(event.target.value); setDraftId(""); }} /></label>
+      <label>{t("scanLevel")} <input value={level} maxLength={128} disabled={busy} onChange={event => { setLevel(event.target.value); setDraftId(""); }} /></label>
       <fieldset className={styles.scanChoices}><legend>{t("scanSources")}</legend>
         {sourceIds.map(source => <label key={source}>
           <input type="checkbox" checked={selectedSources.includes(source)} disabled={busy} onChange={event => {
@@ -238,6 +319,9 @@ export function SpatialScans({ request, uuid, t, onOpenMap }: Readonly<{
           }} />{t(sourceLabels[source])}
         </label>)}
       </fieldset>
+      {selectedSources.includes("usb") && <label>{t("scanContribution")} <select value={usbContribution} disabled={busy} onChange={event => {
+        setUsbContribution(event.target.value === "observation" ? "observation" : "geometry"); setDraftId("");
+      }}><option value="geometry">{t("scanGeometry")}</option><option value="observation">{t("scanObservation")}</option></select></label>}
       <p>{t("scanRobots")}</p>
       <button disabled={busy || !label.trim() || !selectedSources.length} onClick={() => void create()}>{t("scanCreate")}</button>
     </section>
@@ -259,8 +343,16 @@ export function SpatialScans({ request, uuid, t, onOpenMap }: Readonly<{
     {current?.failed && <p role="alert">{t("scanReadError")}</p>}
     {session && <section className={styles.scanPane} data-scan-session={session.status}>
       <div className={styles.scanActions}><h3>{session.label}</h3><span>{t(states[session.status])}</span></div>
+      {(session.building_id || session.level_id) && <div className={styles.mapDetails}><span>{t("scanBuilding")} {session.building_id}</span><span>{t("scanLevel")} {session.level_id}</span></div>}
+      <div className={styles.scanWorkspace}><div className={styles.scanPane}>
       {session.sources.map(source => <SourceEditor key={session.session_id + source.source} session={session}
-        source={source} request={request} mutate={mutate} busy={Boolean(busy)} onOpenMap={onOpenMap} t={t} />)}
+        source={source} request={request} mutate={mutate} busy={Boolean(busy)} onOpenMap={onOpenMap} onPreview={source => setPreview({ id: session.session_id, source })} t={t} />)}
+      </div>
+      {previewSource?.map && previewSource.status === "ready" && renderPreview &&
+        <section className={styles.scanPreviewPanel}><h3>{t("scanPreview")} · {t(sourceLabels[previewSource.source])}</h3>
+          {renderPreview(sessionPath(session.session_id) + "/preview?source=" + previewSource.source, previewSource.map, previewSource.progress?.pose && { ...previewSource.progress.pose, frame_id: previewSource.progress.frame_id })}
+        </section>}
+      </div>
       {session.status === "open" && !session.sources.every(source => source.status === "ready") && <p>{t("scanNeedSources")}</p>}
       {blocked && <p role="alert">{t("scanPublicationConflict")}</p>}
       {(session.status === "open" || blocked) && <div className={styles.scanActions}>
