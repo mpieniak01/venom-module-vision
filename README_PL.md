@@ -50,7 +50,7 @@ oddzielone według źródła, sesji, profilu i kanału analizy. Nakładki i regu
 Smart Life nadal korzystają z bieżących detekcji. Szczegóły w
 [kontrakcie API W1](docs/motion.md#http-contract).
 
-Badania offline nad porównywaniem obrazu między kamerami opisano w dokumentach [V20 – widoczne maski i dowody z pierwszego planu](docs/V20_PARTIAL_EVIDENCE.md), [V19 – odzyskiwanie konturów i stabilność masek](docs/V19_CONTOUR_STABILITY.md), [V18 – odzyskiwanie masek](docs/V18_ADAPTIVE_MASKS.md) i [V17 – selektywne przekazanie obserwacji](docs/V17_BUDGETED_HANDOFF.md).
+Badania offline nad porównywaniem obrazu między kamerami opisano w dokumentach [V21 – szczegóły przestrzenne pierwszego planu](docs/V21_SPATIAL_EVIDENCE.md), [V20 – widoczne maski i dowody z pierwszego planu](docs/V20_PARTIAL_EVIDENCE.md), [V19 – odzyskiwanie konturów i stabilność masek](docs/V19_CONTOUR_STABILITY.md), [V18 – odzyskiwanie masek](docs/V18_ADAPTIVE_MASKS.md) i [V17 – selektywne przekazanie obserwacji](docs/V17_BUDGETED_HANDOFF.md).
 
 ## Weryfikacja bez sprzętu
 
