@@ -176,7 +176,7 @@ function SourceEditor({ session, source, request, mutate, busy, onOpenMap, onPre
         </>}
       </>}
       {source.source === "usb" && <p>{t(source.contribution === "observation" ? "scanUsbObservationHelp" : "scanUsbHelp")}</p>}
-      {source.source === "h40" && <>
+      {source.source === "h40" && source.input_kind === "map" && <>
         <button disabled={busy || loadingDevices} onClick={() => void loadDevices()}>{t("scanChooseVacuum")}</button>
         {deviceError && <p role="alert">{t("scanH40Error")}</p>}
         {devices && (devices.length ? <div className={styles.scanActions}>

@@ -880,6 +880,8 @@ async function run() {
       scanSessions.set("usb-observation", {
         schema_version: 1, session_id: "usb-observation", label: "USB observations", status: "open", created_ms: 1, updated_ms: 1,
         sources: [{ source: "usb", status: "waiting", error: null, map: null, input_map: null,
+          layer_count: null, sample_count: null, point_count: null, input_kind: "evidence", contribution: "observation", capture_available: false },
+        { source: "h40", status: "waiting", error: null, map: null, input_map: null,
           layer_count: null, sample_count: null, point_count: null, input_kind: "evidence", contribution: "observation", capture_available: false }],
       });
       await click("Odśwież sesje");
@@ -887,6 +889,9 @@ async function run() {
       await usb.getByText("Tryb obserwacji RGB/IR zapisuje dowody bez wymagania mapy głębi.").waitFor();
       assert.equal(await usb.locator("input[type=file]").count(), 0);
       assert.equal(await usb.getByRole("button", { name: "Prześlij dane" }).count(), 0);
+      await h40.locator("[data-scan-stage=waiting]").waitFor();
+      assert.equal(await h40.getByRole("button", { name: "Pobierz listę odkurzaczy" }).count(), 0);
+      assert.equal(await h40.locator("input[type=file]").count(), 0);
       await click("Dopasowanie map");
       await page.getByLabel("Plik żądania RegistrationRequest (.json)").setInputFiles({
         name: "registration.json", mimeType: "application/json", buffer: Buffer.from('{"version":1}'),
