@@ -1,20 +1,34 @@
 """Paired USB colour/infrared samples. Infrared intensity is never metric depth."""
 
+import json
 import math
 import struct
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import BinaryIO
+from typing import BinaryIO, Literal
 
 import cv2
 import numpy as np
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from .adapters import Capture
 from .calibration import Rig, fit
 from .sources import MAX_SKEW_MS, Calibration, Contract, Intrinsics
 
 FRAME = struct.Struct("<iidi")
+MESSAGE = struct.Struct("<I")
+MAX_REPORT = 8192
+CaptureStatus = Literal[
+    "waiting",
+    "pair_valid",
+    "pair_skew",
+    "rgb_only",
+    "ir_only",
+    "camera_busy",
+    "disconnected",
+    "profile_mismatch",
+    "timeout",
+]
 GRID = (7, 6)
 SIZE = (640, 480)
 POSES = 10
@@ -26,6 +40,16 @@ def _read(stream: BinaryIO, size: int):
         raise RuntimeError(
             "USB stream closed. Check WinRT, camera access and synchronized timestamps."
         )
+    return data
+
+
+def read_report(stream: BinaryIO) -> dict:
+    size = MESSAGE.unpack(_read(stream, MESSAGE.size))[0]
+    if not 0 < size <= MAX_REPORT:
+        raise ValueError("invalid_usb_report")
+    data = json.loads(_read(stream, size))
+    if not isinstance(data, dict):
+        raise ValueError("invalid_usb_report")  # noqa: TRY004 - malformed wire data
     return data
 
 
@@ -66,6 +90,8 @@ class Pair:
     color_ms: float
     ir_ms: float
     device: str
+    rgb_size: tuple[int, int] | None = None
+    ir_size: tuple[int, int] | None = None
 
     @classmethod
     def read(cls, stream: BinaryIO, fingerprint: str):
@@ -74,7 +100,7 @@ class Pair:
         if abs(ts - ir_ts) > MAX_SKEW_MS:
             raise ValueError("unsynchronized_streams")
         key = f"{fingerprint}:{rgb_size}:{ir_size}"
-        return cls(color, infrared, ts, ir_ts, key)
+        return cls(color, infrared, ts, ir_ts, key, rgb_size, ir_size)
 
     def packet(self, session, sequence, profile, alignment=None):
         cal = None
@@ -88,6 +114,40 @@ class Pair:
         return Capture(session, sequence, self.color_ms, profile).usb(
             rgb, ir=ir, timestamps={"ir": self.ir_ms}, calibration=cal
         )
+
+
+class BridgeReport(Contract):
+    status: CaptureStatus
+    skew_ms: float | None = Field(default=None, ge=0, le=60_000)
+
+    @model_validator(mode="after")
+    def check_skew(self):
+        if self.status == "pair_valid":
+            if self.skew_ms is None or self.skew_ms > MAX_SKEW_MS:
+                raise ValueError("invalid_usb_skew")
+        elif self.status == "pair_skew":
+            if self.skew_ms is None or self.skew_ms <= MAX_SKEW_MS:
+                raise ValueError("invalid_usb_skew")
+        elif self.skew_ms is not None:
+            raise ValueError("invalid_usb_skew")
+        return self
+
+
+@dataclass(frozen=True)
+class Sample:
+    report: BridgeReport
+    pair: Pair | None = None
+
+    @classmethod
+    def read(cls, stream: BinaryIO, fingerprint: str):
+        report = BridgeReport.model_validate(read_report(stream))
+        if report.status != "pair_valid":
+            return cls(report)
+        pair = Pair.read(stream, fingerprint)
+        skew = abs(pair.color_ms - pair.ir_ms)
+        if report.skew_ms is None or abs(report.skew_ms - skew) > 0.01:
+            raise ValueError("invalid_usb_skew")
+        return cls(report, pair)
 
 
 class Alignment(Contract):
@@ -131,26 +191,48 @@ def _rectify(rig):
     )
 
 
+def board_views(pair):
+    return cv2.cvtColor(pair.rgb, cv2.COLOR_RGB2GRAY), cv2.equalizeHist(pair.ir)
+
+
+def board_corners(view):
+    found, points = cv2.findChessboardCornersSB(view, GRID)
+    if not found:
+        return None, {"found": False, "sharpness": None}
+    x, y, w, h = cv2.boundingRect(points)
+    crop = view[y : y + h, x : x + w]
+    sharpness = float(cv2.Laplacian(crop, cv2.CV_32F).var())
+    return points, {"found": True, "sharpness": round(sharpness, 2)}
+
+
 class BoardSession:
     """Collect varied poses in memory. Persist only fitted geometry."""
 
     def __init__(self):
         self.samples = []
         self.points = []
+        self.ir_points = []
         self.device = None
+        self.last = {}
 
-    def add(self, pair: Pair):
+    def add(self, pair: Pair, *, minimum_sharpness=0):
         if self.device and self.device != pair.device:
             raise ValueError("usb_device_or_resolution_changed")
-        rgb = cv2.cvtColor(pair.rgb, cv2.COLOR_RGB2GRAY)
-        ir = cv2.equalizeHist(pair.ir)
-        first, left = cv2.findChessboardCornersSB(rgb, GRID)
-        if not first:
+        rgb, ir = board_views(pair)
+        left, color_quality = board_corners(rgb)
+        right, ir_quality = board_corners(ir)
+        self.last = {"rgb": color_quality, "ir": ir_quality}
+        if left is None:
+            self.last["code"] = "missing_rgb"
             return "Nie widzę całego wzorca w kolorze."
-        second, right = cv2.findChessboardCornersSB(ir, GRID)
-        if not second:
+        if right is None:
+            self.last["code"] = "missing_ir"
             return "Nie widzę wzorca w IR. Sprawdź matowy wydruk i oświetlenie."
+        if min(color_quality["sharpness"], ir_quality["sharpness"]) < minimum_sharpness:
+            self.last["code"] = "blurred"
+            return "Wzorzec jest nieostry."
         if np.sum((left[0] - left[-1]) * (right[0] - right[-1])) <= 0:
+            self.last["code"] = "orientation"
             return "Niezgodna orientacja narożników. Obróć kartkę."
         if any(
             min(
@@ -160,10 +242,13 @@ class BoardSession:
             < 16
             for x in self.points
         ):
+            self.last["code"] = "duplicate"
             return "Zmień położenie lub nachylenie kartki."
         self.device = pair.device
         self.points.append(left)
+        self.ir_points.append(right)
         self.samples.append((rgb, ir))
+        self.last["code"] = "accepted"
         return f"Przyjęto {len(self.points)}/{POSES}. Zmień położenie i kąt."
 
     def solve(self, square_mm):
