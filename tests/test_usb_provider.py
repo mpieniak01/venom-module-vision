@@ -261,6 +261,7 @@ with patch("venom_module_vision.live_transport.HTTPConnection") as connection:
 """,
         ],
         cwd=tmp_path,
+        check=False,
         env={**os.environ, "PYTHONPATH": str(module_root)},
         capture_output=True,
         text=True,
