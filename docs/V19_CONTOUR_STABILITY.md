@@ -17,8 +17,10 @@ work receipt. Otherwise the function evaluates V18 first. Previously accepted
 masks are reused unchanged, and explicit ambiguity is preserved. The extra
 stage runs only after an unavailable V18 result with a recoverable colour
 failure or `spatial_region_unavailable`. Work requires a native short side
-of at least 32 pixels, an area of at most 1,000,000 native pixels and a working
-short side of at least 16 pixels. The stage downsamples only as needed to a
+of at least 48 pixels, an area of at most 1,000,000 native pixels and a working
+short side of at least 16 pixels. In particular, a 32–47-pixel native short
+side can be handled by the V17/V18 baseline but is ineligible for the V19
+contour trial. The stage downsamples only as needed to a
 maximum working side of 384 pixels.
 
 1. Convert the working RGB crop to OpenCV Lab. Apply a fixed 5 × 5 Gaussian
@@ -76,8 +78,11 @@ for IoU ≥ 0.65 and `inconsistent` for lower IoU. `unavailable` always has a
 null score, and the other statuses always have a finite score in [0,1].
 This is a fixed diagnostic, not geometric registration or calibration of two
 cameras. Perspective distortion, occlusion and sampling differences may
-reduce overlap even for two views of the same physical object; unrelated
-objects may also share silhouettes. The score therefore cannot establish
+reduce overlap even for two views of the same physical object. The fixed
+15-degree grid can leave a residual orientation difference of up to 7.5
+degrees; thin elongated silhouettes are especially sensitive to that residual
+and can be judged inconsistent under rotation alone. Unrelated objects may
+also share silhouettes. The score therefore cannot establish
 identity or replace the existing local features, geometry and full context
 veto from V17/V18. Experiments may use it conservatively to remove a new
 proposal involving a newly recovered mask, without creating identity or

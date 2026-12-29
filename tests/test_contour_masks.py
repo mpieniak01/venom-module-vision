@@ -167,6 +167,19 @@ def test_work_limit_and_failed_attempt_accounting(monkeypatch):
         assert not skipped.contour_attempted and skipped.contour_work_pixels == 0
 
 
+@pytest.mark.parametrize(("side", "attempted"), [(40, False), (47, False), (48, True)])
+def test_frozen_contour_native_short_side_limit(side, attempted):
+    image = np.zeros((side, side, 3), np.uint8)
+    result = v19.estimate_contour_mask(
+        image,
+        bbox(image),
+        adaptive_result=AdaptiveMask(reason="spatial_region_unavailable"),
+    )
+    assert result.contour_attempted is attempted
+    assert result.contour_work_pixels == (side**2 if attempted else 0)
+    assert result.status == "unavailable"
+
+
 def test_identical_and_rotated_scaled_silhouette_are_consistent():
     _, truth = concave_scene(180)
     first = v19.compare_mask_stability(truth, truth)
@@ -176,6 +189,19 @@ def test_identical_and_rotated_scaled_silhouette_are_consistent():
     second = v19.compare_mask_stability(truth, scaled)
     assert second.status == "consistent" and second.score >= 0.90
     assert second == v19.compare_mask_stability(scaled, truth)
+
+
+def test_frozen_rotation_grid_can_reject_thin_off_grid_silhouette():
+    stripe = np.zeros((48, 220), np.uint8)
+    cv2.rectangle(stripe, (20, 18), (199, 29), 1, -1)
+    rotation = cv2.getRotationMatrix2D((109.5, 23.5), 7.5, 1.0)
+    rotated = cv2.warpAffine(stripe, rotation, (220, 48), flags=cv2.INTER_NEAREST)
+    assert v19.compare_mask_stability(stripe, stripe).score == 1.0
+    assert v19.compare_mask_stability(rotated, rotated).score == 1.0
+    comparison = v19.compare_mask_stability(stripe, rotated)
+    assert comparison.status == "inconsistent"
+    assert comparison.score < v19.MIN_SILHOUETTE_AGREEMENT
+    assert comparison == v19.compare_mask_stability(rotated, stripe)
 
 
 def test_disparate_silhouettes_are_inconsistent():
