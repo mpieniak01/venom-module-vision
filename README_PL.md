@@ -52,6 +52,8 @@ Smart Life nadal korzystają z bieżących detekcji. Szczegóły w
 
 Badania offline nad porównywaniem obrazu między kamerami opisano w dokumentach [V21 – szczegóły przestrzenne pierwszego planu](docs/V21_SPATIAL_EVIDENCE.md), [V20 – widoczne maski i dowody z pierwszego planu](docs/V20_PARTIAL_EVIDENCE.md), [V19 – odzyskiwanie konturów i stabilność masek](docs/V19_CONTOUR_STABILITY.md), [V18 – odzyskiwanie masek](docs/V18_ADAPTIVE_MASKS.md) i [V17 – selektywne przekazanie obserwacji](docs/V17_BUDGETED_HANDOFF.md).
 
+[Wymiana map przestrzennych](docs/spatial-map.md) umożliwia import, przegląd i aktywację wersjonowanych map przez operatora. Każda warstwa zachowuje pochodzenie i jawny status kwalifikacji.
+
 ## Weryfikacja bez sprzętu
 
 W środowisku Venoma wykonaj w katalogu modułu `python -m pytest -q tests`. Zmienna `VISION_TEST_LOCAL_MODELS=1` wymusza sprawdzenie obu lokalnych modeli. Polecenie `python -m scripts.check_host` sprawdza rejestry Venoma i panel w Chromium z odizolowanym API. Wymaga zależności frontendu i FFmpeg z libvpx. Po zakończeniu zamyka tymczasowe API i zostawia podgląd w `test-results/panel.png`.
