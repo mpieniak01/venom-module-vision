@@ -354,3 +354,53 @@ def test_operator_policy_missing(monkeypatch):
     with pytest.raises(HTTPException) as error:
         maps._require_access(SimpleNamespace())
     assert error.value.status_code == 503
+
+
+def test_activation_auth_precedes_body_parsing_and_redacts(map_client):
+    client, _policy, operations = map_client
+    url = BASE + "/active"
+    invalid = {"map_id": "home", "revision": {"private": "do_not_echo"}}
+    response = client.put(url, headers={"origin": "http://external"}, json=invalid)
+    assert response.status_code == 403
+    assert response.headers["cache-control"] == "no-store"
+    assert "do_not_echo" not in response.text
+
+    response = client.put(url, json=invalid)
+    assert response.status_code == 422
+    assert response.headers["cache-control"] == "no-store"
+    assert "do_not_echo" not in response.text
+
+    response = client.put(
+        url, content="malformed", headers={"content-type": "application/json"}
+    )
+    assert response.status_code == 422
+    assert response.headers["cache-control"] == "no-store"
+    assert client.put(url, content="{}").status_code == 415
+    response = client.put(url, json={"map_id": "a" * 4096, "revision": "r1"})
+    assert response.status_code == 413
+    assert response.headers["cache-control"] == "no-store"
+    assert operations == []
+    assert client.get(url).json() is None
+
+    schema = client.get("/openapi.json").json()["paths"][url]["put"]["requestBody"]
+    assert schema["required"]
+    assert set(schema["content"]["application/json"]["schema"]["required"]) == {
+        "map_id",
+        "revision",
+    }
+
+
+def test_normalized_map_size_is_bounded(grid, map_client, monkeypatch):
+    from venom_module_vision import spatial_map
+
+    client, _policy, _operations = map_client
+    raw = json.dumps(grid, separators=(",", ":")).encode()
+    assert len(MapDocument.model_validate(grid).encoded()) > len(raw)
+    monkeypatch.setattr(spatial_map, "MAX_MAP_BYTES", len(raw))
+    response = client.post(
+        BASE + "/import", content=raw, headers={"content-type": "application/json"}
+    )
+    assert response.status_code == 413
+    assert response.json()["detail"] == "map_too_large"
+    assert response.headers["cache-control"] == "no-store"
+    assert client.get(BASE).json() == {"maps": []}

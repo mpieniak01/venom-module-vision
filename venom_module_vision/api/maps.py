@@ -17,6 +17,7 @@ from ..spatial_map import (
 
 router = APIRouter(prefix="/maps")
 _NO_STORE = {"Cache-Control": "no-store"}
+_MAX_ACTIVATION_BYTES = 4096
 _LOOPBACK_HOST = re.compile(
     r"(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?",
     re.IGNORECASE | re.ASCII,
@@ -85,7 +86,9 @@ def _invoke(action: Callable):
         raise HTTPException(statuses.get(code, 503), code, headers=_NO_STORE) from None
     except (OSError, ImportError):
         raise HTTPException(503, "map_catalog_unavailable", headers=_NO_STORE) from None
-    except ValueError:
+    except ValueError as exc:
+        if str(exc) == "map_too_large":
+            raise HTTPException(413, "map_too_large", headers=_NO_STORE) from None
         raise HTTPException(422, "invalid_map_document", headers=_NO_STORE) from None
 
 
@@ -122,9 +125,7 @@ def get_map(map_id: str, revision: str, request: Request, response: Response):
     return _invoke(lambda: _catalog().get(map_id, revision).model_dump(mode="json"))
 
 
-@router.post("/import")
-async def import_map(request: Request, response: Response):
-    _operator_view(request, response)
+async def _read_json_body(request: Request, limit: int) -> bytearray:
     if (
         request.headers.get("content-type", "").split(";")[0].strip().lower()
         != "application/json"
@@ -132,9 +133,16 @@ async def import_map(request: Request, response: Response):
         raise HTTPException(415, "json_required", headers=_NO_STORE)
     data = bytearray()
     async for chunk in request.stream():
-        if len(data) + len(chunk) > MAX_MAP_BYTES:
+        if len(data) + len(chunk) > limit:
             raise HTTPException(413, "map_too_large", headers=_NO_STORE)
         data.extend(chunk)
+    return data
+
+
+@router.post("/import")
+async def import_map(request: Request, response: Response):
+    _operator_view(request, response)
+    data = await _read_json_body(request, MAX_MAP_BYTES)
 
     def write():
         _allow_mutation("import_map")
@@ -149,12 +157,22 @@ class Activation(Contract):
     revision: Identifier
 
 
-@router.put("/active")
-def activate_map(item: Activation, request: Request, response: Response):
+@router.put(
+    "/active",
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {"application/json": {"schema": Activation.model_json_schema()}},
+        },
+    },
+)
+async def activate_map(request: Request, response: Response):
     _operator_view(request, response)
+    data = await _read_json_body(request, _MAX_ACTIVATION_BYTES)
 
     def activate():
+        item = Activation.model_validate_json(data)
         _allow_mutation("activate_map")
         return _catalog().activate(item.map_id, item.revision).summary()
 
-    return _invoke(activate)
+    return await run_in_threadpool(_invoke, activate)
