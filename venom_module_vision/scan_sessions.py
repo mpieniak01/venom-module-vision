@@ -906,6 +906,7 @@ class ScanStore:
         if not self.path.exists():
             raise ScanError("scan_not_found")
         with self._connection(write=False) as connection:
+            connection.execute("BEGIN")
             scan = self._read(connection, session_id)
             view = self._transfer_view(scan, source)
             row = connection.execute(

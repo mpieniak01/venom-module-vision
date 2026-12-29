@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
 
-from .sources import Contract, Millis
+from .sources import Contract, Id, Millis
 from .spatial_map import Digest, Identifier
 
 MAX_CHUNK_BYTES = 1024 * 1024
@@ -55,7 +55,7 @@ class PoseEvidence(Contract):
 class TimedEvidence(Contract):
     captured_ms: Millis | None = None
     monotonic_ms: Millis | None = None
-    clock_id: Identifier | None = None
+    clock_id: Identifier | Id | None = None
     frame_id: Identifier | None = None
     calibration_id: Identifier | None = None
     pose: PoseEvidence | None = None
@@ -87,7 +87,7 @@ class ObservationEvidence(TimedEvidence):
     seq: Sequence
     kind: Literal["rgb", "ir", "pose", "quality"]
     artifact_sha256: Digest
-    capture_session_id: Identifier | None = None
+    capture_session_id: Identifier | Id | None = None
     capture_sequence: int | None = Field(default=None, ge=1, le=2**53 - 1)
 
     @model_validator(mode="after")

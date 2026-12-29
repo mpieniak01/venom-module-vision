@@ -819,27 +819,97 @@ def test_usb_quality_only_is_not_image_observation(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "pose",
+    ("pose", "timed", "reason"),
     [
-        {"kind": "headset", "tracking": "tracked"},
-        {"kind": "headset", "tracking": "lost", "position_m": [0, 0, 0]},
-        {
-            "kind": "headset",
-            "tracking": "tracked",
-            "position_m": [0, 0, 0],
-            "orientation": [1, 1, 1, 1],
-        },
-        {
-            "kind": "headset",
-            "tracking": "tracked",
-            "position_m": [0, 0, 0],
-            "orientation": [0, 0, 0, 1],
-        },
+        ({"kind": "headset", "tracking": "tracked"}, True, "incomplete_tracked_pose"),
+        (
+            {"kind": "headset", "tracking": "lost", "position_m": [0, 0, 0]},
+            True,
+            "untracked_pose_coordinates",
+        ),
+        (
+            {
+                "kind": "headset",
+                "tracking": "tracked",
+                "position_m": [0, 0, 0],
+                "orientation": [1, 1, 1, 1],
+            },
+            True,
+            "unit_quaternion_required",
+        ),
+        (
+            {
+                "kind": "headset",
+                "tracking": "tracked",
+                "position_m": [0, 0, 0],
+                "orientation": [0, 0, 0, 1],
+            },
+            False,
+            "pose_frame_and_time_required",
+        ),
     ],
 )
-def test_invalid_progress_pose(pose):
-    with pytest.raises(ValueError):
-        ScanProgress.model_validate({"seq": 0, "status": "capturing", "pose": pose})
+def test_invalid_progress_pose(pose, timed, reason):
+    metadata = {"frame_id": "room", "monotonic_ms": 1} if timed else {}
+    with pytest.raises(ValueError, match=reason):
+        ScanProgress.model_validate(
+            {"seq": 0, "status": "capturing", "pose": pose, **metadata}
+        )
+
+
+def test_invalid_transfer_token_cannot_reserve_upload(client, monkeypatch):
+    api, _, _ = client
+    assert (
+        api.post(
+            BASE, json={"session_id": "auth", "label": "Room", "sources": ["quest"]}
+        ).status_code
+        == 200
+    )
+    url = BASE + "/auth"
+
+    def forbidden_reservation():
+        pytest.fail("invalid token reserved an upload slot")
+
+    monkeypatch.setattr(scans, "_reserve_upload", forbidden_reservation)
+    headers = {"Authorization": "Bearer smx2_" + "x" * 43}
+    raw = b"abc"
+    assert (
+        api.post(
+            url + "/chunks?source=quest&seq=0",
+            content=raw,
+            headers={
+                **headers,
+                "Content-Type": "application/octet-stream",
+                "X-Chunk-SHA256": hash_bytes(raw),
+            },
+        ).status_code
+        == 403
+    )
+    assert (
+        api.post(url + "/commit?source=quest", json={}, headers=headers).status_code
+        == 403
+    )
+
+
+def test_preview_uses_consistent_sqlite_snapshot(tmp_path, monkeypatch):
+    store = ScanStore(tmp_path / "scans.sqlite")
+    store.create(request("quest"))
+    old = store.upload_map("run_1", "quest", raw_map("quest")).sources[0].map
+    with closing(sqlite3.connect(store.path)) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+    original_read = store._read
+
+    def read_then_replace(connection, session_id):
+        scan = original_read(connection, session_id)
+        monkeypatch.undo()
+        replacement = neutral("quest")
+        replacement["layers"][0]["vertices"][1] = [2, 0, 0]
+        store.upload_map(session_id, "quest", json.dumps(replacement).encode())
+        return scan
+
+    monkeypatch.setattr(store, "_read", read_then_replace)
+    assert store.preview("run_1", "quest").digest() == old.sha256
+    assert store.preview("run_1", "quest").digest() != old.sha256
 
 
 def test_upload_requires_exact_media_and_scoped_auth(client, monkeypatch):

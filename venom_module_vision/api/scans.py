@@ -330,6 +330,10 @@ async def upload_scan_chunk(
         or re.fullmatch(r"[0-9a-f]{64}", digests[0]) is None
     ):
         raise HTTPException(422, "invalid_scan", headers=_NO_STORE)
+    if token is not None:
+        await run_in_threadpool(
+            _invoke, lambda: _store().transfer_view(session_id, source, token)
+        )
     _reserve_upload()
     try:
         _require_media(request, {"application/octet-stream"})
@@ -357,6 +361,10 @@ async def commit_scan_transfer(
 ) -> TransferView:
     token = _transfer_access(request, response, "commit_scan_transfer")
     source = _source_query(request)
+    if token is not None:
+        await run_in_threadpool(
+            _invoke, lambda: _store().transfer_view(session_id, source, token)
+        )
     _reserve_upload()
     try:
         raw = await _read_json(request, _SMALL_BODY)

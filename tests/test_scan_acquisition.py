@@ -292,10 +292,12 @@ def test_capture_atomic_output_on_io_failure(tmp_path, monkeypatch):
     assert list(tmp_path.iterdir()) == [destination]
 
 
-def test_prepare_observation_manifest_references_actual_images(tmp_path):
+@pytest.mark.parametrize("session_id", ["survey", "_survey", "-survey"])
+def test_prepare_observation_manifest_references_actual_images(tmp_path, session_id):
     packet, _, _, _ = example()
     packet = packet.model_copy(
         update={
+            "session_id": session_id,
             "ir": encoded(np.zeros((64, 96), dtype=np.uint8)),
             "timestamps": {**packet.timestamps, "ir": 1002},
         }
@@ -326,6 +328,10 @@ def test_prepare_observation_manifest_references_actual_images(tmp_path):
         for item in observations
     )
     assert all(item.capture_sequence == packet.sequence for item in observations)
+    assert all(
+        item.capture_session_id == session_id and item.clock_id == session_id
+        for item in observations
+    )
     with pytest.raises(FileExistsError):
         prepare_observations([path], output, clock_domain="unix")
     with pytest.raises(ValueError, match="evidence_sequence_not_increasing"):

@@ -2,7 +2,7 @@
 
 ## Sesja i źródła
 
-Otwórz Vision i kartę map. Utwórz sesję, wybierz wyłącznie dostępne źródła i nadaj jej nazwę. Wybierz rodzaj wkładu dla każdego źródła: geometrię (domyślnie) lub obserwację. Geometria wymaga mapy, obserwacja wymaga manifestu dowodów.
+Otwórz Vision i kartę map. Utwórz sesję, wybierz wyłącznie dostępne źródła i nadaj jej nazwę. Formularz w tej wersji tworzy sesję geometrii. Sesję obserwacji USB można utworzyć przez POST /api/vision/v1/scans, np. z ciałem `{"session_id":"usb-observations","label":"Obserwacje","sources":["usb"],"contributions":{"usb":"observation"}}`. Geometria wymaga mapy, obserwacja wymaga manifestu dowodów.
 
 - H40: wybierz odkurzacz z listy Smart Life i pobierz istniejącą mapę przestrzenną. Jeśli integracja jest niedostępna, można wybrać uprzednio zapisany plik MapDocument H40.
 - Quest: w panelu XR uruchom skanowanie sceny WebXR na zgodnym headsetcie. Udziel wymaganych uprawnień, zakończ przechwytywanie i pobierz MapDocument. Zaimportuj go w sesji Vision albo połącz skaner z wybranym źródłem sesji za pomocą krótkotrwałego tokena. Bezpośredni transfer i weryfikacja sumy są opisane w [kontrakcie API](scan-sessions.md#direct-transfer-protocol-v1).

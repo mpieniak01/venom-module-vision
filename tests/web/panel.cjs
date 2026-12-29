@@ -814,6 +814,16 @@ async function run() {
       await click("Anuluj sesję");
       await click("Potwierdź anulowanie sesji");
       await page.locator("[data-scan-session=cancelled]").waitFor();
+      scanSessions.set("usb-observation", {
+        schema_version: 1, session_id: "usb-observation", label: "USB observations", status: "open", created_ms: 1, updated_ms: 1,
+        sources: [{ source: "usb", status: "waiting", error: null, map: null, input_map: null,
+          layer_count: null, sample_count: null, point_count: null, input_kind: "evidence", capture_available: false }],
+      });
+      await click("Odśwież sesje");
+      await page.getByLabel("Wybierz sesję").selectOption("usb-observation");
+      await usb.getByText("Tryb obserwacji RGB/IR zapisuje dowody bez wymagania mapy głębi.").waitFor();
+      assert.equal(await usb.locator("input[type=file]").count(), 0);
+      assert.equal(await usb.getByRole("button", { name: "Prześlij dane" }).count(), 0);
       await click("Dopasowanie map");
       await page.getByLabel("Plik żądania RegistrationRequest (.json)").setInputFiles({
         name: "registration.json", mimeType: "application/json", buffer: Buffer.from('{"version":1}'),
