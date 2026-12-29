@@ -7,7 +7,7 @@ from typing import Literal
 import cv2
 import numpy as np
 
-from .adaptive_masks import AdaptiveMask, RECOVERABLE_REASONS, estimate_adaptive_mask
+from .adaptive_masks import RECOVERABLE_REASONS, AdaptiveMask, estimate_adaptive_mask
 from .cross_view_calibration import MIN_NATIVE_SIDE
 from .handoff_geometry import MIN_DESCRIBED_SIDE, _crop
 from .instance_masks import (
