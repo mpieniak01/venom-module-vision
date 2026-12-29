@@ -834,7 +834,7 @@ async function run() {
       scanSessions.set("usb-observation", {
         schema_version: 1, session_id: "usb-observation", label: "USB observations", status: "open", created_ms: 1, updated_ms: 1,
         sources: [{ source: "usb", status: "waiting", error: null, map: null, input_map: null,
-          layer_count: null, sample_count: null, point_count: null, input_kind: "evidence", capture_available: false }],
+          layer_count: null, sample_count: null, point_count: null, input_kind: "evidence", contribution: "observation", capture_available: false }],
       });
       await click("Odśwież sesje");
       await page.getByLabel("Wybierz sesję").selectOption("usb-observation");
