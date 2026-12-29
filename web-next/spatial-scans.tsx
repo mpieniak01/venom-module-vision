@@ -195,7 +195,7 @@ function SourceEditor({ session, source, request, mutate, busy, onOpenMap, onPre
       {fileError && <p role="alert">{t("scanFileSize")}</p>}
       <button disabled={busy || !file} onClick={upload}>{t("scanUpload")}</button></>}
     </>}
-    {source.map && source.status === "ready" && source.capabilities?.includes("map_upload") && <button onClick={() => onPreview(source.source)}>{t("scanPreview")}</button>}
+    {source.map && source.status === "ready" && source.capabilities?.some(capability => capability === "map_upload" || capability === "reconstruction_upload") && <button onClick={() => onPreview(source.source)}>{t("scanPreview")}</button>}
     {source.status === "published" && source.map && <button onClick={() => onOpenMap(source.map!)}>{t("scanOpenMap")}</button>}
   </section>;
 }
@@ -207,6 +207,7 @@ export function SpatialScans({ request, uuid, t, onOpenMap, renderPreview }: Rea
   const [label, setLabel] = useState("");
   const [building, setBuilding] = useState("");
   const [level, setLevel] = useState("");
+  const [scanKind, setScanKind] = useState<"scene" | "object" | "observation">("scene");
   const [usbContribution, setUsbContribution] = useState<"geometry" | "observation">("geometry");
   const [preview, setPreview] = useState<{ id: string; source: SourceId }>();
   const [selectedSources, setSelectedSources] = useState<SourceId[]>([]);
@@ -293,9 +294,10 @@ export function SpatialScans({ request, uuid, t, onOpenMap, renderPreview }: Rea
     if (await mutate(signal => request<Session>(path, post(signal, JSON.stringify({
       session_id: id, label: label.trim(), sources: selectedSources,
       ...(building.trim() && { building_id: building.trim() }),
+      ...(scanKind !== "scene" && { scan_kind: scanKind }),
       ...(level.trim() && { level_id: level.trim() }),
       ...(selectedSources.includes("usb") && usbContribution === "observation" && { contributions: { usb: "observation" } }),
-    }))), id)) { setLabel(""); setBuilding(""); setLevel(""); setUsbContribution("geometry"); setSelectedSources([]); setDraftId(""); setConfirm(""); }
+    }))), id)) { setLabel(""); setBuilding(""); setLevel(""); setUsbContribution("geometry"); setScanKind("scene"); setSelectedSources([]); setDraftId(""); setConfirm(""); }
   }
   function sessionAction(command: "finish" | "cancel") {
     if (!session) return;
@@ -311,6 +313,9 @@ export function SpatialScans({ request, uuid, t, onOpenMap, renderPreview }: Rea
         onChange={event => { setLabel(event.target.value); setDraftId(""); }} /></label>
       <label>{t("scanBuilding")} <input value={building} maxLength={128} disabled={busy} onChange={event => { setBuilding(event.target.value); setDraftId(""); }} /></label>
       <label>{t("scanLevel")} <input value={level} maxLength={128} disabled={busy} onChange={event => { setLevel(event.target.value); setDraftId(""); }} /></label>
+      <label>{t("scanKind")} <select value={scanKind} disabled={busy} onChange={event => {
+        setScanKind(event.target.value === "object" ? "object" : event.target.value === "observation" ? "observation" : "scene"); setDraftId("");
+      }}><option value="scene">{t("scanKindScene")}</option><option value="object">{t("scanKindObject")}</option><option value="observation">{t("scanKindObservation")}</option></select></label>
       <fieldset className={styles.scanChoices}><legend>{t("scanSources")}</legend>
         {sourceIds.map(source => <label key={source}>
           <input type="checkbox" checked={selectedSources.includes(source)} disabled={busy} onChange={event => {
