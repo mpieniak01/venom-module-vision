@@ -14,6 +14,7 @@ from typing import Annotated, Literal
 import numpy as np
 from pydantic import Field, model_validator
 
+from .map_catalog import MapCatalog
 from .sources import Contract
 
 Coordinate = Annotated[float, Field(ge=-1_000_000_000, le=1_000_000_000)]
@@ -181,9 +182,31 @@ def register_planar(request: RegistrationRequest) -> PlanarRegistration:
     )
 
 
+def register_catalogued(
+    request: RegistrationRequest, catalog: MapCatalog
+) -> PlanarRegistration:
+    """Bind the fit to exact immutable catalog revisions and qualified frames."""
+    for basis in (request.source, request.target):
+        record = catalog.get(basis.map_id, basis.revision)
+        document = record.document
+        if (
+            record.sha256 != basis.sha256
+            or document.frame.id != basis.frame_id
+            or document.frame.unit != basis.unit
+            or document.status == "invalid"
+        ):
+            raise ValueError("registration_map_reference_mismatch")
+        if basis.metric_verified and (
+            document.status != "validated" or document.frame.handedness != "right"
+        ):
+            raise ValueError("registration_metric_basis_unverified")
+    return register_planar(request)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("request", type=Path)
+    parser.add_argument("--catalog", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
         with args.request.open("rb") as stream:
@@ -191,7 +214,11 @@ def main(argv: list[str] | None = None) -> int:
         if len(data) > 1024 * 1024:
             raise ValueError("registration_request_too_large")
         request = RegistrationRequest.model_validate_json(data)
-        print(register_planar(request).model_dump_json(indent=2))
+        print(
+            register_catalogued(request, MapCatalog(args.catalog)).model_dump_json(
+                indent=2
+            )
+        )
     except (OSError, ValueError) as error:
         print(str(error), file=sys.stderr)
         return 2

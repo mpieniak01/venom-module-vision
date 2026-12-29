@@ -5,10 +5,13 @@ import json
 import numpy as np
 import pytest
 
+from venom_module_vision.map_catalog import MapCatalog
+from venom_module_vision.spatial_map import MapDocument
 from venom_module_vision.spatial_registration import (
     RegistrationRequest,
     main,
     register_planar,
+    register_catalogued,
 )
 
 FIT = ((0, 0), (4, 0), (0, 3), (4, 3))
@@ -119,11 +122,71 @@ def test_reject_unqualified_target_and_unsupported_units():
         RegistrationRequest.model_validate(original)
 
 
+def catalog_request(tmp_path, pending=False):
+    catalog = MapCatalog(tmp_path)
+    data = request().model_dump()
+    for key in ("source", "target"):
+        name = data[key]["map_id"]
+        status = "pending" if pending and key == "source" else "validated"
+        document = MapDocument.model_validate(
+            {
+                "schema_version": 1,
+                "map_id": name,
+                "revision": "1",
+                "created_ms": 1000,
+                "status": status,
+                "frame": {
+                    "id": name,
+                    "unit": "m",
+                    "handedness": "right",
+                    "axes": ["x", "y", "z"],
+                },
+                "sources": [{"source_id": name, "revision": "s1"}],
+                "layers": [
+                    {
+                        "kind": "points",
+                        "layer_id": "p",
+                        "source_id": name,
+                        "source_revision": "s1",
+                        "frame_id": name,
+                        "vertices": [[0, 0, 0]],
+                        "status": status,
+                    }
+                ],
+            }
+        )
+        data[key]["sha256"] = catalog.import_map(document).sha256
+    return catalog, RegistrationRequest.model_validate(data)
+
+
+def test_catalog_bound_request(tmp_path):
+    catalog, original = catalog_request(tmp_path)
+    assert register_catalogued(original, catalog).status == "validated"
+    wrong = original.source.model_copy(update={"sha256": "0" * 64})
+    with pytest.raises(ValueError, match="reference_mismatch"):
+        register_catalogued(original.model_copy(update={"source": wrong}), catalog)
+
+
+def test_catalog_rejects_unqualified_basis(tmp_path):
+    catalog, original = catalog_request(tmp_path, pending=True)
+    with pytest.raises(ValueError, match="basis_unverified"):
+        register_catalogued(original, catalog)
+    pending = original.source.model_copy(update={"metric_verified": False})
+    assert (
+        register_catalogued(
+            original.model_copy(update={"source": pending}), catalog
+        ).status
+        == "pending"
+    )
+
+
 def test_cli(tmp_path, capsys):
+    catalog, original = catalog_request(tmp_path)
     file = tmp_path / "request.json"
-    file.write_text(request().model_dump_json())
-    assert main([str(file)]) == 0
+    file.write_text(original.model_dump_json())
+    args = [str(file), "--catalog", str(catalog.root)]
+    assert main(args) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "validated"
     file.write_text("invalid")
-    assert main([str(file)]) == 2
+    assert main(args) == 2
     assert capsys.readouterr().err
