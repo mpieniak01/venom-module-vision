@@ -1,0 +1,293 @@
+"""Bounded offline reconstruction of qualified, registered RGB-D measurements."""
+
+import json
+import sys
+from base64 import b64decode
+from hashlib import sha256
+from typing import BinaryIO, Literal
+
+import numpy as np
+from pydantic import Field
+
+from .frames import decode, unpack
+from .geometry import optical_to_local, project_depth_pixels
+from .sources import (
+    MAX_BODY,
+    MAX_SKEW_MS,
+    SOURCES,
+    Calibration,
+    Contract,
+    Id,
+    Image64,
+    Millis,
+    Packet,
+    Pose,
+)
+
+MAX_RECORD_BYTES = MAX_BODY + 6 * 1024 * 1024 + 64 * 1024
+MAX_LOCAL_COORDINATE_M = 10000
+Qualification = Literal["validated", "pending", "invalid"]
+
+
+class Setup(Contract):
+    schema_version: Literal[1] = 1
+    frame_id: Id
+    frame_revision: Id
+    voxel_m: float = Field(default=0.05, ge=0.005, le=0.5)
+    min_depth_m: float = Field(default=0.2, gt=0, le=65.534)
+    max_depth_m: float = Field(default=6.0, gt=0, le=65.534)
+    stride_px: int = Field(default=4, ge=1, le=64)
+    max_samples_per_frame: int = Field(default=100000, ge=1, le=250000)
+    max_voxels: int = Field(default=200000, ge=1, le=250000)
+    max_frames: int = Field(default=64, ge=1, le=256)
+
+
+class Evidence(Contract):
+    """External calibration and pose qualification bound to one exact capture."""
+
+    source_id: Id
+    session_id: Id
+    sequence: int = Field(ge=1, le=2**53 - 1)
+    captured_ms: Millis
+    pose_ms: Millis
+    pose: Pose
+    frame_revision: Id
+    tracking: Literal["fixed", "tracked", "lost", "unknown"]
+    pose_status: Qualification
+    calibration_status: Qualification
+    calibration_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    convention: Literal["optical_to_local_xyzw"]
+    camera_model: Literal["undistorted_pinhole_axial_z"]
+    depth_kind: Literal["sensor", "stereo", "estimated", "unknown"]
+
+
+class Sample(Contract):
+    packet: Packet
+    evidence: Evidence
+    static_mask: Image64
+
+
+def calibration_digest(calibration: Calibration, width: int, height: int) -> str:
+    """Bind the attestation to the registered camera intrinsics and image dimensions."""
+    document = {
+        "calibration": calibration.model_dump(mode="json"),
+        "width": width,
+        "height": height,
+    }
+    encoded = json.dumps(
+        document, sort_keys=True, separators=(",", ":"), allow_nan=False
+    )
+    return sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def qualified_frame(sample: Sample, setup: Setup):
+    packet, evidence = sample.packet, sample.evidence
+    if len(packet.model_dump_json(exclude_none=True).encode("utf-8")) > MAX_BODY:
+        raise ValueError("packet_body_too_large")
+    source = packet.validate_source(SOURCES)
+    if (
+        evidence.depth_kind != "sensor"
+        or "metric_depth" not in source.capabilities
+        or not packet.rgb
+        or not packet.depth
+    ):
+        raise ValueError("measured_sensor_depth_required")
+    if (
+        evidence.source_id != packet.source_id
+        or evidence.session_id != packet.session_id
+        or evidence.sequence != packet.sequence
+        or evidence.captured_ms != packet.captured_ms
+    ):
+        raise ValueError("capture_identity_mismatch")
+    times = [packet.captured_ms, *packet.timestamps.values(), evidence.pose_ms]
+    if max(times) - min(times) > MAX_SKEW_MS:
+        raise ValueError("pose_time_mismatch")
+    if (
+        evidence.pose_status != "validated"
+        or evidence.tracking not in ("fixed", "tracked")
+        or evidence.pose.orientation is None
+        or evidence.pose.position_m is None
+    ):
+        raise ValueError("qualified_6dof_pose_required")
+    if packet.pose is not None and (
+        packet.pose != evidence.pose or packet.timestamps["pose"] != evidence.pose_ms
+    ):
+        raise ValueError("packet_pose_mismatch")
+    if (
+        evidence.pose.frame != setup.frame_id
+        or evidence.frame_revision != setup.frame_revision
+    ):
+        raise ValueError("local_frame_mismatch")
+    if (
+        evidence.calibration_status != "validated"
+        or packet.calibration is None
+        or packet.calibration.intrinsics is None
+        or not packet.calibration.depth_aligned
+    ):
+        raise ValueError("qualified_calibration_required")
+    frame = unpack(packet, source)
+    height, width = frame.rgb.shape[:2]
+    if (
+        calibration_digest(frame.calibration, width, height)
+        != evidence.calibration_sha256
+    ):
+        raise ValueError("calibration_identity_mismatch")
+    raw_mask = b64decode(sample.static_mask, validate=True)
+    mask = decode(sample.static_mask, "ir")
+    if (
+        not raw_mask.startswith(b"\x89PNG\r\n\x1a\n")
+        or mask.dtype != np.uint8
+        or mask.shape != (height, width)
+        or np.any((mask != 0) & (mask != 255))
+    ):
+        raise ValueError("invalid_static_mask")
+    return frame, mask
+
+
+def project_sample(sample: Sample, setup: Setup) -> tuple[np.ndarray, int]:
+    frame, mask = qualified_frame(sample, setup)
+    stride = setup.stride_px
+    raw_depth = frame.depth[::stride, ::stride]
+    depth = raw_depth.astype(np.float64) / 1000
+    valid = (
+        (mask[::stride, ::stride] == 255)
+        & (raw_depth != 0)
+        & (raw_depth != 65535)
+        & (depth >= setup.min_depth_m)
+        & (depth <= setup.max_depth_m)
+    )
+    rows, columns = np.nonzero(valid)
+    valid_count = len(rows)
+    if valid_count > setup.max_samples_per_frame:
+        selected = np.linspace(
+            0, valid_count - 1, setup.max_samples_per_frame, dtype=np.int64
+        )
+        rows, columns = rows[selected], columns[selected]
+    optical = project_depth_pixels(
+        rows * stride,
+        columns * stride,
+        depth[rows, columns],
+        frame.calibration.intrinsics,
+    )
+    points = optical_to_local(optical, sample.evidence.pose)
+    if (
+        not np.isfinite(points).all()
+        or np.any(np.abs(points) > MAX_LOCAL_COORDINATE_M)
+        or any(abs(v) > MAX_LOCAL_COORDINATE_M for v in sample.evidence.pose.position_m)
+    ):
+        raise ValueError("local_coordinate_out_of_bounds")
+    return points, valid_count
+
+
+class Reconstruction:
+    """Deterministic voxel centroids with atomic rejection on capacity overflow."""
+
+    def __init__(self, setup: Setup):
+        if setup.min_depth_m >= setup.max_depth_m:
+            raise ValueError("invalid_depth_range")
+        self.setup = setup
+        self.voxels: dict[tuple[int, int, int], tuple[np.ndarray, int]] = {}
+        self.observations: list[dict] = []
+        self.seen: set[tuple[str, str, int]] = set()
+
+    def add(self, sample: Sample) -> None:
+        packet = sample.packet
+        identity = packet.source_id, packet.session_id, packet.sequence
+        if identity in self.seen:
+            raise ValueError("duplicate_capture")
+        if len(self.observations) >= self.setup.max_frames:
+            raise ValueError("frame_capacity_exceeded")
+        points, valid_count = project_sample(sample, self.setup)
+        keys = np.floor(points / self.setup.voxel_m).astype(np.int64)
+        unique, inverse, counts = np.unique(
+            keys, axis=0, return_inverse=True, return_counts=True
+        )
+        sums = np.zeros((len(unique), 3), dtype=np.float64)
+        np.add.at(sums, inverse, points)
+        additions = {
+            tuple(key.tolist()): (total, int(count))
+            for key, total, count in zip(unique, sums, counts, strict=True)
+        }
+        if len(self.voxels.keys() | additions.keys()) > self.setup.max_voxels:
+            raise ValueError("voxel_capacity_exceeded")
+        for key, (total, count) in additions.items():
+            previous = self.voxels.get(key)
+            if previous is not None:
+                total, count = previous[0] + total, previous[1] + count
+            else:
+                total = total.copy()  # Detach each voxel from the per-frame sums array.
+            self.voxels[key] = total, count
+        self.seen.add(identity)
+        evidence = sample.evidence
+        self.observations.append(
+            {
+                "source_id": packet.source_id,
+                "session_id": packet.session_id,
+                "sequence": packet.sequence,
+                "captured_ms": packet.captured_ms,
+                "pose_ms": evidence.pose_ms,
+                "pose": evidence.pose.model_dump(exclude_none=True, mode="json"),
+                "tracking": evidence.tracking,
+                "calibration_status": evidence.calibration_status,
+                "pose_status": evidence.pose_status,
+                "depth_kind": evidence.depth_kind,
+                "camera_model": evidence.camera_model,
+                "static_mask_sha256": sha256(b64decode(sample.static_mask)).hexdigest(),
+                "calibration_sha256": evidence.calibration_sha256,
+                "valid_samples": valid_count,
+                "merged_samples": len(points),
+            }
+        )
+
+    def result(self) -> dict:
+        return {
+            "schema_version": 1,
+            "status": "pending",
+            "frame": {
+                "id": self.setup.frame_id,
+                "revision": self.setup.frame_revision,
+                "unit": "m",
+                "handedness": "right",
+                "axes": ["x", "y", "z"],
+            },
+            "convention": "optical_to_local_xyzw",
+            "setup": self.setup.model_dump(mode="json"),
+            "observations": list(self.observations),
+            "voxels": [
+                {
+                    "index": list(key),
+                    "point_m": (total / count).tolist(),
+                    "samples": count,
+                }
+                for key, (total, count) in sorted(self.voxels.items())
+            ],
+        }
+
+
+def reconstruct(stream: BinaryIO) -> dict:
+    header = stream.readline(MAX_RECORD_BYTES + 1)
+    if not header or len(header) > MAX_RECORD_BYTES:
+        raise ValueError("invalid_reconstruction_setup")
+    result = Reconstruction(Setup.model_validate_json(header))
+    while line := stream.readline(MAX_RECORD_BYTES + 1):
+        if len(line) > MAX_RECORD_BYTES:
+            raise ValueError("reconstruction_record_too_large")
+        result.add(Sample.model_validate_json(line))
+    if not result.observations:
+        raise ValueError("no_reconstruction_observations")
+    return result.result()
+
+
+def main() -> int:
+    try:
+        result = reconstruct(sys.stdin.buffer)
+    except ValueError:
+        print("reconstruction_failed", file=sys.stderr)
+        return 2
+    json.dump(result, sys.stdout, separators=(",", ":"), allow_nan=False)
+    print()
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())
