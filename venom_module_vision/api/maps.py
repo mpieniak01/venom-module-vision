@@ -26,14 +26,13 @@ _LOOPBACK_HOST = re.compile(
 )
 
 
-def _require_access(request: Request) -> None:
+def _require_transport_context(request: Request) -> None:
     # Core is available in the integrated host, not in the module's isolated
     # package tests. Load its authoritative transport policy at request time.
     try:
         from venom_core.api.transport_access import (
             is_localhost_request,
             is_same_origin_request,
-            require_operator_request,
         )
     except ImportError:
         raise HTTPException(
@@ -48,6 +47,16 @@ def _require_access(request: Request) -> None:
         or (request.headers.get("origin") and not is_same_origin_request(request))
     ):
         raise HTTPException(403, "map_operator_access_required", headers=_NO_STORE)
+
+
+def _require_access(request: Request) -> None:
+    _require_transport_context(request)
+    try:
+        from venom_core.api.transport_access import require_operator_request
+    except ImportError:
+        raise HTTPException(
+            503, "operator_policy_unavailable", headers=_NO_STORE
+        ) from None
     try:
         require_operator_request(request)
     except HTTPException as exc:

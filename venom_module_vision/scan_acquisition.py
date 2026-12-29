@@ -25,6 +25,7 @@ from .reconstruction import (
     export_map,
     qualified_frame,
 )
+from .scan_transport import MAX_EVIDENCE_BYTES, EvidenceManifest, ObservationEvidence
 from .sources import (
     MAX_BODY,
     SOURCES,
@@ -249,6 +250,62 @@ def capture_realsense(session: str, sequence: int, serial: str | None) -> Packet
         pipeline.stop()
 
 
+def prepare_observations(
+    packets: list[Path],
+    output: Path,
+    *,
+    clock_domain: str,
+) -> int:
+    """Reference actual recorded RGB/IR streams without manufacturing depth."""
+    if not packets or len(packets) > 64 or clock_domain not in {"unix", "monotonic"}:
+        raise ValueError("invalid_observation_recording")
+    evidence = []
+    previous = None
+    recording = None
+    for path in packets:
+        raw = read_limited(path, MAX_BODY)
+        packet = Packet.model_validate_json(raw)
+        if (
+            packet.source_id not in {"usb", "rgbd", "recording", "quest"}
+            or not packet.rgb
+        ):
+            raise ValueError("recorded_image_required")
+        packet.validate_source(SOURCES)
+        identity = (packet.source_id, packet.session_id)
+        if recording is not None and recording != identity:
+            raise ValueError("observation_recording_changed")
+        if previous is not None and previous >= packet.sequence:
+            raise ValueError("evidence_sequence_not_increasing")
+        recording = identity
+        previous = packet.sequence
+        for kind in ("rgb", "ir"):
+            image = getattr(packet, kind)
+            if image is None:
+                continue
+            # RGB and IR can be independent sensors with different sizes.
+            decode(image, kind)
+            timestamp = packet.captured_ms if kind == "rgb" else packet.timestamps[kind]
+            evidence.append(
+                ObservationEvidence(
+                    seq=len(evidence),
+                    kind=kind,
+                    artifact_sha256=sha256(raw).hexdigest(),
+                    capture_session_id=packet.session_id,
+                    capture_sequence=packet.sequence,
+                    captured_ms=timestamp if clock_domain == "unix" else None,
+                    monotonic_ms=timestamp if clock_domain == "monotonic" else None,
+                    clock_id=packet.session_id if clock_domain == "monotonic" else None,
+                )
+            )
+    manifest = EvidenceManifest(observations=evidence)
+    payload = manifest.model_dump_json(exclude_none=True).encode("utf-8")
+    if len(payload) > MAX_EVIDENCE_BYTES:
+        raise ValueError("evidence_input_too_large")
+    with atomic_output(output) as stream:
+        stream.write(payload)
+    return len(evidence)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -264,6 +321,15 @@ def main(argv: list[str] | None = None) -> int:
     capture.add_argument("--session", required=True)
     capture.add_argument("--sequence", required=True, type=int)
     capture.add_argument("--serial")
+    observation = commands.add_parser(
+        "prepare-observations",
+        help="reference saved RGB/IR packets without map geometry",
+    )
+    observation.add_argument("output", type=Path)
+    observation.add_argument("packets", type=Path, nargs="+")
+    observation.add_argument(
+        "--clock-domain", choices=["unix", "monotonic"], required=True
+    )
     args = parser.parse_args(argv)
     try:
         if args.command == "capture-realsense":
@@ -275,6 +341,15 @@ def main(argv: list[str] | None = None) -> int:
                 stream.write(payload)
             print(
                 "Recorded an unqualified RGB-D pair. Survey, calibration and mask review are required."
+            )
+        elif args.command == "prepare-observations":
+            count = prepare_observations(
+                args.packets,
+                args.output,
+                clock_domain=args.clock_domain,
+            )
+            print(
+                f"Prepared {count} image observation reference(s); no metric geometry."
             )
         else:
             count = prepare(args.manifest, args.output)

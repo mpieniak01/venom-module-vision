@@ -13,7 +13,7 @@ type Source = {
   source: SourceId; status: Stage; error: string | null;
   map: MapRef | null; input_map: MapRef | null;
   layer_count: number | null; sample_count: number | null; point_count: number | null;
-  input_kind: "map" | "reconstruction"; capture_available: boolean;
+  input_kind: "map" | "reconstruction" | "evidence"; capture_available: boolean;
 };
 type Session = {
   schema_version: 1; session_id: string; label: string; status: SessionState;
@@ -39,7 +39,7 @@ function validSession(session: Session): boolean {
       && validRef(source.map) && validRef(source.input_map)
       && [source.layer_count, source.sample_count, source.point_count].every(count => count === null || (Number.isSafeInteger(count) && count >= 0))
       && typeof source.capture_available === "boolean" && (source.error === null || typeof source.error === "string")
-      && source.input_kind === (source.source === "usb" ? "reconstruction" : "map")));
+      && (source.source === "usb" ? ["reconstruction", "evidence"].includes(source.input_kind) : source.input_kind === "map")));
 }
 const sessionPath = (id: string) => path + "/" + encodeURIComponent(id);
 const read = (signal: AbortSignal): RequestInit => ({ method: "GET", signal, cache: "no-store", redirect: "error" });
@@ -77,7 +77,7 @@ function SourceEditor({ session, source, request, mutate, busy, onOpenMap, t }: 
   const maxBytes = (source.input_kind === "reconstruction" ? 128 : 32) * 1024 * 1024;
   const contentType = source.input_kind === "reconstruction" ? "application/x-ndjson" : "application/json";
   function upload() {
-    if (!file || !file.size || file.size > maxBytes) { setFileError(true); return; }
+    if (source.input_kind === "evidence" || !file || !file.size || file.size > maxBytes) { setFileError(true); return; }
     void mutate(signal => request<Session>(uploadPath, post(signal, file, contentType)), session.session_id);
   }
   async function loadDevices() {
@@ -117,7 +117,8 @@ function SourceEditor({ session, source, request, mutate, busy, onOpenMap, t }: 
       {source.input_map && <span>{t("mapRevision")} <b>{source.input_map.map_id} / {source.input_map.revision}</b></span>}
     </div>
     {source.error && source.status === "failed" && <p role="alert">{t("scanRejectedError")}</p>}
-    {editable && <>
+    {editable && source.input_kind === "evidence" && <p>{t("scanUsbObservationHelp")}</p>}
+    {editable && source.input_kind !== "evidence" && <>
       {source.source === "quest" && <p>{t("scanQuestHelp")}</p>}
       {source.source === "usb" && <p>{t("scanUsbHelp")}</p>}
       {source.source === "h40" && <>

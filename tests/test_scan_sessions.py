@@ -1,9 +1,12 @@
 import json
+import sqlite3
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from copy import deepcopy
 from hashlib import sha256
 from io import BytesIO
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -14,6 +17,13 @@ from test_reconstruction import document, setup
 from venom_module_vision.api import routes, scans
 from venom_module_vision.map_catalog import MapCatalog
 from venom_module_vision.scan_sessions import CreateScan, ScanError, ScanStore
+from venom_module_vision.scan_transport import (
+    MAX_CHUNK_BYTES,
+    TOKEN_TTL_MS,
+    TRANSFER_TTL_MS,
+    ScanProgress,
+    TransferCommit,
+)
 from venom_module_vision.spatial_map import MapDocument
 
 
@@ -394,3 +404,541 @@ def test_cancel_after_concurrent_catalogue_conflict(tmp_path, monkeypatch):
     with pytest.raises(ScanError, match="scan_not_open"):
         store.finish("run_1", catalog)
     assert store.create(request("quest", session_id="next")).status == "open"
+
+
+def hash_bytes(raw):
+    return sha256(raw).hexdigest()
+
+
+def test_legacy_record_migrates_on_write(tmp_path):
+    path = tmp_path / "scans.db"
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.execute(
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, record TEXT NOT NULL)"
+        )
+        connection.execute(
+            "CREATE TABLE artifacts (session_id TEXT NOT NULL, source TEXT NOT NULL, "
+            "document BLOB NOT NULL, PRIMARY KEY(session_id, source))"
+        )
+        connection.execute(
+            "INSERT INTO sessions VALUES (?, ?)",
+            (
+                "run_1",
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "session_id": "run_1",
+                        "label": "Room",
+                        "status": "open",
+                        "created_ms": 1,
+                        "updated_ms": 1,
+                        "sources": [
+                            {
+                                "source": "quest",
+                                "input_kind": "map",
+                                "status": "waiting",
+                            }
+                        ],
+                    }
+                ),
+            ),
+        )
+    store = ScanStore(path)
+    scan = store.get("run_1")
+    assert scan.sources[0].contribution == "geometry"
+    assert "chunk_transfer" in scan.sources[0].capabilities
+    assert store.create(request("quest")) == scan
+    with pytest.raises(ScanError, match="scan_transfer_denied"):
+        store.transfer_view("run_1", "quest", "invalid")
+    token = store.issue_token("run_1", "quest")
+    assert store.transfer_view("run_1", "quest", token.token).transfer.next_seq == 0
+
+
+def test_chunk_transfer_webxr_restart_retry_preview(client):
+    api, _, _ = client
+    created = api.post(
+        BASE,
+        json={
+            "session_id": "quest_xr",
+            "label": "Room",
+            "sources": ["quest", "h40"],
+            "building_id": "home",
+            "level_id": "ground",
+        },
+    )
+    assert created.status_code == 200
+    url = BASE + "/quest_xr"
+    scoped = api.post(url + "/transfer-token", json={"source": "quest"}).json()
+    token = {"Authorization": "Bearer " + scoped["token"]}
+    assert api.get(url, headers=token).status_code == 403
+    assert api.post(url + "/finish", headers=token).status_code == 403
+    assert api.get(url + "/preview?source=quest", headers=token).status_code == 403
+    assert api.get(url + "/transfer?source=h40", headers=token).status_code == 403
+    assert (
+        api.get(BASE + "/other/transfer?source=quest", headers=token).status_code == 403
+    )
+    assert (
+        api.get(
+            url + "/transfer?source=quest",
+            headers={**token, "origin": "http://untrusted"},
+        ).status_code
+        == 403
+    )
+    assert api.get(url + "/preview?source=quest").status_code == 404
+    progress = {
+        "seq": 0,
+        "status": "capturing",
+        "detected_ms": 21,
+        "monotonic_ms": 10,
+        "frame_id": "head",
+        "accepted_count": 1,
+        "pose": {
+            "kind": "headset",
+            "tracking": "tracked",
+            "position_m": [0, 1, 0],
+            "orientation": [0, 0, 0, 1],
+        },
+    }
+    progress_url = url + "/progress?source=quest"
+    first = api.post(progress_url, json=progress, headers=token)
+    assert first.status_code == 200
+    assert first.json()["progress"]["received_ms"] > 0
+    assert api.post(progress_url, json=progress, headers=token).json() == first.json()
+    assert (
+        api.post(
+            progress_url, json={**progress, "status": "paused"}, headers=token
+        ).status_code
+        == 409
+    )
+    assert (
+        api.post(progress_url, json={**progress, "seq": 2}, headers=token).status_code
+        == 409
+    )
+    raw = (Path(__file__).parent / "fixtures" / "quest_webxr_scan_v1.json").read_bytes()
+    chunks = [raw[:250], raw[250:]]
+
+    def upload(seq, data, digest=None):
+        return api.post(
+            url + f"/chunks?source=quest&seq={seq}",
+            content=data,
+            headers={
+                **token,
+                "Content-Type": "application/octet-stream",
+                "X-Chunk-SHA256": digest or hash_bytes(data),
+            },
+        )
+
+    assert upload(1, chunks[1]).status_code == 409
+    assert upload(0, chunks[0], "0" * 64).status_code == 422
+    staged = upload(0, chunks[0])
+    assert staged.status_code == 200
+    assert staged.json()["transfer"]["next_seq"] == 1
+    assert upload(0, chunks[0]).json() == staged.json()
+    assert upload(0, b"conflict").status_code == 409
+    assert (
+        api.get(url + "/transfer?source=quest", headers=token).json() == staged.json()
+    )
+    commit_url = url + "/commit?source=quest"
+    commit = {"chunk_count": 2, "format": "map", "sha256": hash_bytes(raw)}
+    assert api.post(commit_url, json=commit, headers=token).status_code == 409
+    assert upload(1, chunks[1]).status_code == 200
+    assert (
+        api.post(
+            commit_url, json={**commit, "sha256": "0" * 64}, headers=token
+        ).status_code
+        == 422
+    )
+    success = api.post(commit_url, json=commit, headers=token)
+    assert success.status_code == 200, success.text
+    result = success.json()
+    assert result["transfer"]["committed_sha256"] == hash_bytes(raw)
+    assert api.post(commit_url, json=commit, headers=token).json() == result
+    assert upload(0, chunks[0]).json() == result
+    assert (
+        api.post(
+            commit_url, json={**commit, "chunk_count": 1}, headers=token
+        ).status_code
+        == 409
+    )
+    preview = api.get(url + "/preview?source=quest").json()
+    assert preview["sha256"] == result["map"]["sha256"]
+    assert preview["document"]["map_id"] == result["map"]["map_id"]
+    assert preview["document"]["building"] == "home"
+    assert preview["document"]["level"] == "ground"
+    assert preview["document"]["sources"][0]["captured_ms"] is None
+    assert preview["document"]["status"] == "pending"
+    assert api.post(url + "/finish").status_code == 409
+    assert api.post(url + "/map?source=h40", json=neutral()).status_code == 200
+    finished = api.post(url + "/finish")
+    assert finished.status_code == 200
+    assert finished.json()["status"] == "finished"
+    assert api.get(url + "/preview?source=quest").status_code == 404
+    assert (
+        api.post(commit_url, json=commit, headers=token).json()["session_status"]
+        == "finished"
+    )
+
+
+def test_observation_only_requires_manifest_and_never_catalogues(tmp_path):
+    store = ScanStore(tmp_path / "scans.db")
+    catalogue = MapCatalog(tmp_path / "maps")
+    scan = store.create(
+        CreateScan(
+            session_id="run_1",
+            label="Room",
+            sources=["usb"],
+            contributions={"usb": "observation"},
+            scan_kind="observation",
+        )
+    )
+    assert scan.sources[0].input_kind == "evidence"
+    with pytest.raises(ScanError, match="scan_not_ready"):
+        store.finish("run_1", catalogue)
+    with pytest.raises(ScanError, match="scan_contribution_mismatch"):
+        store.upload_reconstruction("run_1", BytesIO(reconstruction()))
+    token = store.issue_token("run_1", "usb").token
+    raw = json.dumps(
+        {
+            "schema_version": 1,
+            "observations": [
+                {
+                    "seq": 0,
+                    "kind": "ir",
+                    "artifact_sha256": "a" * 64,
+                    "monotonic_ms": 12,
+                    "capture_session_id": "survey",
+                    "capture_sequence": 1,
+                }
+            ],
+        }
+    ).encode()
+    store.upload_chunk("run_1", "usb", 0, hash_bytes(raw), raw, token)
+    with pytest.raises(ScanError, match="scan_contribution_mismatch"):
+        store.commit_transfer(
+            "run_1",
+            "usb",
+            TransferCommit(
+                chunk_count=1,
+                sha256=hash_bytes(raw),
+                format="map",
+            ),
+            token,
+        )
+    ready = store.commit_transfer(
+        "run_1",
+        "usb",
+        TransferCommit(
+            chunk_count=1,
+            sha256=hash_bytes(raw),
+            format="evidence",
+        ),
+        token,
+    )
+    assert ready.map is None
+    assert ready.evidence.observations[0].kind == "ir"
+    assert ready.evidence.sha256 == hash_bytes(raw)
+    assert ready.status == "ready"
+    finished = ScanStore(store.path).finish("run_1", catalogue)
+    assert finished.sources[0].evidence == ready.evidence
+    assert finished.sources[0].status == "published"
+    assert finished.status == "finished"
+    assert catalogue.summaries() == []
+
+
+def test_transfer_expiry_rotation_reset_and_cancel(tmp_path, monkeypatch):
+    clock = 100
+    monkeypatch.setattr("venom_module_vision.scan_sessions._now", lambda: clock)
+    store = ScanStore(tmp_path / "scans.db")
+    store.create(request("quest"))
+    old = store.issue_token("run_1", "quest")
+    raw = raw_map("quest")
+    store.upload_chunk("run_1", "quest", 0, hash_bytes(raw), raw, old.token)
+    clock += TOKEN_TTL_MS
+    with pytest.raises(ScanError, match="scan_transfer_denied"):
+        store.transfer_view("run_1", "quest", old.token)
+    token = store.issue_token("run_1", "quest")
+    assert store.transfer_view("run_1", "quest", token.token).transfer.next_seq == 1
+    clock += TRANSFER_TTL_MS
+    assert store.transfer_view("run_1", "quest", None).transfer.next_seq == 0
+    token = store.issue_token("run_1", "quest")
+    assert store.get("run_1").sources[0].error == "scan_transfer_expired"
+    store.upload_chunk("run_1", "quest", 0, hash_bytes(raw), raw, token.token)
+    reset = store.issue_token("run_1", "quest", reset=True)
+    with pytest.raises(ScanError, match="scan_transfer_denied"):
+        store.transfer_view("run_1", "quest", token.token)
+    assert store.transfer_view("run_1", "quest", reset.token).transfer.next_seq == 0
+    store.upload_chunk("run_1", "quest", 0, hash_bytes(raw), raw, reset.token)
+    assert store.cancel("run_1").status == "cancelled"
+    with pytest.raises(ScanError, match="scan_transfer_denied"):
+        store.transfer_view("run_1", "quest", reset.token)
+    with closing(sqlite3.connect(store.path)) as connection:
+        assert (
+            connection.execute("SELECT COUNT(*) FROM transfer_chunks").fetchone()[0]
+            == 0
+        )
+        assert (
+            connection.execute("SELECT COUNT(*) FROM transfer_tokens").fetchone()[0]
+            == 0
+        )
+
+
+def test_transfer_concurrent_chunk_and_commit_and_manual_fallback(tmp_path):
+    store = ScanStore(tmp_path / "scans.db")
+    store.create(request("quest"))
+    raw = raw_map("quest")
+    token = store.issue_token("run_1", "quest").token
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        chunks = list(
+            pool.map(
+                lambda _: ScanStore(store.path).upload_chunk(
+                    "run_1",
+                    "quest",
+                    0,
+                    hash_bytes(raw),
+                    raw,
+                    token,
+                ),
+                range(2),
+            )
+        )
+        commit = TransferCommit(chunk_count=1, sha256=hash_bytes(raw), format="map")
+        committed = list(
+            pool.map(
+                lambda _: ScanStore(store.path).commit_transfer(
+                    "run_1", "quest", commit, token
+                ),
+                range(2),
+            )
+        )
+    assert chunks[0] == chunks[1]
+    assert committed[0] == committed[1]
+    with closing(sqlite3.connect(store.path)) as connection:
+        row = connection.execute("SELECT data,digest FROM transfer_chunks").fetchone()
+        assert row == (None, hash_bytes(raw))
+        assert token not in (
+            connection.execute("SELECT digest FROM transfer_tokens").fetchone()[0],
+        )
+    direct = store.upload_map("run_1", "quest", raw_map("quest"))
+    assert direct.sources[0].transfer.next_seq == 0
+    with pytest.raises(ScanError, match="scan_transfer_denied"):
+        store.commit_transfer("run_1", "quest", commit, token)
+
+
+def test_transfer_invalid_documents_and_limits(tmp_path, monkeypatch):
+    store = ScanStore(tmp_path / "scans.db")
+    store.create(
+        CreateScan(
+            session_id="run_1",
+            label="Room",
+            sources=["quest"],
+            level_id="ground",
+        )
+    )
+    with pytest.raises(ScanError, match="scan_payload_too_large"):
+        store.upload_chunk(
+            "run_1", "quest", 0, "0" * 64, b"a" * (MAX_CHUNK_BYTES + 1), None
+        )
+    with pytest.raises(ScanError, match="invalid_scan"):
+        store.upload_chunk("run_1", "quest", 0, hash_bytes(b""), b"", None)
+    with monkeypatch.context() as context:
+        context.setattr("venom_module_vision.scan_sessions.MAX_MAP_BYTES", 1)
+        with pytest.raises(ScanError, match="scan_payload_too_large"):
+            store.upload_chunk("run_1", "quest", 0, hash_bytes(b"aa"), b"aa", None)
+    raw = json.dumps({**neutral("quest"), "level": "elsewhere"}).encode()
+    store.upload_chunk("run_1", "quest", 0, hash_bytes(raw), raw, None)
+    with pytest.raises(ScanError, match="invalid_scan_map"):
+        store.commit_transfer(
+            "run_1",
+            "quest",
+            TransferCommit(
+                chunk_count=1,
+                format="map",
+                sha256=hash_bytes(raw),
+            ),
+            None,
+        )
+    assert store.get("run_1").sources[0].map is None
+    assert store.cancel("run_1").status == "cancelled"
+    store.create(
+        CreateScan(
+            session_id="obs",
+            label="Room",
+            sources=["usb"],
+            contributions={"usb": "observation"},
+        )
+    )
+    raw = b'{"observations":[]}'
+    store.upload_chunk("obs", "usb", 0, hash_bytes(raw), raw, None)
+    with pytest.raises(ScanError, match="invalid_scan_evidence"):
+        store.commit_transfer(
+            "obs",
+            "usb",
+            TransferCommit(
+                chunk_count=1,
+                format="evidence",
+                sha256=hash_bytes(raw),
+            ),
+            None,
+        )
+
+
+def test_usb_quality_only_is_not_image_observation(tmp_path):
+    store = ScanStore(tmp_path / "scans.db")
+    store.create(
+        CreateScan(
+            session_id="obs",
+            label="Room",
+            sources=["usb"],
+            contributions={"usb": "observation"},
+        )
+    )
+    raw = json.dumps(
+        {
+            "observations": [
+                {
+                    "seq": 0,
+                    "kind": "quality",
+                    "artifact_sha256": "a" * 64,
+                    "monotonic_ms": 1,
+                }
+            ]
+        }
+    ).encode()
+    store.upload_chunk("obs", "usb", 0, hash_bytes(raw), raw, None)
+    with pytest.raises(ScanError, match="invalid_scan_evidence"):
+        store.commit_transfer(
+            "obs",
+            "usb",
+            TransferCommit(
+                chunk_count=1,
+                format="evidence",
+                sha256=hash_bytes(raw),
+            ),
+            None,
+        )
+
+
+@pytest.mark.parametrize(
+    ("pose", "timed", "reason"),
+    [
+        ({"kind": "headset", "tracking": "tracked"}, True, "incomplete_tracked_pose"),
+        (
+            {"kind": "headset", "tracking": "lost", "position_m": [0, 0, 0]},
+            True,
+            "untracked_pose_coordinates",
+        ),
+        (
+            {
+                "kind": "headset",
+                "tracking": "tracked",
+                "position_m": [0, 0, 0],
+                "orientation": [1, 1, 1, 1],
+            },
+            True,
+            "unit_quaternion_required",
+        ),
+        (
+            {
+                "kind": "headset",
+                "tracking": "tracked",
+                "position_m": [0, 0, 0],
+                "orientation": [0, 0, 0, 1],
+            },
+            False,
+            "pose_frame_and_time_required",
+        ),
+    ],
+)
+def test_invalid_progress_pose(pose, timed, reason):
+    metadata = {"frame_id": "room", "monotonic_ms": 1} if timed else {}
+    with pytest.raises(ValueError, match=reason):
+        ScanProgress.model_validate(
+            {"seq": 0, "status": "capturing", "pose": pose, **metadata}
+        )
+
+
+def test_invalid_transfer_token_cannot_reserve_upload(client, monkeypatch):
+    api, _, _ = client
+    assert (
+        api.post(
+            BASE, json={"session_id": "auth", "label": "Room", "sources": ["quest"]}
+        ).status_code
+        == 200
+    )
+    url = BASE + "/auth"
+
+    def forbidden_reservation():
+        pytest.fail("invalid token reserved an upload slot")
+
+    monkeypatch.setattr(scans, "_reserve_upload", forbidden_reservation)
+    headers = {"Authorization": "Bearer smx2_" + "x" * 43}
+    raw = b"abc"
+    assert (
+        api.post(
+            url + "/chunks?source=quest&seq=0",
+            content=raw,
+            headers={
+                **headers,
+                "Content-Type": "application/octet-stream",
+                "X-Chunk-SHA256": hash_bytes(raw),
+            },
+        ).status_code
+        == 403
+    )
+    assert (
+        api.post(url + "/commit?source=quest", json={}, headers=headers).status_code
+        == 403
+    )
+
+
+def test_preview_uses_consistent_sqlite_snapshot(tmp_path, monkeypatch):
+    store = ScanStore(tmp_path / "scans.sqlite")
+    store.create(request("quest"))
+    old = store.upload_map("run_1", "quest", raw_map("quest")).sources[0].map
+    with closing(sqlite3.connect(store.path)) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+    original_read = store._read
+
+    def read_then_replace(connection, session_id):
+        scan = original_read(connection, session_id)
+        monkeypatch.undo()
+        replacement = neutral("quest")
+        replacement["layers"][0]["vertices"][1] = [2, 0, 0]
+        store.upload_map(session_id, "quest", json.dumps(replacement).encode())
+        return scan
+
+    monkeypatch.setattr(store, "_read", read_then_replace)
+    assert store.preview("run_1", "quest").digest() == old.sha256
+    assert store.preview("run_1", "quest").digest() != old.sha256
+
+
+def test_upload_requires_exact_media_and_scoped_auth(client, monkeypatch):
+    api, _, _ = client
+    api.post(
+        BASE, json={"session_id": "run_1", "label": "Room", "sources": ["quest", "usb"]}
+    )
+    url = BASE + "/run_1"
+    assert api.post(url + "/transfer-token", json={"source": "usb"}).status_code == 409
+    assert api.get(url + "/transfer?source=no").status_code == 422
+    assert (
+        api.get(
+            url + "/transfer?source=quest",
+            headers={"Authorization": "Bearer malformed"},
+        ).status_code
+        == 403
+    )
+    raw = b"abc"
+    headers = {
+        "Content-Type": "application/octet-stream",
+        "X-Chunk-SHA256": hash_bytes(raw),
+    }
+    chu = url + "/chunks?source=quest&seq=0"
+    assert api.post(chu, content=raw).status_code == 422
+    assert (
+        api.post(
+            chu, content=raw, headers={**headers, "Content-Type": "application/json"}
+        ).status_code
+        == 415
+    )
+    monkeypatch.setattr(scans, "MAX_CHUNK_BYTES", 1)
+    assert api.post(chu, content=raw, headers=headers).status_code == 413

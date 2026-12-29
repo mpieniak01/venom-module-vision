@@ -2,13 +2,31 @@
 
 ## Sesja i źródła
 
-Otwórz Vision i kartę map. Utwórz sesję, wybierz wyłącznie dostępne źródła i nadaj jej nazwę. Przygotuj co najmniej jedną mapę z każdego wybranego źródła.
+Otwórz Vision i kartę map. Utwórz sesję, wybierz wyłącznie dostępne źródła i nadaj jej nazwę. Formularz w tej wersji tworzy sesję geometrii. Sesję obserwacji USB można utworzyć przez POST /api/vision/v1/scans, np. z ciałem `{"session_id":"usb-observations","label":"Obserwacje","sources":["usb"],"contributions":{"usb":"observation"}}`. Geometria wymaga mapy, obserwacja wymaga manifestu dowodów.
 
 - H40: wybierz odkurzacz z listy Smart Life i pobierz istniejącą mapę przestrzenną. Jeśli integracja jest niedostępna, można wybrać uprzednio zapisany plik MapDocument H40.
-- Quest: w panelu XR uruchom skanowanie sceny WebXR na zgodnym headsetcie. Udziel wymaganych uprawnień, zakończ przechwytywanie i pobierz MapDocument. Zaimportuj go w sesji Vision.
+- Quest: w panelu XR uruchom skanowanie sceny WebXR na zgodnym headsetcie. Udziel wymaganych uprawnień, zakończ przechwytywanie i pobierz MapDocument. Zaimportuj go w sesji Vision albo połącz skaner z wybranym źródłem sesji za pomocą krótkotrwałego tokena. Bezpośredni transfer i weryfikacja sumy są opisane w [kontrakcie API](scan-sessions.md#direct-transfer-protocol-v1).
+- USB RGB-IR: przygotuj obserwacje z zapisanych obrazów, bez wymogu metrycznej głębi i bez tworzenia mapy.
 - USB RGB-D: pozyskaj zarejestrowane pomiary RGB i głębi oraz pozycję kolejnych nieruchomych stanowisk. Przygotuj plik NDJSON zgodnie z poniższą procedurą i wczytaj go do sesji.
 
-Zakończenie sesji publikuje oddzielne mapy oczekujące na kwalifikację w katalogu. Podgląd map umożliwia sprawdzenie geometrii i jednostek. Nie uaktywnia się mapy automatycznie po skanowaniu.
+Zakończenie sesji publikuje oddzielne mapy oczekujące na kwalifikację w katalogu oraz zachowuje manifesty obserwacji. Podgląd map umożliwia sprawdzenie geometrii i jednostek. Nie uaktywnia się mapy automatycznie po skanowaniu.
+
+## Obserwacje RGB i IR
+
+Dla zapisanych pakietów z istniejącego adaptera, z rzeczywistymi kanałami
+obrazu, przygotuj manifest dowodów:
+
+~~~bash
+python -m venom_module_vision.scan_acquisition prepare-observations observations.json packet-1.json packet-2.json --clock-domain monotonic
+~~~
+
+Podaj rzeczywistą domenę zegara (`monotonic` lub `unix`). Narzędzie odczytuje
+i sprawdza istniejące obrazy, zachowuje osobne czasy RGB i IR, identyfikator
+sesji oraz SHA-256 oryginalnego pakietu. Zachowaj oryginały lokalnie i
+prześlij manifest jako `format:evidence` dla źródła `observation` przez
+[transfer porcjami](scan-sessions.md#direct-transfer-protocol-v1). Kwalifikacja
+głębi i kalibracji wymaga niezależnych pomiarów. Obrazy mogą mieć różne
+rozdzielczości.
 
 ## Kamera USB RGB-D
 
