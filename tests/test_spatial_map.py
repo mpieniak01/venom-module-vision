@@ -259,10 +259,13 @@ def test_catalogue_concurrent_import_and_interrupted_activation(
 @pytest.fixture
 def map_client(monkeypatch, tmp_path):
     operations = []
+
+    def same_origin(request):
+        return request.headers.get("origin") == "http://localhost"
+
     transport = SimpleNamespace(
         is_localhost_request=lambda request: request.client.host == "127.0.0.1",
-        is_same_origin_request=lambda request: request.headers.get("origin")
-        == "http://localhost",
+        is_same_origin_request=same_origin,
         require_operator_request=lambda request: None,
     )
     policy = SimpleNamespace(
