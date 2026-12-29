@@ -40,3 +40,40 @@ DEV hardware verification on the local Windows USB 0C45:6375 device (2026-12-29)
 The solver uses 7 × 6 inner corners in each view, fits a pinhole model and distortion for each camera, and estimates their relative transform. RMS reprojection error above one pixel rejects the fit. Board poses are discarded after solving. A failed trial produces no new profile. No image is transmitted during calibration.
 
 Rectification aligns corresponding epipolar lines. Parallax remains, so an RGB pixel and the same IR pixel need not represent the same point. Infrared intensity alone does not measure range. The provider never creates a depth map or claims metric object distances. A scene model can still produce relative depth from RGB.
+
+## Guided calibration in Vision
+
+Open **USB RGB–IR · camera and calibration** in Live or in a scan session that includes USB. The camera controls use the same local operator API and request the known native profile. The capture expires after five minutes. Prepare the printed target before starting. Closing the workspace hides the preview; use Stop to release the readers immediately. Camera capture and a spatial scan session have independent lifecycles.
+
+1. Print the 8 × 7 square board (7 × 6 inner corners) from the PDF control. Enter its measured square size in integer millimetres, 10–23 mm. Keep the sensors fixed throughout the trial.
+2. Begin a guided trial and add fresh, complete paired observations. The sharpness indicator is Laplacian variance in the board region (minimum 20, provisional DEV threshold). Duplicate poses are rejected. The fit requires at least ten unique poses, a centre cell and both horizontal and vertical edges in a 3 × 3 grid for each channel. The grid excludes resize padding. Move and tilt the board; vary its distance. Up to 30 poses are retained in memory until fitting or capture termination.
+3. Fit the profile, requiring joint reprojection RMS ≤ 1 px. The geometry is fitted in the padded 640 × 480 preview coordinates. Neither the saved candidate nor the rectified images supply depth.
+4. Collect three or more independent board poses at measured distances of 0.15–5 m (separated by at least 3 cm). Measure from the RGB optical centre to the board centre; use new placements. The software computes per-channel reprojection and epipolar residual RMS, all ≤ 1 px, plus an independent distance residual. The provisional DEV distance tolerance is 3 cm or 5% of the measured distance, whichever is larger. A failing check prevents saving. These thresholds permit a candidate only.
+5. Save the optical candidate to the private Vision module state. It contains schema version, fitted RGB/IR intrinsics and distortion, relative rigid transform, source fingerprint and native sizes, NV12/L8 format, preview size, coverage, fit count and independent check results. No target images are persisted.
+6. Select a stored candidate and switch between raw (unrectified) and rectified previews. The dashed polygon approximates the common valid image support, excluding padding. It is not a correspondence map; residual parallax depends on scene distance. The RGB object labels are W1 local tracks only. Export the rig JSON for the existing CLI `live --rig` workflow. Invalidate the stored candidate after changes in lens focus, mounting or camera geometry; matching device/size alone does not establish continued validity.
+
+### Station position
+
+A separate survey is needed to place a fixed camera in a common space. Select a stored optical candidate and fill the JSON template. Record:
+
+- `frame_id`, `frame_revision` and `station_id`, identifying a right-handed metric reference frame and station;
+- at least six noncoplanar distinct FIT points in `fit` and at least three independent CHECK points in `check`, each with `world_m:[x,y,z]` and `pixel:[u,v]` in the **unrectified RGB 640 × 480 padded view**;
+- an independently surveyed `reference_pose` with that frame, translation in meters and camera-to-world optical XYZW quaternion (optical axes right/down/forward).
+
+The solver checks distinct measured and pixel points, positive depths and 3D geometry. It fits RGB PnP, evaluates untouched CHECK points, compares position/orientation against the supplied reference and reports approximate pinhole FOV, fit and check RMS, check P95, position and angular errors. A candidate requires FIT/CHECK RMS ≤ 1 px, position error ≤ 0.10 m and angle error ≤ 5°. Candidate files include the optical-profile digest and survey. Invalidating the optical candidate invalidates its dependent station calibration. This path does not apply the station pose to live frames automatically.
+
+The operator endpoints under `/api/vision/v1/usb-rgb-ir/calibration` are:
+
+| Method | Path | Request |
+|---|---|---|
+| GET | /status | Current in-memory trial and quality, coverage and checks |
+| GET | /board?square_mm=22 | A4 PDF bytes, base64 JSON |
+| POST | /begin | session_id, square_mm |
+| POST | /sample, /solve, /save | session_id |
+| POST | /check | session_id, distance_m |
+| GET | /profiles, /profiles/{profile_id} | List current candidates / read profile |
+| POST | /align | session_id, profile_id or null |
+| POST | /invalidate | profile_id |
+| POST | /station | station survey JSON (max. 32 KiB) |
+
+The trial requires a fresh paired sample and the same capture session; capture termination frees trial data. Profile writes are immutable and atomic. Invalidated profiles are excluded from active selection. None of these candidates activate spatial maps, establish real depth or qualify a globally located observation. B2 remains pending until two independent optical and station procedures are run physically in day, dim-light and IR conditions.

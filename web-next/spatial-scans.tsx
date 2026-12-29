@@ -1,3 +1,4 @@
+import { UsbCamera } from "./usb-camera";
 import { useEffect, useRef, useState } from "react";
 import { type Translate } from "./messages";
 import { api, type Transport } from "./stream";
@@ -307,6 +308,7 @@ export function SpatialScans({ request, uuid, t, onOpenMap, renderPreview }: Rea
   const previewSource = session?.session_id === preview?.id ? session?.sources.find(source => source.source === preview?.source) : undefined;
   return <div className={styles.scanPane}>
     <p>{t("scanIntro")}</p>
+    {(selectedSources.includes("usb") || session?.sources.some(source => source.source === "usb")) && <UsbCamera request={request} t={t} />}
     <section className={styles.scanSource}>
       <h3>{t("scanNew")}</h3>
       <label>{t("scanLabel")} <input value={label} maxLength={128} disabled={busy}

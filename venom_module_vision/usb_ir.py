@@ -191,26 +191,48 @@ def _rectify(rig):
     )
 
 
+def board_views(pair):
+    return cv2.cvtColor(pair.rgb, cv2.COLOR_RGB2GRAY), cv2.equalizeHist(pair.ir)
+
+
+def board_corners(view):
+    found, points = cv2.findChessboardCornersSB(view, GRID)
+    if not found:
+        return None, {"found": False, "sharpness": None}
+    x, y, w, h = cv2.boundingRect(points)
+    crop = view[y : y + h, x : x + w]
+    sharpness = float(cv2.Laplacian(crop, cv2.CV_32F).var())
+    return points, {"found": True, "sharpness": round(sharpness, 2)}
+
+
 class BoardSession:
     """Collect varied poses in memory. Persist only fitted geometry."""
 
     def __init__(self):
         self.samples = []
         self.points = []
+        self.ir_points = []
         self.device = None
+        self.last = {}
 
-    def add(self, pair: Pair):
+    def add(self, pair: Pair, *, minimum_sharpness=0):
         if self.device and self.device != pair.device:
             raise ValueError("usb_device_or_resolution_changed")
-        rgb = cv2.cvtColor(pair.rgb, cv2.COLOR_RGB2GRAY)
-        ir = cv2.equalizeHist(pair.ir)
-        first, left = cv2.findChessboardCornersSB(rgb, GRID)
-        if not first:
+        rgb, ir = board_views(pair)
+        left, color_quality = board_corners(rgb)
+        right, ir_quality = board_corners(ir)
+        self.last = {"rgb": color_quality, "ir": ir_quality}
+        if left is None:
+            self.last["code"] = "missing_rgb"
             return "Nie widzę całego wzorca w kolorze."
-        second, right = cv2.findChessboardCornersSB(ir, GRID)
-        if not second:
+        if right is None:
+            self.last["code"] = "missing_ir"
             return "Nie widzę wzorca w IR. Sprawdź matowy wydruk i oświetlenie."
+        if min(color_quality["sharpness"], ir_quality["sharpness"]) < minimum_sharpness:
+            self.last["code"] = "blurred"
+            return "Wzorzec jest nieostry."
         if np.sum((left[0] - left[-1]) * (right[0] - right[-1])) <= 0:
+            self.last["code"] = "orientation"
             return "Niezgodna orientacja narożników. Obróć kartkę."
         if any(
             min(
@@ -220,10 +242,13 @@ class BoardSession:
             < 16
             for x in self.points
         ):
+            self.last["code"] = "duplicate"
             return "Zmień położenie lub nachylenie kartki."
         self.device = pair.device
         self.points.append(left)
+        self.ir_points.append(right)
         self.samples.append((rgb, ir))
+        self.last["code"] = "accepted"
         return f"Przyjęto {len(self.points)}/{POSES}. Zmień położenie i kąt."
 
     def solve(self, square_mm):

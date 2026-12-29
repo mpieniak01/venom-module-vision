@@ -238,6 +238,8 @@ class UsbProvider:
         self.stop = Event()
         self.state = {"state": "idle", "session_id": None, "capture_status": None}
         self.stats = None
+        self.latest = None
+        self.alignment = None
 
     def status(self):
         with self.lock:
@@ -263,6 +265,8 @@ class UsbProvider:
             key = secrets.token_hex(16)
             self.stop = Event()
             self.stats = Stats()
+            self.latest = None
+            self.alignment = None
             self.state = {
                 "state": "starting",
                 "session_id": session_id,
@@ -271,6 +275,7 @@ class UsbProvider:
                 "streams": None,
                 "output_size": list(SIZE),
                 "depth_available": False,
+                "alignment_id": None,
             }
             self.thread = Thread(
                 target=self._run, args=(config, session_id, key), daemon=True
@@ -289,6 +294,37 @@ class UsbProvider:
             ):
                 self.state["state"] = "stopping"
                 self.stop.set()
+                self.latest = None
+            return self._snapshot()
+
+    def latest_pair(self, session_id):
+        with self.lock:
+            if (
+                self.state["session_id"] != session_id
+                or self.state["state"] != "running"
+                or self.latest is None
+                or monotonic() - self.latest[0] > 2.5
+            ):
+                raise BridgeError("fresh_usb_pair_required")
+            return self.latest[1]
+
+    def align(self, session_id, profile_id, alignment, support):
+        with self.lock:
+            if (
+                self.state["session_id"] != session_id
+                or self.state["state"] != "running"
+            ):
+                raise BridgeError("fresh_usb_pair_required")
+            if alignment is not None and (
+                self.latest is None
+                or monotonic() - self.latest[0] > 2.5
+                or self.latest[1].device != alignment.device
+            ):
+                raise BridgeError("profile_mismatch")
+            self.alignment = alignment
+            self.state["alignment_id"] = profile_id
+            self.state["alignment_from_sequence"] = None
+            self.state["common_support"] = support
             return self._snapshot()
 
     def _run(self, config, session_id, key):
@@ -309,14 +345,27 @@ class UsbProvider:
                     with self.lock:
                         self.state["capture_status"] = item.report.status
                         self.stats.add(item)
+                        self.latest = (
+                            (monotonic(), item.pair) if item.pair is not None else None
+                        )
+                        alignment = self.alignment
                     empty = empty + 1 if item.report.status == "waiting" else 0
                     if empty >= 5:
                         raise BridgeError("disconnected")
                     if item.pair is not None and not self.stop.is_set():
                         sequence += 1
-                        if _post(item.pair.packet(session_id, sequence, "auto"), key):
+                        if _post(
+                            item.pair.packet(session_id, sequence, "auto", alignment),
+                            key,
+                        ):
                             with self.lock:
                                 self.stats.sent += 1
+                                if (
+                                    alignment is not None
+                                    and alignment is self.alignment
+                                    and not self.state.get("alignment_from_sequence")
+                                ):
+                                    self.state["alignment_from_sequence"] = sequence
                     self.stop.wait(max(0, 1 / config.fps - (monotonic() - started)))
         except BridgeError as exc:
             if not self.stop.is_set():
@@ -329,9 +378,17 @@ class UsbProvider:
         finally:
             with self.lock:
                 self.stats.ended = monotonic()
+                self.latest = None
+                self.alignment = None
                 self.state["state"] = final
+                self.state["alignment_id"] = None
+                self.state["common_support"] = None
                 if terminal:
                     self.state["capture_status"] = terminal
+            # A stopped capture cannot keep a board-image collection alive.
+            from .usb_calibration import optical
+
+            optical.end(session_id)
 
 
 provider = UsbProvider()

@@ -1,5 +1,6 @@
 "use client";
 
+import { UsbCamera } from "./usb-camera";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
@@ -899,7 +900,7 @@ function Workspace(props: Readonly<WorkspaceProps>) {
           </button>
         </div>
       </div>
-      {live ? <LiveViews {...props} /> : <Library {...props} />}
+      {live ? <><UsbCamera request={props.request} t={t} /><LiveViews {...props} /></> : <Library {...props} />}
     </>
   );
 }
