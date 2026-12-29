@@ -241,3 +241,49 @@ def test_prepare_rejects_unusable_reconstruction_without_partial_output(
     with pytest.raises(ValueError, match=reason):
         prepare(manifest, output)
     assert set(tmp_path.iterdir()) == original_files
+
+
+def test_prepare_validates_final_map_contract(tmp_path):
+    packet, station, mask, setup = example()
+    setup = setup.model_copy(update={"frame_id": "_room"})
+    station = station.model_copy(
+        update={"pose": station.pose.model_copy(update={"frame": "_room"})}
+    )
+    (tmp_path / station.packet).write_text(packet.model_dump_json())
+    (tmp_path / station.static_mask).write_bytes(mask)
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(Manifest(setup=setup, stations=(station,)).model_dump_json())
+    output = tmp_path / "capture.ndjson"
+    originals = set(tmp_path.iterdir())
+    with pytest.raises(ValueError, match="string_pattern_mismatch"):
+        prepare(manifest, output)
+    assert set(tmp_path.iterdir()) == originals
+
+
+def test_capture_atomic_output_on_io_failure(tmp_path, monkeypatch):
+    from venom_module_vision import scan_acquisition
+
+    packet, _, _, _ = example()
+    monkeypatch.setattr(scan_acquisition, "capture_realsense", lambda *args: packet)
+    destination = tmp_path / "packet.json"
+    args = [
+        "capture-realsense",
+        str(destination),
+        "--session",
+        "survey",
+        "--sequence",
+        "1",
+    ]
+
+    def fail_sync(_):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(scan_acquisition.os, "fsync", fail_sync)
+        assert main(args) == 2
+    assert not list(tmp_path.iterdir())
+    assert main(args) == 0
+    original = destination.read_bytes()
+    assert main(args) == 2
+    assert destination.read_bytes() == original
+    assert list(tmp_path.iterdir()) == [destination]

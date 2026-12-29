@@ -92,15 +92,18 @@ requests finish. Vision first checks for conflicting catalogue revisions,
 then freezes the inputs in a durable `finalizing` state. Each pending map
 publication is independently atomic. An interrupted finish may already have
 published some source maps, marked `published`; finish can safely resume at
-the same revisions. No source updates or cancellation are allowed once
-publication starts. A session is `finished` only after all selected map
+the same revisions. Source updates are forbidden after publication starts. A transient storage error
+must be retried. A persistent map revision conflict permits cancellation to
+release the session slot while retaining already published maps. A session is `finished` only after all selected map
 revisions have been published. Repeated finish of a finished session is
 idempotent. Activation is an independent catalogue operation that requires a
 validated map; the scan workflow publishes pending maps only.
 
-Cancellation is permitted in an open session and deletes staged map bodies.
+Cancellation is permitted in an open session or a finalizing session blocked
+by a map revision conflict. It deletes staged map bodies.
 The cancelled record retains source input descriptors for review, clears the
-unpublished map references and rejects further capture, upload or finish.
+unpublished map references, preserves published references, and rejects further
+capture, upload or finish.
 Repeated cancellation is idempotent.
 
 Session metadata and staged maps live in the Core-prefixed Vision state file
@@ -117,7 +120,8 @@ conflicts. 413 denotes the upload size limit, 415 unsupported media, 422 invalid
 request or source artifact, 403 forbidden operator access/mutation, and 503
 unavailable policy, storage or capture processing capacity. Refresh the session
 after a failed upload or finish to inspect persisted status. For a finalizing
-session, resolve the reported catalogue/storage issue and repeat finish.
+session, resolve the reported storage issue and repeat finish, or cancel the
+session if a persistent map revision conflict is reported.
 
 Offline regressions cover durable reopen, unavailable sources, source mismatch,
 failed retry, qualified reconstruction, cancellation, catalogue conflicts,

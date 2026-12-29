@@ -162,6 +162,7 @@ export function SpatialScans({ request, uuid, t, onOpenMap }: Readonly<{
   const current = detail?.request === request && detail.id === selectedId ? detail : undefined;
   const session = current?.value;
   const busy = action?.request === request && action.busy;
+  const blocked = session?.status === "finalizing" && session.sources.some(source => source.error === "map_revision_conflict");
   useEffect(() => {
     const controller = new AbortController();
     request<{ sessions: Session[] }>(path, read(controller.signal)).then(result => {
@@ -259,17 +260,16 @@ export function SpatialScans({ request, uuid, t, onOpenMap }: Readonly<{
       <div className={styles.scanActions}><h3>{session.label}</h3><span>{t(states[session.status])}</span></div>
       {session.sources.map(source => <SourceEditor key={session.session_id + source.source} session={session}
         source={source} request={request} mutate={mutate} busy={Boolean(busy)} onOpenMap={onOpenMap} t={t} />)}
-      {session.status === "open" && <>
-        {!session.sources.every(source => source.status === "ready") && <p>{t("scanNeedSources")}</p>}
-        <div className={styles.scanActions}>
-          <button disabled={busy || !session.sources.every(source => source.status === "ready")} onClick={() => sessionAction("finish")}>{t("scanFinish")}</button>
-          {confirm === session.session_id ? <>
-            <button disabled={busy} onClick={() => sessionAction("cancel")}>{t("scanConfirmCancel")}</button>
-            <button disabled={busy} onClick={() => setConfirm("")}>{t("scanKeep")}</button>
-          </> : <button disabled={busy} onClick={() => setConfirm(session.session_id)}>{t("scanCancel")}</button>}
-        </div>
-      </>}
-      {session.status === "finalizing" && <button disabled={busy} onClick={() => sessionAction("finish")}>{t("scanResumeFinish")}</button>}
+      {session.status === "open" && !session.sources.every(source => source.status === "ready") && <p>{t("scanNeedSources")}</p>}
+      {blocked && <p role="alert">{t("scanPublicationConflict")}</p>}
+      {(session.status === "open" || blocked) && <div className={styles.scanActions}>
+        {session.status === "open" && <button disabled={busy || !session.sources.every(source => source.status === "ready")} onClick={() => sessionAction("finish")}>{t("scanFinish")}</button>}
+        {confirm === session.session_id ? <>
+          <button disabled={busy} onClick={() => sessionAction("cancel")}>{t("scanConfirmCancel")}</button>
+          <button disabled={busy} onClick={() => setConfirm("")}>{t("scanKeep")}</button>
+        </> : <button disabled={busy} onClick={() => setConfirm(session.session_id)}>{t("scanCancel")}</button>}
+      </div>}
+      {session.status === "finalizing" && !blocked && <button disabled={busy} onClick={() => sessionAction("finish")}>{t("scanResumeFinish")}</button>}
     </section>}
   </div>;
 }

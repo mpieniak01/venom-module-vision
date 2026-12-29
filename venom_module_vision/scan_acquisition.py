@@ -4,6 +4,7 @@ import argparse
 import os
 import sys
 from base64 import b64decode, b64encode
+from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -34,6 +35,7 @@ from .sources import (
     Packet,
     Pose,
 )
+from .spatial_map import MapDocument
 
 MAX_INPUT_BYTES = 128 * 1024 * 1024
 MAX_MASK_BYTES = 4 * 1024 * 1024
@@ -123,44 +125,55 @@ def prepare_sample(
     return sample
 
 
+@contextmanager
+def atomic_output(output: Path):
+    """Expose the completed file only after a successful close."""
+    if output.exists():
+        raise FileExistsError(output)
+    temporary = None
+    try:
+        with NamedTemporaryFile(dir=output.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            yield stream
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(temporary, output)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
 def prepare(manifest_path: Path, output: Path) -> int:
     manifest = Manifest.model_validate_json(read_limited(manifest_path, 1024 * 1024))
     if len(manifest.stations) > manifest.setup.max_frames:
         raise ValueError("frame_capacity_exceeded")
     base = manifest_path.parent
-    if output.exists():
-        raise FileExistsError(output)
     reconstruction = Reconstruction(manifest.setup)
-    # Stage in the destination directory and publish only a complete file.
-    with NamedTemporaryFile(dir=output.parent, delete=False) as stream:
-        temporary = Path(stream.name)
-        try:
-            setup_line = manifest.setup.model_dump_json().encode("utf-8") + b"\n"
-            stream.write(setup_line)
-            size = len(setup_line)
-            for station in manifest.stations:
-                packet = Packet.model_validate_json(
-                    read_limited(base / station.packet, MAX_BODY)
-                )
-                sample = prepare_sample(
-                    packet,
-                    station,
-                    read_limited(base / station.static_mask, MAX_MASK_BYTES),
-                    manifest.setup,
-                )
-                reconstruction.add(sample)
-                line = sample.model_dump_json(exclude_none=True).encode("utf-8") + b"\n"
-                size += len(line)
-                if len(line) > MAX_RECORD_BYTES or size > MAX_INPUT_BYTES:
-                    raise ValueError("reconstruction_input_too_large")
-                stream.write(line)
+    with atomic_output(output) as stream:
+        setup_line = manifest.setup.model_dump_json().encode("utf-8") + b"\n"
+        stream.write(setup_line)
+        size = len(setup_line)
+        for station in manifest.stations:
+            packet = Packet.model_validate_json(
+                read_limited(base / station.packet, MAX_BODY)
+            )
+            sample = prepare_sample(
+                packet,
+                station,
+                read_limited(base / station.static_mask, MAX_MASK_BYTES),
+                manifest.setup,
+            )
+            reconstruction.add(sample)
+            line = sample.model_dump_json(exclude_none=True).encode("utf-8") + b"\n"
+            size += len(line)
+            if len(line) > MAX_RECORD_BYTES or size > MAX_INPUT_BYTES:
+                raise ValueError("reconstruction_input_too_large")
+            stream.write(line)
+        MapDocument.model_validate(
             export_map(
                 reconstruction, map_id="scan-preview", revision="r1", created_ms=0
             )
-            stream.close()
-            os.link(temporary, output)
-        finally:
-            temporary.unlink(missing_ok=True)
+        ).encoded()
     return len(reconstruction.observations)
 
 
@@ -258,7 +271,7 @@ def main(argv: list[str] | None = None) -> int:
             payload = packet.model_dump_json(exclude_none=True).encode("utf-8")
             if len(payload) > MAX_BODY:
                 raise ValueError("packet_body_too_large")
-            with args.output.open("xb") as stream:
+            with atomic_output(args.output) as stream:
                 stream.write(payload)
             print(
                 "Recorded an unqualified RGB-D pair. Survey, calibration and mask review are required."

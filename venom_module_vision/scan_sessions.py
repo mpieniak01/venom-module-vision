@@ -447,6 +447,10 @@ class ScanStore:
             publication_error = None
             with self._connection(write=True) as connection:
                 scan = self._read(connection, session_id)
+                if scan.status == "finished":
+                    return scan
+                if scan.status != "finalizing":
+                    raise ScanError("scan_not_open")
                 item = next(item for item in scan.sources if item.source == source)
                 if item.status == "published":
                     continue
@@ -486,6 +490,10 @@ class ScanStore:
                 raise ScanError(publication_error)
         with self._connection(write=True) as connection:
             scan = self._read(connection, session_id)
+            if scan.status == "finished":
+                return scan
+            if scan.status != "finalizing":
+                raise ScanError("scan_not_open")
             scan = self._updated(scan, status="finished")
             self._save(connection, scan)
             return scan
@@ -496,11 +504,19 @@ class ScanStore:
             scan = self._read(connection, session_id)
             if scan.status == "cancelled":
                 return scan
-            if scan.status != "open":
+            blocked = scan.status == "finalizing" and any(
+                item.error == "map_revision_conflict" for item in scan.sources
+            )
+            if scan.status != "open" and not blocked:
                 raise ScanError("scan_not_open")
-            # Preserve the audit trail without leaving references to unpublished
-            # artifacts that can no longer be fetched.
-            items = [item.model_copy(update={"map": None}) for item in scan.sources]
+            # Preserve published references and the input audit trail. Discard
+            # only the unpublished candidates that can no longer be fetched.
+            items = [
+                item
+                if item.status == "published"
+                else item.model_copy(update={"map": None})
+                for item in scan.sources
+            ]
             scan = self._updated(scan, status="cancelled", sources=items)
             self._save(connection, scan)
             connection.execute(

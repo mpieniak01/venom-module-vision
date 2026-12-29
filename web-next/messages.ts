@@ -89,6 +89,7 @@ const messages = {
   scanCoverageUnknown: ["Pokrycie przestrzeni nieznane", "Spatial coverage unknown", "Räumliche Abdeckung unbekannt"],
   scanPoints: ["Punkty", "Points", "Punkte"],
   scanFinish: ["Zakończ i zapisz mapy", "Finish and save maps", "Abschließen und Karten speichern"],
+  scanPublicationConflict: ["Konflikt rewizji blokuje zapis. Anuluj sesję, aby zwolnić miejsce. Mapy już zapisane pozostaną dostępne.", "A revision conflict prevents publication. Cancel the session to free its slot. Published maps remain available.", "Ein Revisionskonflikt verhindert das Speichern. Brich die Sitzung ab, um den Platz freizugeben. Bereits gespeicherte Karten bleiben verfügbar."],
   scanResumeFinish: ["Dokończ zapis map", "Complete map publication", "Kartenspeicherung abschließen"],
   scanNeedSources: ["Każde wybrane źródło musi mieć przygotowane dane.", "Every selected source needs staged data.", "Für jede gewählte Quelle müssen Daten vorbereitet sein."],
   scanCancel: ["Anuluj sesję", "Cancel session", "Sitzung abbrechen"],

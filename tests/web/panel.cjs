@@ -244,6 +244,11 @@ async function run() {
           source.status = "ready"; source.layer_count = 1; source.sample_count = 2; source.point_count = 5;
         } else if (command === "finish") {
           assert(session.sources.every(item => item.status === "ready" || item.status === "published"));
+          if (session.label === "Revision conflict") {
+            session.status = "finalizing";
+            session.sources[0].error = "map_revision_conflict";
+            return route.fulfill({ status: 409 });
+          }
           if (interruptFinish) {
             interruptFinish = false; session.status = "finalizing";
             return route.fulfill({ status: 503 });
@@ -790,6 +795,22 @@ async function run() {
       await page.getByLabel("Quest · geometria pomieszczenia").check();
       await click("Utwórz sesję");
       await page.locator("[data-scan-session=open]").waitFor();
+      await click("Anuluj sesję");
+      await click("Potwierdź anulowanie sesji");
+      await page.locator("[data-scan-session=cancelled]").waitFor();
+      await page.getByLabel("Nazwa sesji").fill("Revision conflict");
+      await page.getByLabel("Quest · geometria pomieszczenia").check();
+      await click("Utwórz sesję");
+      await page.locator("[data-scan-session=open]").waitFor();
+      await quest.locator("input[type=file]").setInputFiles({
+        name: "quest.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(mapRecords[1].document)),
+      });
+      await quest.getByRole("button", { name: "Prześlij dane" }).click();
+      await quest.locator("[data-scan-stage=ready]").waitFor();
+      await click("Zakończ i zapisz mapy");
+      await page.locator("[data-scan-session=finalizing]").waitFor();
+      await page.getByText("Konflikt rewizji blokuje zapis.", { exact: false }).waitFor();
+      assert.equal(await page.getByRole("button", { name: "Dokończ zapis map" }).count(), 0);
       await click("Anuluj sesję");
       await click("Potwierdź anulowanie sesji");
       await page.locator("[data-scan-session=cancelled]").waitFor();

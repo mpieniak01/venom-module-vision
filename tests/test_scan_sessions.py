@@ -355,3 +355,42 @@ def test_api_auth_permissions_and_limits(client, monkeypatch):
     denied = api.get(url)
     assert denied.status_code == 403
     assert "secret_policy" not in denied.text
+
+
+def test_cancel_after_concurrent_catalogue_conflict(tmp_path, monkeypatch):
+    monkeypatch.setattr("venom_module_vision.scan_sessions.MAX_OPEN_SESSIONS", 1)
+    store = ScanStore(tmp_path / "scans.sqlite3")
+    catalog = MapCatalog(tmp_path / "maps")
+    store.create(request("h40", "quest"))
+    store.upload_map("run_1", "h40", raw_map())
+    store.upload_map("run_1", "quest", raw_map("quest"))
+    publish = catalog.import_map
+    conflicting = neutral("quest")
+    conflicting.update(map_id="scan-run_1-quest", revision="r1", previous_revision=None)
+    other_document = MapDocument.model_validate(conflicting)
+
+    def publish_with_race(document):
+        result = publish(document)
+        if document.map_id.endswith("-h40"):
+            publish(other_document)
+        return result
+
+    monkeypatch.setattr(catalog, "import_map", publish_with_race)
+    with pytest.raises(ScanError, match="map_revision_conflict"):
+        store.finish("run_1", catalog)
+    blocked = store.get("run_1")
+    assert blocked.status == "finalizing"
+    assert [item.status for item in blocked.sources] == ["published", "ready"]
+    assert blocked.sources[1].error == "map_revision_conflict"
+    with pytest.raises(ScanError, match="scan_capacity"):
+        store.create(request("quest", session_id="next"))
+    cancelled = store.cancel("run_1")
+    assert cancelled.status == "cancelled"
+    assert cancelled.sources[0].map == blocked.sources[0].map
+    assert cancelled.sources[1].map is None
+    assert catalog.get("scan-run_1-h40", "r1").reference() == cancelled.sources[0].map
+    assert catalog.get("scan-run_1-quest", "r1").document == other_document
+    assert store.cancel("run_1") == cancelled
+    with pytest.raises(ScanError, match="scan_not_open"):
+        store.finish("run_1", catalog)
+    assert store.create(request("quest", session_id="next")).status == "open"
