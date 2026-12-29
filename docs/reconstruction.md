@@ -21,7 +21,7 @@ A setup specifies `frame_id` and `frame_revision`, identifying a single right-ha
 Each sample is an object containing:
 
 - `packet` — existing Vision Packet with real RGB, aligned 16-bit millimetre sensor depth and intrinsics for the undistorted RGB grid. Keep the native source, session, sequence and exposure timestamps. Zero and 65535 are excluded.
-- `evidence` — an external pose/calibration qualification bound to that capture. Supply the survey frame and its revision. Assign `validated` to calibration and pose only after independent verification. Pose timing must use the packet's capture clock (including static surveyed poses, which remain valid at exposure). When a packet already has a pose, it must agree with the evidence.
+- `evidence` — an external pose/calibration qualification bound to that capture. Supply the survey frame and its revision. Assign `validated` to calibration and pose only after independent verification. Pose timing must use the packet's capture clock (including static surveyed poses, which remain valid at exposure). When a packet already has a pose, it must agree with the evidence. A mobile or replay source must include the pose in the packet. Include the SHA-256 digests of the exact Base64 RGB and depth payloads and of the decoded static-mask PNG bytes to bind qualification to the actual capture.
 - `static_mask` — standard Base64 PNG, grayscale 8-bit, exactly the RGB/depth size. Pixel 255 declares the corresponding measurement reliable and static. Pixel 0 excludes it, including low confidence, unknown or moving surfaces. This mask is required even for a fixed camera.
 
 Example of assembling a sample in Python, using saved files from an independently surveyed stationary camera:
@@ -29,9 +29,11 @@ Example of assembling a sample in Python, using saved files from an independentl
 ```python
 import base64
 import json
+from hashlib import sha256
 from pathlib import Path
 
 from venom_module_vision.frames import decode
+from venom_module_vision.geometry import image_digest
 from venom_module_vision.reconstruction import calibration_digest
 from venom_module_vision.sources import Packet
 
@@ -39,12 +41,16 @@ packet = Packet.model_validate_json(Path("pair.jsonl").read_text())
 height, width = decode(packet.rgb, "rgb").shape[:2]
 # Pose JSON uses the surveyed position_m, orientation (XYZW) and frame.
 pose = json.loads(Path("surveyed-pose.json").read_text())
+mask_bytes = Path("qualified-mask.png").read_bytes()
 setup = {"frame_id": "local_room", "frame_revision": "survey_1"}
 evidence = {
     "source_id": packet.source_id,
     "session_id": packet.session_id,
     "sequence": packet.sequence,
     "captured_ms": packet.captured_ms,
+    "rgb_sha256": image_digest(packet.rgb),
+    "depth_sha256": image_digest(packet.depth),
+    "static_mask_sha256": sha256(mask_bytes).hexdigest(),
     "pose_ms": packet.captured_ms,
     "pose": pose,
     "frame_revision": "survey_1",
@@ -59,7 +65,7 @@ evidence = {
 sample = {
     "packet": packet.model_dump(mode="json"),
     "evidence": evidence,
-    "static_mask": base64.b64encode(Path("qualified-mask.png").read_bytes()).decode(),
+    "static_mask": base64.b64encode(mask_bytes).decode(),
 }
 with Path("reconstruction.jsonl").open("x") as output:
     for record in (setup, sample):
@@ -78,7 +84,7 @@ The command exits with code 2 and a generic error on rejected input. The Python 
 
 For registered axial depth `z` in metres at pixel (u, v), the optical coordinate is `[(u-cx)*z/fx, (v-cy)*z/fy, z]`. Its axes are right, down and forward. The target frame has metre units and right-handed x, y, z axes whose orientation and origin are defined by the survey. `Pose.orientation` is a unit quaternion in **x, y, z, w** order describing the active rotation from optical to target frame. `Pose.position_m` is the camera's optical origin in the target frame. Each point is transformed as `R(q) @ P_optical + position_m`.
 
-The voxel index is the floor of each local coordinate divided by voxel size. The output contains its centroid and contributing sample count, computed from the sum and count across captures. Indices are sorted, stride sampling is deterministic, and excess per-frame samples are evenly selected in row-major order. Duplicate captures, coordinate overflow and exceeding frame or voxel capacity are rejected. The result carries schema version, frame identity, settings, per-capture pose and calibration/mask digests, counts, and `voxels` containing each index, `point_m` and `samples`. A capture with no eligible pixels contributes zero and remains visible in the observation metrics.
+The voxel index is the floor of each local coordinate divided by voxel size. The output contains its centroid and contributing sample count, computed from the sum and count across captures. Indices are sorted, stride sampling is deterministic, and excess per-frame samples are evenly selected in row-major order. Duplicate captures, coordinate overflow and exceeding frame or voxel capacity are rejected. The result carries schema version, frame identity, settings, per-capture pose and RGB/depth payload and calibration/mask digests, counts, and `voxels` containing each index, `point_m` and `samples`. A capture with no eligible pixels contributes zero and remains visible in the observation metrics.
 
 ## Qualification
 

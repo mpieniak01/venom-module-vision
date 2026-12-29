@@ -8,11 +8,13 @@ from hashlib import sha256
 from typing import BinaryIO, Literal
 
 import numpy as np
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from .frames import decode, unpack
 from .geometry import (
+    MAX_LOCAL_COORDINATE_M,
     calibration_digest,
+    image_digest,
     optical_to_local,
     project_depth_pixels,
 )
@@ -29,7 +31,6 @@ from .sources import (
 )
 
 MAX_RECORD_BYTES = MAX_BODY + 6 * 1024 * 1024 + 64 * 1024
-MAX_LOCAL_COORDINATE_M = 10000
 MAX_RESULT_BYTES = 64 * 1024 * 1024
 MAX_NEUTRAL_MAP_BYTES = 32 * 1024 * 1024
 Qualification = Literal["validated", "pending", "invalid"]
@@ -53,6 +54,12 @@ class Setup(Contract):
     max_voxels: int = Field(default=200000, ge=1, le=250000)
     max_frames: int = Field(default=64, ge=1, le=256)
 
+    @model_validator(mode="after")
+    def check_depth_range(self):
+        if self.min_depth_m >= self.max_depth_m:
+            raise ValueError("invalid_depth_range")
+        return self
+
 
 class Evidence(Contract):
     """External calibration and pose qualification bound to one exact capture."""
@@ -61,6 +68,9 @@ class Evidence(Contract):
     session_id: Id
     sequence: int = Field(ge=1, le=2**53 - 1)
     captured_ms: Millis
+    rgb_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    depth_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    static_mask_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     pose_ms: Millis
     pose: Pose
     frame_revision: Id
@@ -98,6 +108,11 @@ def qualified_frame(sample: Sample, setup: Setup):
         or evidence.captured_ms != packet.captured_ms
     ):
         raise ValueError("capture_identity_mismatch")
+    if (
+        image_digest(packet.rgb) != evidence.rgb_sha256
+        or image_digest(packet.depth) != evidence.depth_sha256
+    ):
+        raise ValueError("capture_digest_mismatch")
     times = [packet.captured_ms, *packet.timestamps.values(), evidence.pose_ms]
     if max(times) - min(times) > MAX_SKEW_MS:
         raise ValueError("pose_time_mismatch")
@@ -112,6 +127,8 @@ def qualified_frame(sample: Sample, setup: Setup):
         packet.pose != evidence.pose or packet.timestamps["pose"] != evidence.pose_ms
     ):
         raise ValueError("packet_pose_mismatch")
+    if packet.pose is None and source.motion != "fixed":
+        raise ValueError("packet_pose_required")
     if (
         evidence.pose.frame != setup.frame_id
         or evidence.frame_revision != setup.frame_revision
@@ -131,8 +148,11 @@ def qualified_frame(sample: Sample, setup: Setup):
         != evidence.calibration_sha256
     ):
         raise ValueError("calibration_identity_mismatch")
-    raw_mask = b64decode(sample.static_mask, validate=True)
-    mask = decode(sample.static_mask, "ir")
+    try:
+        raw_mask = b64decode(sample.static_mask, validate=True)
+        mask = decode(sample.static_mask, "ir")
+    except ValueError:
+        raise ValueError("invalid_static_mask") from None
     if (
         not raw_mask.startswith(b"\x89PNG\r\n\x1a\n")
         or mask.dtype != np.uint8
@@ -140,6 +160,8 @@ def qualified_frame(sample: Sample, setup: Setup):
         or np.any((mask != 0) & (mask != 255))
     ):
         raise ValueError("invalid_static_mask")
+    if sha256(raw_mask).hexdigest() != evidence.static_mask_sha256:
+        raise ValueError("static_mask_digest_mismatch")
     return frame, mask
 
 
@@ -182,8 +204,6 @@ class Reconstruction:
     """Deterministic voxel centroids with atomic rejection on capacity overflow."""
 
     def __init__(self, setup: Setup):
-        if setup.min_depth_m >= setup.max_depth_m:
-            raise ValueError("invalid_depth_range")
         self.setup = setup
         self.voxels: dict[tuple[int, int, int], tuple[np.ndarray, int]] = {}
         self.observations: list[dict] = []
@@ -231,7 +251,9 @@ class Reconstruction:
                 "pose_status": evidence.pose_status,
                 "depth_kind": evidence.depth_kind,
                 "camera_model": evidence.camera_model,
-                "static_mask_sha256": sha256(b64decode(sample.static_mask)).hexdigest(),
+                "rgb_sha256": evidence.rgb_sha256,
+                "depth_sha256": evidence.depth_sha256,
+                "static_mask_sha256": evidence.static_mask_sha256,
                 "calibration_sha256": evidence.calibration_sha256,
                 "valid_samples": valid_count,
                 "merged_samples": len(points),

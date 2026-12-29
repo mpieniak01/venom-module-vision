@@ -1,6 +1,7 @@
 """Synthetic metric + rejection checks for the offline RGB-D pipeline."""
 
 import json
+from base64 import b64decode
 from hashlib import sha256
 from io import BytesIO
 from types import SimpleNamespace
@@ -9,6 +10,7 @@ import numpy as np
 import pytest
 
 from venom_module_vision.frames import encoded
+from venom_module_vision.geometry import image_digest
 from venom_module_vision.reconstruction import (
     Reconstruction,
     Sample,
@@ -46,14 +48,17 @@ def document(
     rgb = np.zeros((64, 64, 3), dtype=np.uint8)
     pose = Pose(frame="room", position_m=list(position), orientation=list(rotation))
     captured_ms = 1000 + sequence * 100
+    rgb_payload = encoded(rgb)
+    depth_payload = encoded(depth)
+    mask_payload = encoded(mask)
     return {
         "packet": {
             "source_id": "rgbd",
             "session_id": "survey",
             "sequence": sequence,
             "captured_ms": captured_ms,
-            "rgb": encoded(rgb),
-            "depth": encoded(depth),
+            "rgb": rgb_payload,
+            "depth": depth_payload,
             "calibration": calibration.model_dump(mode="json"),
             "timestamps": {"depth": captured_ms - 1},
         },
@@ -62,6 +67,9 @@ def document(
             "session_id": "survey",
             "sequence": sequence,
             "captured_ms": captured_ms,
+            "rgb_sha256": image_digest(rgb_payload),
+            "depth_sha256": image_digest(depth_payload),
+            "static_mask_sha256": sha256(b64decode(mask_payload)).hexdigest(),
             "pose_ms": captured_ms + 1,
             "pose": pose.model_dump(mode="json"),
             "frame_revision": "v1",
@@ -74,7 +82,7 @@ def document(
             "depth_kind": "sensor",
             **overrides,
         },
-        "static_mask": encoded(mask),
+        "static_mask": mask_payload,
     }
 
 
@@ -348,3 +356,26 @@ def test_cli_neutral_export_requires_all_identity_fields(monkeypatch, capsys):
     assert document["map_id"] == "room"
     assert document["created_ms"] == 0
     assert document["layers"][0]["kind"] == "pointcloud"
+
+
+def test_capture_and_static_mask_content_must_match_attestation():
+    data = document()
+    for channel, changed in (
+        ("rgb", encoded(np.ones((64, 64, 3), dtype=np.uint8))),
+        ("depth", encoded(np.ones((64, 64), dtype=np.uint16))),
+    ):
+        original = data["packet"][channel]
+        data["packet"][channel] = changed
+        with pytest.raises(ValueError, match="capture_digest_mismatch"):
+            project_sample(Sample.model_validate(data), setup())
+        data["packet"][channel] = original
+    data["static_mask"] = encoded(np.full((64, 64), 255, dtype=np.uint8))
+    with pytest.raises(ValueError, match="static_mask_digest_mismatch"):
+        project_sample(Sample.model_validate(data), setup())
+
+
+def test_mobile_capture_requires_packet_pose():
+    data = document()
+    data["packet"]["source_id"] = data["evidence"]["source_id"] = "recording"
+    with pytest.raises(ValueError, match="packet_pose_required"):
+        project_sample(Sample.model_validate(data), setup())
