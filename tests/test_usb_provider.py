@@ -1,0 +1,233 @@
+"""Mock WinRT process frames and exercise the operator lifecycle without hardware."""
+
+import io
+import json
+import os
+import sys
+import time
+from contextlib import contextmanager
+from threading import Event
+
+import pytest
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
+from test_usb_ir import raw
+
+from venom_module_vision import usb_provider as usb
+from venom_module_vision.api import usb as api
+from venom_module_vision.usb_ir import MESSAGE, Sample
+
+INFO = {
+    "status": "waiting",
+    "fingerprint": "a" * 64,
+    "streams": [
+        {"kind": "Color", "subtype": "NV12", "width": 640, "height": 480},
+        {"kind": "Infrared", "subtype": "L8", "width": 640, "height": 360},
+    ],
+}
+
+
+def wire(report, data=b""):
+    body = json.dumps(report).encode()
+    return MESSAGE.pack(len(body)) + body + data
+
+
+def fixture_process(tmp_path, monkeypatch, header, response=b""):
+    fixture = tmp_path / "bridge.bin"
+    fixture.write_bytes(wire(header) + response)
+    # A real pipe and child process with deterministic mock WinRT framing.
+    program = """
+import sys
+import struct
+with open(sys.argv[1], 'rb') as f:
+    prefix = f.read(4)
+    header = f.read(struct.unpack('<I', prefix)[0])
+    sys.stdout.buffer.write(prefix + header)
+    sys.stdout.buffer.flush()
+    if sys.stdin.buffer.read(1) == b'\x01':
+        sys.stdout.buffer.write(f.read())
+        sys.stdout.buffer.flush()
+    sys.stdin.buffer.read()
+"""
+    monkeypatch.setattr(usb, "bridge_available", lambda: True)
+    monkeypatch.setattr(
+        usb, "_command", lambda cfg: [sys.executable, "-c", program, str(fixture)]
+    )
+
+
+def test_process_decodes_and_closes(tmp_path, monkeypatch):
+    fixture_process(
+        tmp_path,
+        monkeypatch,
+        INFO,
+        wire({"status": "pair_valid", "skew_ms": 10}, raw(10)),
+    )
+    with usb.open_bridge(usb.StartUsb(), Event()) as (info, sample):
+        assert info.streams[1].preview()["padding"] == [0, 60, 0, 60]
+        pair = sample().pair
+        assert pair.ir_ms == 10 and pair.rgb_size == (640, 480)
+        assert not pair.packet("fixture", 1, "auto").depth
+    # Native qualification rejects the negotiated preview-sized source.
+    with (
+        pytest.raises(usb.BridgeError, match="profile_mismatch"),
+        usb.open_bridge(usb.StartUsb(profile="native"), Event()),
+    ):
+        pytest.fail("unexpected native profile")
+
+
+@pytest.mark.parametrize(
+    "status", ["camera_busy", "disconnected", "profile_mismatch", "timeout"]
+)
+def test_failed_open(tmp_path, monkeypatch, status):
+    fixture_process(tmp_path, monkeypatch, {"status": status})
+    with (
+        pytest.raises(usb.BridgeError, match=status),
+        usb.open_bridge(usb.StartUsb(), Event()),
+    ):
+        pytest.fail("unexpected bridge")
+
+
+@pytest.mark.parametrize(
+    "status,skew",
+    [("pair_skew", 55), ("rgb_only", None), ("ir_only", None), ("waiting", None)],
+)
+def test_partial_does_not_fabricate_pair(status, skew):
+    item = Sample.read(io.BytesIO(wire({"status": status, "skew_ms": skew})), "a" * 64)
+    assert item.report.status == status and item.pair is None
+
+
+def test_reject_inconsistent_reports():
+    with pytest.raises(ValueError, match="invalid_usb_skew"):
+        Sample.read(
+            io.BytesIO(wire({"status": "pair_valid", "skew_ms": 8}, raw(12))), "a" * 64
+        )
+    with pytest.raises(ValueError, match="invalid_usb_report"):
+        Sample.read(io.BytesIO(MESSAGE.pack(100000)), "a" * 64)
+
+
+def test_reader_timeout_cancellation_and_disconnection():
+    fd, write = os.pipe()
+    with os.fdopen(fd, "rb") as stream, os.fdopen(write, "wb") as writer:
+        stop = Event()
+        reader = usb.TimedReader(stream, stop)
+        reader.limit(0)
+        with pytest.raises(usb.BridgeError, match="timeout"):
+            reader.read(1)
+        reader.limit(1)
+        stop.set()
+        with pytest.raises(usb.BridgeError, match="stopped"):
+            reader.read(1)
+        stop.clear()
+        writer.close()
+        with pytest.raises(usb.BridgeError, match="disconnected"):
+            reader.read(1)
+
+
+def until(provider, state):
+    end = time.monotonic() + 3
+    while time.monotonic() < end:
+        found = provider.status()
+        if found["state"] == state:
+            return found
+        time.sleep(0.01)
+    pytest.fail(f"expected {state}, got {provider.status()}")
+
+
+def test_manager_status_stop_retry_and_api(monkeypatch):
+    manager = usb.UsbProvider()
+    monkeypatch.setattr(api, "provider", manager)
+    monkeypatch.setattr(api, "_operator_only", lambda *_: None)
+    monkeypatch.setattr(api, "_allow_mutation", lambda *_: None)
+    monkeypatch.setattr(usb, "bridge_available", lambda: True)
+    posts = []
+    item = Sample.read(
+        io.BytesIO(wire({"status": "pair_valid", "skew_ms": 10}, raw(10))), "a" * 64
+    )
+
+    @contextmanager
+    def opened(config, stop):
+        yield usb.BridgeInfo.model_validate(INFO), lambda: item
+
+    monkeypatch.setattr(usb, "open_bridge", opened)
+    monkeypatch.setattr(
+        usb, "_post", lambda packet, key: posts.append((packet, key)) or True
+    )
+    app = FastAPI()
+    app.include_router(api.router)
+    with TestClient(app) as client:
+        assert client.get("/usb-rgb-ir/status").json()["state"] == "idle"
+        assert (
+            client.post("/usb-rgb-ir/start", json={"command": "evil"}).status_code
+            == 422
+        )
+        assert (
+            client.post("/usb-rgb-ir/start", json={"ttl_seconds": 301}).status_code
+            == 422
+        )
+        run = client.post("/usb-rgb-ir/start", json={}).json()
+        until(manager, "running")
+        assert client.post("/usb-rgb-ir/start", json={}).status_code == 409
+        assert (
+            client.post("/usb-rgb-ir/stop", json={"session_id": "0" * 32}).status_code
+            == 404
+        )
+        assert "view_key" not in client.get("/usb-rgb-ir/status").json()
+        end = time.monotonic() + 2
+        while not posts and time.monotonic() < end:
+            time.sleep(0.01)
+        assert posts[0][1] == run["view_key"]
+        assert (
+            client.post(
+                "/usb-rgb-ir/stop", json={"session_id": run["session_id"]}
+            ).status_code
+            == 200
+        )
+        final = until(manager, "stopped")
+        manager.thread.join()
+        assert final["statistics"]["valid_pairs"] > 0
+        assert final["statistics"]["skew_p95_ms"] == 10
+        assert final["streams"][1]["conversion"] == "L8->Gray8"
+        assert (
+            client.post(
+                "/usb-rgb-ir/stop", json={"session_id": run["session_id"]}
+            ).status_code
+            == 200
+        )
+        monkeypatch.setattr(usb, "bridge_available", lambda: False)
+        assert (
+            client.post("/usb-rgb-ir/start", json={}).json()["state"] == "unavailable"
+        )
+
+        def deny(*args):
+            raise HTTPException(403)
+
+        monkeypatch.setattr(api, "_operator_only", deny)
+        assert client.get("/usb-rgb-ir/status").status_code == 403
+        assert client.post("/usb-rgb-ir/start", json={}).status_code == 403
+
+
+def test_manager_failed_capture_retry_and_ttl(monkeypatch):
+    manager = usb.UsbProvider()
+    monkeypatch.setattr(usb, "bridge_available", lambda: True)
+
+    @contextmanager
+    def opened(config, stop):
+        raise usb.BridgeError("camera_busy")
+        yield
+
+    monkeypatch.setattr(usb, "open_bridge", opened)
+    manager.start(usb.StartUsb())
+    assert until(manager, "failed")["capture_status"] == "camera_busy"
+    manager.thread.join()
+    item = Sample.read(io.BytesIO(wire({"status": "rgb_only"})), "a" * 64)
+
+    @contextmanager
+    def partial(config, stop):
+        yield usb.BridgeInfo.model_validate(INFO), lambda: item
+
+    monkeypatch.setattr(usb, "open_bridge", partial)
+    manager.start(usb.StartUsb(ttl_seconds=1))
+    result = until(manager, "stopped")
+    manager.thread.join()
+    assert result["statistics"]["rejected_pairs"] > 0
+    assert result["statistics"]["valid_pairs"] == 0

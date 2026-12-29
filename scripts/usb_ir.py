@@ -1,20 +1,20 @@
 """Run an opt-in, local WinRT RGB + IR pair from the Windows host of Venom WSL."""
 
 import argparse
-import base64
-import os
+import json
 import secrets
-import subprocess
 import time
 from contextlib import contextmanager
 from http.client import HTTPException
 from pathlib import Path
+from threading import Event
 
 import cv2
 from PIL import Image, ImageDraw
 
 from scripts.provider import _headers, _post
-from venom_module_vision.usb_ir import POSES, Alignment, BoardSession, Pair
+from venom_module_vision.usb_ir import POSES, Alignment, BoardSession
+from venom_module_vision.usb_provider import BridgeError, StartUsb, open_bridge
 
 
 def board(path: Path, square_mm: int):
@@ -34,43 +34,29 @@ def board(path: Path, square_mm: int):
 
 
 @contextmanager
-def camera():
-    source = Path(__file__).with_name("usb_winrt.ps1").read_text(encoding="utf-8")
-    argument = base64.b64encode(source.encode("utf-16le")).decode("ascii")
-    command = [
-        "powershell.exe",
-        "-NoProfile",
-        "-NonInteractive",
-        "-EncodedCommand",
-        argument,
-    ]
-    with subprocess.Popen(
-        command,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        env={k: v for k, v in os.environ.items() if k != "VISION_AUTOMATION_TOKEN"},
-    ) as proc:
-        try:
-            fingerprint = proc.stdout.read(32)
-            if len(fingerprint) != 32:
-                raise RuntimeError(
-                    "Cannot open USB RGB/IR. Check camera access and connect one 0c45:6375."
-                )
+def camera(mode="shared"):
+    with open_bridge(StartUsb(mode=mode, ttl_seconds=300), Event()) as (_, capture):
 
-            def sample():
-                proc.stdin.write(b"\x01")
-                proc.stdin.flush()
-                return Pair.read(proc.stdout, fingerprint.hex())
+        def sample():
+            for _ in range(10):
+                item = capture()
+                if item.pair is not None:
+                    return item.pair
+                print(item.report.status, flush=True)
+            raise BridgeError("No synchronized RGB/IR pair")
 
-            yield sample
-        finally:
-            proc.stdin.close()
-            proc.stdout.close()
-            try:
-                proc.wait(timeout=4)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+        yield sample
+
+
+def probe(args):
+    with open_bridge(
+        StartUsb(mode=args.mode, profile=args.capture_profile), Event()
+    ) as (info, capture):
+        print(info.model_dump_json(), flush=True)
+        for _ in range(args.frames):
+            item = capture()
+            print(json.dumps(item.report.model_dump()), flush=True)
+            time.sleep(0.1)
 
 
 def calibrate(args):
@@ -81,7 +67,7 @@ def calibrate(args):
         "Pokaż wzorzec obu kamerom. Przy każdej pozycji trzymaj go nieruchomo.",
         flush=True,
     )
-    with camera() as sample:
+    with camera() if args.mode == "shared" else camera(args.mode) as sample:
         end = time.monotonic() + args.seconds
         while len(session.samples) < POSES and time.monotonic() < end:
             before = len(session.samples)
@@ -108,7 +94,7 @@ def live(args):
     )
     sid = secrets.token_hex(16)
     count = sent = 0
-    with camera() as sample:
+    with camera() if args.mode == "shared" else camera(args.mode) as sample:
         while not args.frames or count < args.frames:
             start = time.monotonic()
             pair = sample()
@@ -138,18 +124,29 @@ def main(argv=None):
     run.add_argument(
         "--profile", choices=("auto", "hog", "segformer", "scene"), default="auto"
     )
-    run.add_argument("--fps", type=float, default=2)
+    run.add_argument("--fps", type=float, default=10)
     run.add_argument("--frames", type=int, default=0)
     run.add_argument("--remote", action="store_true")
     run.add_argument("--automation", action="store_true")
+    check = commands.add_parser("probe")
+    check.add_argument("--frames", type=int, default=10)
+    check.add_argument(
+        "--capture-profile", choices=("preview", "native"), default="preview"
+    )
+    for cmd in (fit, run, check):
+        cmd.add_argument("--mode", choices=("shared", "exclusive"), default="shared")
     args = cli.parse_args(argv)
     try:
         if args.command == "board":
             board(args.out, args.square_mm)
         elif args.command == "calibrate":
-            if not 1 <= args.seconds <= 1800:
-                cli.error("Use a duration of 1–1800 seconds")
+            if not 1 <= args.seconds <= 300:
+                cli.error("Use a duration of 1-300 seconds")
             calibrate(args)
+        elif args.command == "probe":
+            if not 1 <= args.frames <= 100:
+                cli.error("Use 1-100 samples")
+            probe(args)
         else:
             if args.frames < 0 or not 0.1 <= args.fps <= 10:
                 cli.error("Invalid frame count or rate")
