@@ -39,12 +39,12 @@ def _headers(args):
     return headers
 
 
-def _post(packet, headers):
+def _post(packet, headers, *, timeout=30):
     body = packet.model_dump_json(exclude_none=True).encode()
     if len(body) > MAX_BODY:
         raise ValueError("packet_too_large")
     # Direct connection, fixed path. Never use proxy settings or follow a redirect.
-    with closing(HTTPConnection("127.0.0.1", 8800, timeout=30)) as conn:
+    with closing(HTTPConnection("127.0.0.1", 8800, timeout=timeout)) as conn:
         conn.request("POST", "/api/vision/v1/live", body=body, headers=headers)
         status = conn.getresponse().status
     if status == 429:
