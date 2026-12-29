@@ -12,9 +12,7 @@ from pydantic import Field
 
 from .frames import decode, unpack
 from .geometry import (
-    calibration_digest as calibration_digest,
-)
-from .geometry import (
+    calibration_digest,
     optical_to_local,
     project_depth_pixels,
 )
