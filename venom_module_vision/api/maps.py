@@ -12,6 +12,7 @@ from ..spatial_map import (
     MAX_MAP_BYTES,
     Identifier,
     MapDocument,
+    MapSizeError,
     decode_map,
 )
 
@@ -86,9 +87,9 @@ def _invoke(action: Callable):
         raise HTTPException(statuses.get(code, 503), code, headers=_NO_STORE) from None
     except (OSError, ImportError):
         raise HTTPException(503, "map_catalog_unavailable", headers=_NO_STORE) from None
-    except ValueError as exc:
-        if str(exc) == "map_too_large":
-            raise HTTPException(413, "map_too_large", headers=_NO_STORE) from None
+    except MapSizeError:
+        raise HTTPException(413, "map_too_large", headers=_NO_STORE) from None
+    except ValueError:
         raise HTTPException(422, "invalid_map_document", headers=_NO_STORE) from None
 
 

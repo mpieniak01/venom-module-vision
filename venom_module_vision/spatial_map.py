@@ -33,6 +33,10 @@ Millis = Annotated[int, Field(ge=0, le=2**53 - 1)]
 Status = Literal["pending", "validated", "invalid"]
 
 
+class MapSizeError(ValueError):
+    """The input or canonical map exceeds the document size limit."""
+
+
 def canonical_json(value: JsonValue) -> bytes:
     """Canonical representation used by the local catalogue and layer digests."""
     return json.dumps(
@@ -203,7 +207,7 @@ class MapDocument(WithMetadata):
         """Bound the canonical representation, even after programmatic creation."""
         data = canonical_json(self.model_dump(mode="json"))
         if len(data) > MAX_MAP_BYTES:
-            raise ValueError("map_too_large")
+            raise MapSizeError("map_too_large")
         return data
 
     def digest(self) -> str:
@@ -219,5 +223,5 @@ class MapDocument(WithMetadata):
 
 def decode_map(data: bytes) -> MapDocument:
     if len(data) > MAX_MAP_BYTES:
-        raise ValueError("map_too_large")
+        raise MapSizeError("map_too_large")
     return MapDocument.model_validate_json(data)
