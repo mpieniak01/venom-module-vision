@@ -19,6 +19,7 @@ router = APIRouter(prefix="/api/vision/v1", tags=["Vision"])
 pipeline = Pipeline(object_memory=True, memory_readback=True)
 profiles = LiveProfiles(Path.home() / ".config/venom/vision-live.json")
 _slots = BoundedSemaphore(4)
+_memory_slots = BoundedSemaphore(4)
 _last_frame: dict[str, float] = {}
 
 
@@ -105,15 +106,15 @@ def object_states(request: Request, response: Response):
     key = request.headers.get("x-vision-memory", "")
     if fullmatch("[0-9a-f]{32}", key) is None:
         raise HTTPException(422, "invalid_memory_key")
-    if not _slots.acquire(blocking=False):
-        raise HTTPException(429, "analysis_busy", headers={"Retry-After": "1"})
+    if not _memory_slots.acquire(blocking=False):
+        raise HTTPException(429, "memory_busy", headers={"Retry-After": "1"})
     try:
         snapshot = pipeline.memory_snapshot(key, trusted=token is not None)
         if snapshot is None:
             raise HTTPException(404, "memory_inactive")
         return snapshot
     finally:
-        _slots.release()
+        _memory_slots.release()
 
 
 @router.post("/view")

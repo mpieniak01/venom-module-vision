@@ -115,7 +115,9 @@ class ObjectMemory:
                 row.update(status="unknown", reason="expired")
             elif age > FRESH_MS:
                 row.update(status="uncertain", reason="stale")
-            elif now > self._captured_ms or elapsed > 0:
+            elif state["status"] != "uncertain" and (
+                now > self._captured_ms or elapsed > 0
+            ):
                 row.update(status="uncertain", reason="no_frame")
             result.append(row)
         return result

@@ -1,7 +1,8 @@
 """W1 HTTP acceptance over deterministic frames, without physical devices."""
 
 import re
-from threading import BoundedSemaphore
+from concurrent.futures import ThreadPoolExecutor
+from threading import BoundedSemaphore, Event
 
 import pytest
 from fastapi import FastAPI
@@ -200,9 +201,15 @@ def test_readback_eviction_validation_and_capture_clock_boundary(client, monkeyp
     assert read(client, "sensitive_value").status_code == 422
     assert "sensitive_value" not in read(client, "sensitive_value").text
     assert read(client, "f" * 32).status_code == 404
+    assert routes.pipeline.memory_snapshot("ą" * 32) is None
     monkeypatch.setattr(routes, "_slots", BoundedSemaphore(1))
+    monkeypatch.setattr(routes, "_memory_slots", BoundedSemaphore(1))
     with routes._slots:
-        assert read(client, second).status_code == 429
+        assert read(client, second).is_success
+    with routes._memory_slots:
+        busy = read(client, second)
+        assert busy.status_code == 429 and busy.json()["detail"] == "memory_busy"
+        assert client.post(ANALYZE, json=packet(2, session_id="second")).is_success
     assert read(client, second).is_success
 
 
@@ -230,3 +237,54 @@ def test_poor_quality_live_frame_does_not_confirm_or_change_rules(client, monkey
     assert live.reading("vision.usb", "vision.objects")[0] == len(
         fresh.json()["objects"]
     )
+
+
+def test_readback_during_inference_uses_last_committed_frame(client, monkeypatch):
+    first = diagnostics(client.post(ANALYZE, json=packet(1)))
+    key = first["object_memory_key"]
+    infer = routes.pipeline.engine.analyze
+    entered, finish = Event(), Event()
+
+    def blocked(*args):
+        entered.set()
+        assert finish.wait(timeout=10)
+        return infer(*args)
+
+    monkeypatch.setattr(routes.pipeline.engine, "analyze", blocked)
+    monkeypatch.setattr(routes, "_slots", BoundedSemaphore(1))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = pool.submit(client.post, ANALYZE, json=packet(2))
+        try:
+            assert entered.wait(timeout=3)
+            snapshot = pool.submit(read, client, key).result(timeout=3)
+            assert snapshot.status_code == 200 and snapshot.json()["sequence"] == 1
+            assert snapshot.json()["captured_ms"] == 100
+            assert state(snapshot.json())["last_seen_ms"] == 100
+            assert not pending.done()
+        finally:
+            finish.set()
+        second = diagnostics(pending.result(timeout=3))
+    assert second["object_memory_key"] == key
+    assert read(client, key).json()["sequence"] == 2
+
+
+def test_readback_preserves_quality_uncertainty_until_stale(client, monkeypatch):
+    clock = [1.0]
+    monkeypatch.setattr(pipeline, "monotonic", lambda: clock[0])
+    infer = routes.pipeline.engine.analyze
+    exposures = iter(("ok", "low_light"))
+
+    def detect(rgb, profile):
+        return {**infer(rgb, "demo"), "quality": {"state": next(exposures)}}
+
+    monkeypatch.setattr(routes.pipeline.engine, "analyze", detect)
+    original, _ = image_pair()
+    diagnostics(client.post(ANALYZE, json=packet(1, rgb=original)))
+    poor = diagnostics(client.post(ANALYZE, json=packet(2, rgb=original)))
+    key = poor["object_memory_key"]
+    clock[0] += 0.001
+    assert state(read(client, key).json())["reason"] == "poor_quality"
+    clock[0] += 1
+    assert state(read(client, key).json())["reason"] == "stale"
+    clock[0] += 10
+    assert state(read(client, key).json())["reason"] == "expired"

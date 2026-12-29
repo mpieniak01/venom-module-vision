@@ -33,7 +33,8 @@ Each memory lifetime gets its own epoch within the pipeline. Treat instance
 IDs as local to that epoch, source, session, profile, origin and channel.
 A successful analysis with a different profile for the same stream ends the
 previous memory epoch, including a switch to raw. Use a new session ID after
-reconnection. Restart and capacity or idle eviction also end the epoch.
+reconnection. Restart and capacity or idle eviction of the session also end
+the epoch. Expiry or eviction of individual object records does not end it.
 
 - `observed` means a confirmed observation on this frame. One missed detection
   can retain the instance ID if the tracker recovers it within one second.
@@ -61,16 +62,21 @@ host since the last accepted frame. It makes no assumption that host and sensor
 clocks are synchronized. For example, a paused replay ages while no replay
 packet arrives, and each next accepted packet uses its own capture clock.
 Reads never advance the capture sequence or refresh the session idle timer.
+While another frame is being analyzed, a read returns the last committed
+memory and its sequence without waiting for inference to finish. Existing
+uncertainty reasons remain available until the observation becomes stale or
+expires.
 
 Keep the memory key private. It belongs to one source/session/profile/origin
-and analysis channel and is revoked on eviction, expiry of the 60-second
+and analysis channel and is revoked on session eviction, expiry of the 60-second
 session idle timer, accepted profile switch, or API restart. Trusted live
 providers must supply their existing `X-Vision-Automation` credential for
 readback. Paired previews omit the memory key and omit trusted memory states.
 Ordinary live feeds and offline analyses cannot read trusted memory. A
 malformed memory key yields HTTP 422, an inactive or inaccessible memory
-HTTP 404, and a busy analysis queue HTTP 429. No capture is started by reading
-memory. Smart Life rules continue to consume current detections.
+HTTP 404, and a busy readback queue HTTP 429. The readback queue is independent
+of the analysis queue. No capture is started by reading memory. Smart Life
+rules continue to consume current detections.
 
 ### Standalone replay
 

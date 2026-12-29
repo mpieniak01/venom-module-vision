@@ -43,6 +43,8 @@ class Pipeline:
         self.sources = SOURCES if sources is None else sources
         self.engine = Engine(device)
         self._lock = Lock()
+        # Inference is serialized separately from short, atomic state access.
+        self._state_lock = Lock()
         self._object_memory = object_memory
         self._memory_readback = object_memory and memory_readback
         self._epochs = count(1)
@@ -90,7 +92,7 @@ class Pipeline:
         self, packet: Packet, *, at_ms: float, channel: str = "offline"
     ) -> list[dict]:
         """Read without advancing the stream or keeping an idle session alive."""
-        with self._lock:
+        with self._state_lock:
             session = self._sessions.get(self._key(packet, channel))
             if (
                 session is None
@@ -102,7 +104,9 @@ class Pipeline:
 
     def memory_snapshot(self, memory_key: str, *, trusted: bool = False) -> dict | None:
         """Read one live capability without renewing a session or running inference."""
-        with self._lock:
+        if len(memory_key) != 32 or not memory_key.isascii():
+            return None
+        with self._state_lock:
             now = monotonic()
             for key, session in self._sessions.items():
                 source, stream, profile, origin, channel = key
@@ -159,13 +163,30 @@ class Pipeline:
             memory["object_memory_key"] = session.memory_key
         return memory
 
+    def _commit(self, key, session, packet, result, tracks):
+        with self._state_lock:
+            memory = self._remember(session, packet, result, tracks)
+            if self._object_memory:
+                self._reset_other_profiles(key)
+            session.sequence, session.captured_ms, session.used = (
+                packet.sequence,
+                packet.captured_ms,
+                monotonic(),
+            )
+            self._sessions.pop(key, None)
+            if len(self._sessions) >= MAX_SESSIONS:
+                self._sessions.pop(next(iter(self._sessions)))
+            self._sessions[key] = session
+            return memory
+
     def analyze(self, packet: Packet, channel: str = "offline") -> dict:
         start = perf_counter()
         source = packet.validate_source(self.sources)
         key = self._key(packet, channel)
         origin = key[3]
         with self._lock:
-            session = self._session(key, packet)
+            with self._state_lock:
+                session = self._session(key, packet)
             frame = unpack(packet, source)
             h, w = frame.rgb.shape[:2]
             raw = channel == "panel" and packet.profile == "raw"
@@ -191,18 +212,7 @@ class Pipeline:
             ):
                 if array is not None:
                     images[name] = preview(array, jpeg=name == "right")
-            memory = self._remember(session, packet, result, tracks)
-            if self._object_memory:
-                self._reset_other_profiles(key)
-            session.sequence, session.captured_ms, session.used = (
-                packet.sequence,
-                packet.captured_ms,
-                monotonic(),
-            )
-            self._sessions.pop(key, None)
-            if len(self._sessions) >= MAX_SESSIONS:
-                self._sessions.pop(next(iter(self._sessions)))
-            self._sessions[key] = session
+            memory = self._commit(key, session, packet, result, tracks)
             times = [packet.captured_ms, *packet.timestamps.values()]
             return {
                 "source_id": packet.source_id,
