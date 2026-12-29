@@ -64,6 +64,7 @@ module.exports = async function testSharedSpace(page, base) {
   let failList = true;
   let failRegistration = true;
   let retrySpace = true;
+  let wrongSpaceResponse = true;
   let firstSubmission;
   const requests = [];
   const mapsRoute = route => route.fulfill({ json: { maps }});
@@ -90,6 +91,10 @@ module.exports = async function testSharedSpace(page, base) {
         return route.fulfill({ status: 503 });
       }
       assert.deepEqual(request, firstSubmission, "retry preserves created_ms");
+      if (wrongSpaceResponse) {
+        wrongSpaceResponse = false;
+        return route.fulfill({json: makeSpace({...request, building_id: "other"}, "9".repeat(64))});
+      }
       const saved = makeSpace(request, "8".repeat(64));
       spaces.push(saved);
       return route.fulfill({json: saved});
@@ -153,6 +158,9 @@ module.exports = async function testSharedSpace(page, base) {
     await editor.getByLabel("quest-source / r2", {exact: false}).check();
     await click("Zapisz rewizję przestrzeni");
     await page.getByText("Operacja nie powiodła się.", {exact: false}).waitFor();
+    await click("Zapisz rewizję przestrzeni");
+    await page.getByText("Operacja nie powiodła się.", {exact: false}).waitFor();
+    assert.equal(await page.locator("[data-space-status=qualified]").count(), 0, "mismatched scope must not be accepted");
     await click("Zapisz rewizję przestrzeni");
     await page.locator("[data-space-status=qualified]").waitFor();
     assert.equal(await page.locator("[data-space-member]").count(), 2);

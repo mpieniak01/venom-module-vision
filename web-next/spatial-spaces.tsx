@@ -65,18 +65,28 @@ const validMember = (member: Member) => member && validRef(member.reference) && 
 const validRegistration = (item: RegistrationSummary) => item && isDigest(item.registration_id) && isDigest(item.sha256)
   && validRef(item.source) && validRef(item.target) && registrationStates.includes(item.status)
   && typeof item.reason === "string";
+function sameSpaceRequest(a: SpaceRequest, b: SpaceRequest) {
+  return a.schema_version === b.schema_version && a.space_id === b.space_id && a.revision === b.revision
+    && a.previous_revision === b.previous_revision && a.created_ms === b.created_ms
+    && a.building_id === b.building_id && a.level_id === b.level_id && sameRef(a.target, b.target)
+    && a.registrations.length === b.registrations.length
+    && a.registrations.every((registration, index) => registration === b.registrations[index]);
+}
 function validSpace(item: Space) {
   const record = item?.record;
   const req = record?.request;
-  return Boolean(req && isDigest(item.sha256) && req.schema_version === 1 && isId(req.space_id) && isId(req.revision)
-    && isId(req.building_id) && isId(req.level_id) && (req.previous_revision === null || isId(req.previous_revision))
-    && Number.isSafeInteger(req.created_ms) && req.created_ms >= 0 && validRef(req.target)
-    && ["qualified", "pending"].includes(record.status) && ["right_forward_up", "right_up_back"].includes(record.target_basis)
-    && Array.isArray(req.registrations) && req.registrations.length <= 32 && req.registrations.every(isDigest)
-    && Array.isArray(record.members) && record.members.length === req.registrations.length + 1
-    && record.members.every(validMember) && record.members[0].status === "reference"
-    && sameRef(record.members[0].reference, req.target)
-    && record.members.slice(1).every((member, index) => member.registration_id === req.registrations[index]));
+  if (!req || !isDigest(item.sha256) || req.schema_version !== 1 || !isId(req.space_id) || !isId(req.revision)
+    || !isId(req.building_id) || !isId(req.level_id) || (req.previous_revision !== null && !isId(req.previous_revision))
+    || req.previous_revision === req.revision || !Number.isSafeInteger(req.created_ms) || req.created_ms < 0
+    || !validRef(req.target) || !["right_forward_up", "right_up_back"].includes(record.target_basis)
+    || !Array.isArray(req.registrations) || req.registrations.length > 32 || !req.registrations.every(isDigest)
+    || new Set(req.registrations).size !== req.registrations.length || !Array.isArray(record.members)
+    || record.members.length !== req.registrations.length + 1 || !record.members.every(validMember)) return false;
+  const [reference, ...members] = record.members;
+  return reference.status === "reference" && reference.basis === record.target_basis && sameRef(reference.reference, req.target)
+    && new Set(record.members.map(member => member.reference.map_id)).size === record.members.length
+    && members.every((member, index) => member.registration_id === req.registrations[index])
+    && record.status === (members.every(member => member.status === "registered") ? "qualified" : "pending");
 }
 function validDetail(item: RegistrationDetail): boolean {
   const record = item?.record;
@@ -327,8 +337,7 @@ export function SpatialSpaces({request, t, onOpenMap}: Readonly<{request: Reques
   }
   function saveSpace(value: SpaceRequest) {
     void perform(signal => request<Space>(path, post(JSON.stringify(value), signal)), result => {
-      if (!validSpace(result) || result.record.request.space_id !== value.space_id || result.record.request.revision !== value.revision
-        || !sameRef(result.record.request.target, value.target)) throw new Error("space revision");
+      if (!validSpace(result) || !sameSpaceRequest(result.record.request, value)) throw new Error("space revision");
       setSelected(spaceKey(result));
     }, true);
   }
