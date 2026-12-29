@@ -8,7 +8,6 @@ from starlette.concurrency import run_in_threadpool
 
 from ..map_catalog import CatalogError, MapCatalog
 from ..sources import Contract
-from ..spatial_registration import RegistrationRequest, register_catalogued
 from ..spatial_map import (
     MAX_MAP_BYTES,
     Identifier,
@@ -16,6 +15,7 @@ from ..spatial_map import (
     MapSizeError,
     decode_map,
 )
+from ..spatial_registration import RegistrationRequest, register_catalogued
 
 router = APIRouter(prefix="/maps")
 _NO_STORE = {"Cache-Control": "no-store"}

@@ -1,9 +1,9 @@
 """Survey manifests use the same validated packet and reconstruction boundaries."""
 
+import sys
 from base64 import b64decode
 from pathlib import Path
 from types import SimpleNamespace
-import sys
 
 import numpy as np
 import pytest
@@ -11,17 +11,17 @@ import pytest
 from venom_module_vision.adapters import Capture
 from venom_module_vision.depth_qualification import DepthCalibration
 from venom_module_vision.frames import decode, encoded
+from venom_module_vision.map_catalog import MapCatalog
 from venom_module_vision.reconstruction import Reconstruction, Sample, Setup
 from venom_module_vision.scan_acquisition import (
-    capture_realsense,
-    main,
     Manifest,
     Station,
+    capture_realsense,
+    main,
     prepare,
     prepare_sample,
     raw_depth_to_mm,
 )
-from venom_module_vision.map_catalog import MapCatalog
 from venom_module_vision.scan_sessions import CreateScan, ScanStore
 from venom_module_vision.sources import Calibration, Intrinsics, Pose
 
