@@ -99,15 +99,25 @@ class ObjectMemory:
         now = Clock.validate_python(at_ms)
         if now < self._captured_ms:
             raise ValueError("snapshot_before_frame")
+        return self._snapshot(now, 0.0)
+
+    def snapshot_after(self, elapsed_ms: float) -> list[dict]:
+        """Read after the last capture, using a local elapsed duration."""
+        elapsed = Clock.validate_python(elapsed_ms)
+        return self._snapshot(self._captured_ms, elapsed)
+
+    def _snapshot(self, now, elapsed):
         result = []
         for state in self._states.values():
-            age = now - state["last_seen_ms"]
+            age = now - state["last_seen_ms"] + elapsed
             row = {**state, "age_ms": age, "bbox": state["bbox"].copy()}
             if age >= EXPIRE_MS:
                 row.update(status="unknown", reason="expired")
             elif age > FRESH_MS:
                 row.update(status="uncertain", reason="stale")
-            elif now > self._captured_ms:
+            elif state["status"] != "uncertain" and (
+                now > self._captured_ms or elapsed > 0
+            ):
                 row.update(status="uncertain", reason="no_frame")
             result.append(row)
         return result

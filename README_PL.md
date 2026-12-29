@@ -41,6 +41,15 @@ Reguły Smart Life mogą odbierać metadane od zaufanych dostawców. Ustaw wspó
 - Identyfikator obiektu służy do kojarzenia kolejnych klatek w ramach jednej sesji. Utrata punktów odniesienia lub skok pozycji kamery przerywa śledzenie. Pole `center_offset` określa przesunięcie środka obiektu względem środka kadru.
 - Dodatkowe strumienie wymagają własnych znaczników czasu na wspólnym zegarze. Maksymalna różnica między nimi i obrazem RGB wynosi 35 ms. Parametry i ograniczenia udostępnia opis [API i testów](README.md).
 
+API profili detekcji udostępnia pamięć obiektów W1 w polu
+`diagnostics.object_states`. Ostatnia potwierdzona obserwacja zachowuje swój
+czas i pozycję podczas zaniku detekcji. Odczyt między klatkami wymaga klucza
+z wyniku analizy oraz nagłówka `X-Vision-Memory` w żądaniu
+`POST /api/vision/v1/object-states`. Dane wygasają z czasem i pozostają
+oddzielone według źródła, sesji, profilu i kanału analizy. Nakładki i reguły
+Smart Life nadal korzystają z bieżących detekcji. Szczegóły w
+[kontrakcie API W1](docs/motion.md#http-contract).
+
 ## Weryfikacja bez sprzętu
 
 W środowisku Venoma wykonaj w katalogu modułu `python -m pytest -q tests`. Zmienna `VISION_TEST_LOCAL_MODELS=1` wymusza sprawdzenie obu lokalnych modeli. Polecenie `python -m scripts.check_host` sprawdza rejestry Venoma i panel w Chromium z odizolowanym API. Wymaga zależności frontendu i FFmpeg z libvpx. Po zakończeniu zamyka tymczasowe API i zostawia podgląd w `test-results/panel.png`.

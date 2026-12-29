@@ -246,3 +246,18 @@ def test_opt_in_and_session_boundaries_on_replayed_packets(monkeypatch):
     monkeypatch.setattr(pipeline, "IDLE_SECONDS", 0)
     assert pipe.object_states(sample, at_ms=100) == []
     assert epoch(sample) not in epochs
+
+
+@pytest.mark.parametrize(
+    "event_fields", ({"quality": "low_light"}, {"camera_state": "lost"})
+)
+def test_between_frame_reads_preserve_existing_uncertainty(event_fields):
+    memory = ObjectMemory(**STREAM)
+    memory.update(**event(1, box()))
+    (uncertain,) = memory.update(**event(2, box(), **event_fields))
+    (short,) = memory.snapshot_after(1)
+    assert short["status"] == "uncertain" and short["reason"] == uncertain["reason"]
+    assert memory.snapshot(at_ms=201) == [short]
+    assert memory.snapshot_after(900)[0]["reason"] == uncertain["reason"]
+    assert memory.snapshot_after(901)[0]["reason"] == "stale"
+    assert memory.snapshot_after(9900)[0]["reason"] == "expired"

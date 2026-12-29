@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 from itertools import count
+from secrets import compare_digest, token_hex
 from threading import Lock
 from time import monotonic, perf_counter
 
@@ -9,7 +10,7 @@ from . import camera2, depth
 from .frames import preview, unpack
 from .inference import Engine
 from .motion import Tracker
-from .object_memory import ObjectMemory
+from .object_memory import EXPIRE_MS, FRESH_MS, MAX_OBJECTS, ObjectMemory
 from .sources import SOURCES, Packet, Source
 
 MAX_SESSIONS = 24
@@ -27,6 +28,7 @@ class Session:
     used: float = field(default_factory=monotonic)
     tracker: Tracker = field(default_factory=Tracker)
     memory: ObjectMemory | None = None
+    memory_key: str | None = None
 
 
 class Pipeline:
@@ -36,11 +38,15 @@ class Pipeline:
         *,
         device: str | None = None,
         object_memory: bool = False,
+        memory_readback: bool = False,
     ):
         self.sources = SOURCES if sources is None else sources
         self.engine = Engine(device)
         self._lock = Lock()
+        # Inference is serialized separately from short, atomic state access.
+        self._state_lock = Lock()
         self._object_memory = object_memory
+        self._memory_readback = object_memory and memory_readback
         self._epochs = count(1)
         self._sessions: dict[tuple, Session] = {}
 
@@ -51,6 +57,15 @@ class Pipeline:
             "sources": [s.model_dump(mode="json") for s in self.sources.values()],
             "models": self.engine.catalog(),
             "compute": self.engine.diagnostics(),
+            "object_memory": {
+                "enabled": self._object_memory,
+                "readback": self._memory_readback,
+                "fresh_ms": FRESH_MS,
+                "expire_ms": EXPIRE_MS,
+                "max_objects": MAX_OBJECTS,
+                "max_sessions": MAX_SESSIONS,
+                "idle_seconds": IDLE_SECONDS,
+            },
         }
 
     def _session(self, key, packet):
@@ -77,7 +92,7 @@ class Pipeline:
         self, packet: Packet, *, at_ms: float, channel: str = "offline"
     ) -> list[dict]:
         """Read without advancing the stream or keeping an idle session alive."""
-        with self._lock:
+        with self._state_lock:
             session = self._sessions.get(self._key(packet, channel))
             if (
                 session is None
@@ -86,6 +101,41 @@ class Pipeline:
             ):
                 return []
             return session.memory.snapshot(at_ms=at_ms)
+
+    def memory_snapshot(self, memory_key: str, *, trusted: bool = False) -> dict | None:
+        """Read one live capability without renewing a session or running inference."""
+        if len(memory_key) != 32 or not memory_key.isascii():
+            return None
+        with self._state_lock:
+            now = monotonic()
+            for key, session in self._sessions.items():
+                source, stream, profile, origin, channel = key
+                if (
+                    (channel == "trusted") == trusted
+                    and session.memory_key is not None
+                    and compare_digest(memory_key, session.memory_key)
+                    and session.memory is not None
+                    and now - session.used < IDLE_SECONDS
+                ):
+                    elapsed = (now - session.used) * 1000
+                    return {
+                        "source_id": source,
+                        "session_id": stream,
+                        "profile": profile,
+                        "origin": origin,
+                        "sequence": session.sequence,
+                        "captured_ms": session.captured_ms,
+                        "elapsed_since_frame_ms": elapsed,
+                        "object_states": session.memory.snapshot_after(elapsed),
+                    }
+            return None
+
+    def _reset_other_profiles(self, key):
+        for other, session in self._sessions.items():
+            if other != key and other[:2] == key[:2] and other[3:] == key[3:]:
+                # Keep the existing overlay tracker but end W1's identity epoch.
+                session.memory = None
+                session.memory_key = None
 
     def _remember(self, session, packet, result, tracks):
         if not self._object_memory or packet.profile in ("raw", "depth"):
@@ -106,7 +156,28 @@ class Pipeline:
             quality="limited_view" if quality.get("limited_view") else state,
             camera_state=tracks["camera"]["state"],
         )
-        return {"object_states": states}
+        memory = {"object_states": states}
+        if self._memory_readback:
+            if session.memory_key is None:
+                session.memory_key = token_hex(16)
+            memory["object_memory_key"] = session.memory_key
+        return memory
+
+    def _commit(self, key, session, packet, result, tracks):
+        with self._state_lock:
+            memory = self._remember(session, packet, result, tracks)
+            if self._object_memory:
+                self._reset_other_profiles(key)
+            session.sequence, session.captured_ms, session.used = (
+                packet.sequence,
+                packet.captured_ms,
+                monotonic(),
+            )
+            self._sessions.pop(key, None)
+            if len(self._sessions) >= MAX_SESSIONS:
+                self._sessions.pop(next(iter(self._sessions)))
+            self._sessions[key] = session
+            return memory
 
     def analyze(self, packet: Packet, channel: str = "offline") -> dict:
         start = perf_counter()
@@ -114,7 +185,8 @@ class Pipeline:
         key = self._key(packet, channel)
         origin = key[3]
         with self._lock:
-            session = self._session(key, packet)
+            with self._state_lock:
+                session = self._session(key, packet)
             frame = unpack(packet, source)
             h, w = frame.rgb.shape[:2]
             raw = channel == "panel" and packet.profile == "raw"
@@ -140,16 +212,7 @@ class Pipeline:
             ):
                 if array is not None:
                     images[name] = preview(array, jpeg=name == "right")
-            memory = self._remember(session, packet, result, tracks)
-            session.sequence, session.captured_ms, session.used = (
-                packet.sequence,
-                packet.captured_ms,
-                monotonic(),
-            )
-            self._sessions.pop(key, None)
-            if len(self._sessions) >= MAX_SESSIONS:
-                self._sessions.pop(next(iter(self._sessions)))
-            self._sessions[key] = session
+            memory = self._commit(key, session, packet, result, tracks)
             times = [packet.captured_ms, *packet.timestamps.values()]
             return {
                 "source_id": packet.source_id,

@@ -1,6 +1,7 @@
 """HTTP boundary for local analysis. Never accept device paths or URLs."""
 
 from pathlib import Path
+from re import fullmatch
 from threading import BoundedSemaphore
 from time import monotonic
 
@@ -15,9 +16,10 @@ from ..profiles import LiveProfiles, Selection
 from ..sources import MAX_BODY, Packet
 
 router = APIRouter(prefix="/api/vision/v1", tags=["Vision"])
-pipeline = Pipeline()
+pipeline = Pipeline(object_memory=True, memory_readback=True)
 profiles = LiveProfiles(Path.home() / ".config/venom/vision-live.json")
 _slots = BoundedSemaphore(4)
+_memory_slots = BoundedSemaphore(4)
 _last_frame: dict[str, float] = {}
 
 
@@ -95,6 +97,26 @@ async def ingest(request: Request, response: Response):
     return await _analyze(request, response, True)
 
 
+@router.post("/object-states")
+def object_states(request: Request, response: Response):
+    """Age one analysis session even while no new frame arrives."""
+    response.headers["Cache-Control"] = "no-store"
+    token = request.headers.get("x-vision-automation")
+    live.authorize(token)
+    key = request.headers.get("x-vision-memory", "")
+    if fullmatch("[0-9a-f]{32}", key) is None:
+        raise HTTPException(422, "invalid_memory_key")
+    if not _memory_slots.acquire(blocking=False):
+        raise HTTPException(429, "memory_busy", headers={"Retry-After": "1"})
+    try:
+        snapshot = pipeline.memory_snapshot(key, trusted=token is not None)
+        if snapshot is None:
+            raise HTTPException(404, "memory_inactive")
+        return snapshot
+    finally:
+        _memory_slots.release()
+
+
 @router.post("/view")
 async def view(request: Request, response: Response):
     response.headers["Cache-Control"] = "no-store"
@@ -135,7 +157,12 @@ async def _analyze(request: Request, response: Response, stream: bool):
             _last_frame[packet.source_id] = monotonic()
         if monotonic() - started < 1.2:
             if key is not None:
-                live.share(key, result)
+                # Paired previews do not grant the sender's W1 read capability.
+                diagnostics = result["diagnostics"].copy()
+                diagnostics.pop("object_memory_key", None)
+                if token is not None:
+                    diagnostics.pop("object_states", None)
+                live.share(key, {**result, "diagnostics": diagnostics})
             if token is not None:
                 live.observe(result)
         return result
