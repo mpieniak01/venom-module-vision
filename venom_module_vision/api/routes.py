@@ -17,6 +17,7 @@ from ..sources import MAX_BODY, Packet
 from ..usb_provider import provider as usb_provider
 from .maps import _operator_view
 from .maps import router as maps_router
+from .objects import router as objects_router
 from .observations import decorate
 from .observations import router as observations_router
 from .scans import router as scans_router
@@ -26,6 +27,7 @@ from .usb_calibration import router as usb_calibration_router
 
 router = APIRouter(prefix="/api/vision/v1", tags=["Vision"])
 router.include_router(maps_router)
+router.include_router(objects_router)
 router.include_router(observations_router)
 router.include_router(scans_router)
 router.include_router(spaces_router)
