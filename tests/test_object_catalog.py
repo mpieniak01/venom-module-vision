@@ -323,6 +323,7 @@ def test_atomic_room_and_placement(catalog):
 
 def test_triangle_tolerance_uses_map_units():
     import numpy as np
+
     from venom_module_vision.object_annotations import _on_triangles
 
     for size in (0.1, 1000):
