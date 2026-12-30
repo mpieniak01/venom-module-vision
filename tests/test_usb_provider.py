@@ -123,6 +123,12 @@ def test_reject_inconsistent_reports():
         Sample.read(io.BytesIO(MESSAGE.pack(100000)), "a" * 64)
 
 
+@pytest.mark.parametrize("report", [None, [], 1, "waiting"])
+def test_reject_non_object_report(report):
+    with pytest.raises(ValueError, match="^invalid_usb_report$"):
+        Sample.read(io.BytesIO(wire(report)), "a" * 64)
+
+
 def test_reader_timeout_cancellation_and_disconnection():
     fd, write = os.pipe()
     with os.fdopen(fd, "rb") as stream, os.fdopen(write, "wb") as writer:

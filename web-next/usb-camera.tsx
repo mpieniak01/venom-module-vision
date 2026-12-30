@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { ManualObjectLink, ObjectName } from "./object-presentation";
 import { useLive } from "./live";
 import { type Translate } from "./messages";
 import { api, type Transport } from "./stream";
@@ -62,7 +63,7 @@ function Coverage({ label, cells }: Readonly<{ label: string; cells: number[] }>
 
 export function UsbCamera({ request, t }: Readonly<{ request: Request; t: Translate }>) {
   const [open, setOpen] = useState(false);
-  return <details className={styles.sources} onToggle={event => setOpen(event.currentTarget.open)}>
+  return <details className={styles.sources} data-usb-camera onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>{t("usbTitle")}</summary>
     {open && <CameraControls request={request} t={t} />}
   </details>;
@@ -158,11 +159,12 @@ function CameraControls({ request, t }: Readonly<{ request: Request; t: Translat
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src={frame.images[layer]} alt={layer.toUpperCase()} />
             {aligned && status.common_support && <svg className={styles.usbOverlap} viewBox="0 0 640 480" aria-label={t("usbOverlap")}><polygon points={status.common_support.polygon.map(point => point.join(",")).join(" ")} /></svg>}
-            {layer === "rgb" && frame.objects.map(object => <span className={styles.usbObject} key={object.track_id} style={{ left: object.bbox[0] / frame.width * 100 + "%", top: object.bbox[1] / frame.height * 100 + "%", width: (object.bbox[2] - object.bbox[0]) / frame.width * 100 + "%", height: (object.bbox[3] - object.bbox[1]) / frame.height * 100 + "%" }}><span>#{object.track_id} {object.label}</span></span>)}
+            {layer === "rgb" && frame.objects.map(object => <span className={styles.usbObject} key={object.track_id} style={{ left: object.bbox[0] / frame.width * 100 + "%", top: object.bbox[1] / frame.height * 100 + "%", width: (object.bbox[2] - object.bbox[0]) / frame.width * 100 + "%", height: (object.bbox[3] - object.bbox[1]) / frame.height * 100 + "%" }}><span>#{object.track_id} <ObjectName item={object} /></span></span>)}
           </> : <span>{t("waiting")}</span>}
         </div>
       </section>)}
     </div>
+    <ManualObjectLink frame={frame} t={t} request={request} />
     <p>{t("usbSync")} · {status?.statistics?.valid_pairs ?? 0} / {status?.statistics?.rejected_pairs ?? 0} · {format(status?.statistics?.fps)} FPS · P50 {format(status?.statistics?.skew_p50_ms)} ms · P95 {format(status?.statistics?.skew_p95_ms)} ms · {frame?.quality?.state ?? "—"}</p>
     <p>{aligned ? t("usbAligned") : status?.alignment_id ? t("waiting") : t("usbRaw")}{aligned && status?.common_support && " · " + format(status.common_support.fraction * 100) + "%"} · {t("usbIrHelp")}</p>
     {active && !code && <p>{t("usbNoView")}</p>}

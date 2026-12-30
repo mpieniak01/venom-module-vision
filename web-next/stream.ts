@@ -31,6 +31,12 @@ export type Catalog = {
 
 export type Layer = "rgb" | "depth" | "right" | "segmentation" | "ir";
 
+export type FrameRef = {
+  source_id: string; device_id: string; session_id: string; epoch: string;
+  sequence: number; captured_ms: number; sha256: string; width: number; height: number;
+  modality: "rgb"; transport_epoch?: string | null; source_frame?: unknown;
+};
+
 export type Frame = {
   source_id: string;
   session_id: string;
@@ -49,8 +55,15 @@ export type Frame = {
     limited_view?: boolean;
   };
   images: Partial<Record<Layer, string>>;
+  frame_ref?: FrameRef;
+  observation_capability?: number;
   objects: {
     label: string;
+    category_id?: string;
+    catalog_object_id?: string;
+    object_display_name?: string;
+    association_status?: string;
+    catalog_revision?: number;
     score: number;
     bbox: [number, number, number, number];
     track_id: number;

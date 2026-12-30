@@ -29,6 +29,7 @@ class Session:
     tracker: Tracker = field(default_factory=Tracker)
     memory: ObjectMemory | None = None
     memory_key: str | None = None
+    observation_epoch: str = field(default_factory=lambda: token_hex(16))
 
 
 class Pipeline:
@@ -86,7 +87,15 @@ class Pipeline:
     @staticmethod
     def _key(packet, channel):
         origin = "demo" if packet.rgb is None else "upload"
-        return (packet.source_id, packet.session_id, packet.profile, origin, channel)
+        return (
+            packet.source_id,
+            packet.session_id,
+            packet.profile,
+            origin,
+            channel,
+            packet.device_id,
+            packet.transport_epoch,
+        )
 
     def object_states(
         self, packet: Packet, *, at_ms: float, channel: str = "offline"
@@ -109,7 +118,7 @@ class Pipeline:
         with self._state_lock:
             now = monotonic()
             for key, session in self._sessions.items():
-                source, stream, profile, origin, channel = key
+                source, stream, profile, origin, channel, _, _ = key
                 if (
                     (channel == "trusted") == trusted
                     and session.memory_key is not None
@@ -134,6 +143,8 @@ class Pipeline:
         for other, session in self._sessions.items():
             if other != key and other[:2] == key[:2] and other[3:] == key[3:]:
                 # Keep the existing overlay tracker but end W1's identity epoch.
+                if session.memory is not None:
+                    session.observation_epoch = token_hex(16)
                 session.memory = None
                 session.memory_key = None
 
@@ -225,6 +236,14 @@ class Pipeline:
                 "width": w,
                 "height": h,
                 "images": images,
+                **(
+                    {"_observation_epoch": session.observation_epoch}
+                    if channel == "panel"
+                    and packet.rgb
+                    and packet.device_id
+                    and packet.source_id != "recording"
+                    else {}
+                ),
                 "depth_kind": kind,
                 "pose": frame.pose,
                 "camera": tracks["camera"],

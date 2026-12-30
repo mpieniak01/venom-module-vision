@@ -42,6 +42,7 @@ import {
 import { useLive, type Pair } from "./live";
 import { NativeImage, useNativeCameras, type NativeCamera, type PreviewState } from "./native-cameras";
 import styles from "./vision.module.css";
+import { CatalogNames, ObjectName, ManualObjectLink } from "./object-presentation";
 import { SpatialMaps } from "./spatial-maps";
 import { ActiveReplayPreview } from "./active-replay-preview";
 
@@ -66,7 +67,9 @@ function Overlay({ frame }: Readonly<{ frame: Frame }>) {
   return (
     <div className={styles.overlay} aria-hidden="true">
       {frame.objects.map(
-        ({ bbox: [x, y, x2, y2], label, score, track_id, motion }) => (
+        (item) => {
+          const { bbox: [x, y, x2, y2], score, track_id, motion } = item;
+          return (
           <div
             key={track_id}
             data-moving={motion === "moving"}
@@ -80,10 +83,10 @@ function Overlay({ frame }: Readonly<{ frame: Frame }>) {
             <span
               style={{ bottom: y / frame.height > 0.16 ? "100%" : undefined }}
             >
-              #{track_id} {label} · {Math.round(score * 100)}%
+              #{track_id} <ObjectName item={item} /> · {Math.round(score * 100)}%
             </span>
           </div>
-        ),
+        );},
       )}
     </div>
   );
@@ -245,7 +248,7 @@ function ObjectRow({ item, frame, t, stable = false }: Readonly<{
   return (
     <li data-track-id={item.track_id} data-moving={item.motion === "moving"}>
       <b>#{item.track_id}</b>
-      <strong title={item.label}>{item.label}</strong>
+      <strong title={item.label}><ObjectName item={item} link={t("objectOpen")} /></strong>
       <span>{Math.round(item.score * 100)}%</span>
       <span>{motionLabel(t, item.motion)}</span>
       {(distance || stable) && <b>{distance ?? "—"}</b>}
@@ -278,7 +281,7 @@ function Results({ frame, t }: Readonly<{ frame: Frame; t: Translate }>) {
 
 const objectsPerPage = 6;
 
-function ObjectBrowser({ frame, t }: Readonly<{ frame?: Frame; t: Translate }>) {
+function ObjectBrowser({ frame, t, request }: Readonly<{ frame?: Frame; t: Translate; request: Transport["request"] }>) {
   const [snapshot, setSnapshot] = useState<Analysis>();
   const [page, setPage] = useState(0);
   const live = frame && frame.profile !== "raw" ? frame : undefined;
@@ -321,6 +324,7 @@ function ObjectBrowser({ frame, t }: Readonly<{ frame?: Frame; t: Translate }>) 
           <li key={"empty-" + index} aria-hidden="true" />
         ))}
       </ul>
+      <ManualObjectLink frame={frame} t={t} request={request} />
       <div className={styles.objectPagination}>
         <button type="button" disabled={currentPage === 0} onClick={() => changePage(currentPage - 1)}>{t("previousPage")}</button>
         <span>{t("page")} {currentPage + 1} / {pages}</span>
@@ -812,6 +816,7 @@ function LiveViews({
               <article
                 className={styles.card}
                 data-slot={hidden ? undefined : source.id}
+                data-device={frame?.frame_ref?.device_id}
                 data-effective={frame?.profile}
                 data-live={!hidden && live ? source.id : undefined}
               >
@@ -839,7 +844,7 @@ function LiveViews({
                   aria-label={`${name} · ${t(detail.view)}`} data-camera-details={source.id} hidden={!detail.open}>
                   <header><h2>{name}</h2></header>
                   <div hidden={detail.view !== "objects"}>
-                    <ObjectBrowser frame={frame} t={t} />
+                    <ObjectBrowser frame={frame} t={t} request={request} />
                   </div>
                   {detail.view === "settings" && (
                     <div className={styles.cameraSettings}>
@@ -1046,6 +1051,7 @@ export default function VisionPanel(props: Readonly<PanelProps>) {
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [checked, setChecked] = useState("");
+  const [cameraNavigationError,setCameraNavigationError]=useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const refresh = useCallback(() => setAttempt((n) => n + 1), []);
   const { request } = props;
@@ -1075,6 +1081,7 @@ export default function VisionPanel(props: Readonly<PanelProps>) {
     return () => controller.abort();
   }, [request, attempt, props.language]);
   return (
+    <CatalogNames request={request} language={props.language}>
     <section className={styles.panel} lang={props.language}>
       {failed && (
         <div role="alert" className={styles.alert}>
@@ -1099,8 +1106,17 @@ export default function VisionPanel(props: Readonly<PanelProps>) {
           checked={checked}
         />
       )}
-      <SpatialMaps request={request} uuid={props.uuid} t={t} />
+      <SpatialMaps request={request} uuid={props.uuid} t={t} lang={props.language} onCamera={(source,device)=>{
+        const slots=Array.from(document.querySelectorAll<HTMLElement>("[data-slot],[data-usb-camera]")).filter(element=>element.dataset.slot===source||(source==="rgbd"&&element.hasAttribute("data-usb-camera")));
+        const exact=slots.find(element=>device&&element.dataset.device===device);
+        const fallback=slots.filter(element=>!device||!element.dataset.device);
+        const target=exact??(fallback.length===1?fallback[0]:undefined);
+        setCameraNavigationError(!target);
+        if(target){target.setAttribute("tabindex","-1");target.focus({preventScroll:true});target.scrollIntoView({block:"start"});}
+      }} />
+      {cameraNavigationError&&<p role="status">{t("objectCameraUnavailable")}</p>}
       <ActiveReplayPreview t={t} />
     </section>
+    </CatalogNames>
   );
 }

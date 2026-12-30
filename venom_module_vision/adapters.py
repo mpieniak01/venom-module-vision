@@ -9,7 +9,7 @@ from typing import BinaryIO, Literal
 import numpy as np
 
 from .frames import check_size, decode, encoded
-from .sources import MAX_BODY, SOURCES, Calibration, Packet, Pose
+from .sources import MAX_BODY, SOURCES, Calibration, NativeSourceFrame, Packet, Pose
 
 
 def _jpeg(payload: bytes) -> str:
@@ -41,6 +41,8 @@ class Capture:
     sequence: int
     captured_ms: float
     profile: str = "demo"
+    device_id: str | None = None
+    transport_epoch: str | None = None
 
     def _packet(
         self, source_id: str, rgb: str, *, timestamps: dict | None = None, **streams
@@ -48,6 +50,8 @@ class Capture:
         packet = Packet(
             source_id=source_id,
             session_id=self.session_id,
+            device_id=self.device_id,
+            transport_epoch=self.transport_epoch,
             sequence=self.sequence,
             captured_ms=self.captured_ms,
             profile=self.profile,
@@ -136,6 +140,7 @@ def rider(
     pose: Pose | None = None,
     pose_ms: float | None = None,
     calibration: Calibration | None = None,
+    device_id: str | None = None,
 ) -> Packet:
     """Consume native Pi bytes plus the matching source_headers before canonicalization."""
     from venom_module_rider.errors import RiderError
@@ -180,10 +185,15 @@ def rider(
         source.sequence,
         source.captured_monotonic_ns / 1e6,
         profile,
+        device_id=device_id,
+        transport_epoch=sha256(str(source.transport_epoch).encode()).hexdigest(),
     )
     return capture._packet(
         "rider",
         _jpeg(jpeg),
+        source_frame=NativeSourceFrame(
+            **{name: getattr(source, name) for name in NativeSourceFrame.model_fields}
+        ),
         pose=pose,
         timestamps={} if pose_ms is None else {"pose": pose_ms},
         calibration=calibration,
@@ -215,5 +225,12 @@ def replay(stream: BinaryIO, *, session_id: str) -> Iterator[Packet]:
             raise ValueError("record_discontinuity")
         previous = sample
         yield Packet.model_validate(
-            {**sample.model_dump(), "source_id": "recording", "session_id": session_id}
+            {
+                **sample.model_dump(),
+                "source_id": "recording",
+                "session_id": session_id,
+                "device_id": None,
+                "transport_epoch": None,
+                "source_frame": None,
+            }
         )

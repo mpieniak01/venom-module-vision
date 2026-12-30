@@ -149,10 +149,30 @@ class Camera2Pair(Contract):
     right: Camera2Lens
 
 
+class NativeSourceFrame(Contract):
+    """Provider-declared native frame, separate from the uploaded preview bytes."""
+
+    camera_session: Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]{1,160}$")]
+    sequence: int = Field(ge=1, le=2**53 - 1)
+    transport_epoch: int = Field(ge=0, le=2**53 - 1)
+    pipeline_revision: int = Field(ge=1, le=2**53 - 1)
+    frame_id: Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]{1,160}$")]
+    sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+    @model_validator(mode="after")
+    def matching_identity(self):
+        if self.frame_id != f"{self.camera_session}-{self.sequence}":
+            raise ValueError("source_frame_identity")
+        return self
+
+
 class Packet(Contract):
     camera2: Camera2Pair | None = None
     source_id: Id
     session_id: Id
+    device_id: Id | None = None
+    transport_epoch: Id | None = None
+    source_frame: NativeSourceFrame | None = None
     sequence: int = Field(ge=1, le=2**53 - 1)
     captured_ms: Millis
     profile: Id = "demo"
@@ -168,6 +188,10 @@ class Packet(Contract):
 
     @model_validator(mode="after")
     def synchronized(self):
+        if self.source_frame is not None and (
+            self.source_id != "rider" or self.rgb is None
+        ):
+            raise ValueError("source_frame_requires_rider_rgb")
         if self.camera2 and (
             self.source_id != "quest" or not self.right or self.calibration
         ):
