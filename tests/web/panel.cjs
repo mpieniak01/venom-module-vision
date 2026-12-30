@@ -673,6 +673,22 @@ async function run() {
       await assertGeometry();
       await page.evaluate(() => window.cameraResults.xiaomi(null));
       await viewport("xiaomi").locator("[data-frame-image]").waitFor({ state: "detached" });
+      // A shared analysis temporarily takes ownership from local analysis. If
+      // its feed ends, the previous local frame must not reappear indefinitely.
+      await page.evaluate(frame => window.cameraResults.xiaomi(frame), xiaomiFrame);
+      await viewport("xiaomi").locator("[data-frame-image]").waitFor();
+      await page.evaluate(frame => {
+        const channel = new BroadcastChannel("venom-vision-live-v1");
+        window.sharedAnalysis = channel;
+        channel.postMessage({ ...frame, session_id: "shared-wifi", sequence: 2 });
+      }, xiaomiFrame);
+      await page.waitForFunction(() => !window.cameraResults.xiaomi);
+      await page.evaluate(() => {
+        window.sharedAnalysis.postMessage({ session_id: "shared-wifi", ended: true });
+        window.sharedAnalysis.close();
+      });
+      await page.waitForFunction(() => !!window.cameraResults.xiaomi);
+      await viewport("xiaomi").locator("[data-frame-image]").waitFor({ state: "detached" });
       await page.setViewportSize({ width: 390, height: 960 });
       const [mobileXiaomi, mobileRider] = await Promise.all([viewport("xiaomi").boundingBox(), viewport("rider").boundingBox()]);
       near(mobileXiaomi.x, mobileRider.x, "mobile cameras stack vertically");

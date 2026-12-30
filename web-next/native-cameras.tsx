@@ -138,7 +138,7 @@ export function NativeImage({ camera, startCamera, analyze, report, hidden, name
         }
       },
     });
-    return () => { clearTimeout(expiry); stop(); };
+    return () => { clearTimeout(expiry); stop(); report(id, { frame: undefined, session: undefined }); };
   }, [id, source, startCamera, analyze, report]);
 
   return (
