@@ -1,12 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Map, RefreshCw } from "lucide-react";
 import { api, type Transport } from "./stream";
-import { type Translate } from "./messages";
+import { type Language, type Translate } from "./messages";
 import styles from "./vision.module.css";
 import { OrbitPreview } from "./spatial-orbit";
 import { SpatialScans, type MapRef, type ScanPose } from "./spatial-scans";
 import { SpatialRegistration } from "./spatial-registration";
 import { SpatialSpaces } from "./spatial-spaces";
+import { SpatialObjects } from "./spatial-objects";
 
 type Status = "pending" | "validated" | "invalid";
 type Point = [number, number, number];
@@ -25,6 +26,9 @@ export type Summary = {
   frame: Frame;
   layer_count: number;
   created_ms?: number;
+  room?: string | null;
+  building?: string | null;
+  level?: string | null;
   sources?: MapSource[];
 };
 export type Layer = {
@@ -40,7 +44,7 @@ export type Layer = {
   | { kind: "polygon" | "points" | "pointcloud"; vertices: Point[] }
   | { kind: "mesh"; vertices: Point[]; triangles: Point[] }
 );
-type MapRecord = {
+export type MapRecord = {
   sha256: string;
   document: Omit<Summary, "sha256" | "layer_count" | "sources"> & {
     schema_version: 1; layers: Layer[]; sources: (MapSource & { revision: string })[];
@@ -165,7 +169,7 @@ function sourceKey(sourceId: string, revision: string) {
   return JSON.stringify([sourceId, revision]);
 }
 
-function validRecord(record: MapRecord, summary: Summary) {
+export function validRecord(record: MapRecord, summary: Summary) {
   const doc = record.document;
   if (!Array.isArray(doc.sources) || doc.sources.length < 1 || doc.sources.length > 64 ||
     !doc.sources.every(source => validIdentifier(source.source_id) && validIdentifier(source.revision))) return false;
@@ -419,9 +423,13 @@ function StagedPreview({ url, refValue, request, t, pose }: Readonly<{
   return <RevisionView staged={staged} request={request} t={t} pose={pose} />;
 }
 
-function MapCatalog({ request, t, initialSelection }: Readonly<{ request: Transport["request"]; t: Translate; initialSelection: string }>) {
+function MapCatalog({ request, uuid, t, lang, initialSelection, initialObject, editor, onEdit, onDirty, onCamera }: Readonly<Transport & {
+  t: Translate; lang:Language; initialSelection: string; initialObject?:string;editor:boolean;
+  onEdit:(map:Summary)=>void;onDirty:(dirty:boolean)=>void;onCamera?:(source:string,device?:string)=>void;
+}>) {
   const [result, setResult] = useState<ReadResult<Summary[]>>();
   const [selected, setSelected] = useState(initialSelection);
+  useEffect(()=>setSelected(initialSelection),[initialSelection]);
   const [attempt, setAttempt] = useState(0);
   const loaded = result?.request === request && result.attempt === attempt ? result : undefined;
   const failed = loaded?.failed === true;
@@ -442,6 +450,9 @@ function MapCatalog({ request, t, initialSelection }: Readonly<{ request: Transp
     return () => controller.abort();
   }, [request, attempt]);
   const current = maps?.find(item => mapKey(item) === selected) ?? maps?.[0];
+  if(editor && maps) return <SpatialObjects maps={maps} request={request} uuid={uuid} t={t} lang={lang}
+    initialObject={initialObject} selectedMap={maps.find(item=>mapKey(item)===initialSelection)}
+    onDirty={onDirty} onCamera={onCamera}/>;
   return (
     <div className={styles.mapPreview}>
       <div className={styles.bar}>
@@ -459,28 +470,61 @@ function MapCatalog({ request, t, initialSelection }: Readonly<{ request: Transp
             </option>)}
           </select>
         </label>
+        <button onClick={()=>onEdit(current)}>{t("objectEdit")}</button>
         <RevisionView overview key={JSON.stringify([mapKey(current), current.sha256])} summary={current} request={request} t={t} />
       </>}
     </div>
   );
 }
 
-export function SpatialMaps({ request, uuid, t }: Readonly<Transport & { t: Translate }>) {
-  const [open, setOpen] = useState(false);
-  const [tab, setTab] = useState<"maps" | "scans" | "registration" | "spaces">("maps");
+export function SpatialMaps({ request, uuid, t, lang = "pl", objectId, onCamera }: Readonly<Transport & {
+  t:Translate;lang?:Language;objectId?:string;onCamera?:(source:string,device?:string)=>void;
+}>) {
+  const [open, setOpen] = useState(Boolean(objectId));
+  const [tab, setTab] = useState<"maps" | "scans" | "registration" | "spaces" | "objects">(objectId?"objects":"maps");
   const [selection, setSelection] = useState("");
-  function openMap(ref: MapRef) { setSelection(mapKey(ref)); setTab("maps"); }
+  const [targetObject,setTargetObject] = useState(objectId);
+  const [dirty,setDirty] = useState(false);
+  const markDirty=useCallback((value:boolean)=>setDirty(value),[]);
+  const section=useRef<HTMLDetailsElement>(null);
+  function switchTab(next:typeof tab){
+    if(tab==="objects"&&next!==tab&&dirty&&!window.confirm(t("objectDraft")))return;
+    if(next!=="objects")setTargetObject(undefined);
+    setTab(next);
+  }
+  useEffect(()=>{
+    if(!objectId)return;
+    const target=section.current;
+    if(target)target.open=true;
+    setOpen(true);setTab("objects");setTargetObject(objectId);
+  },[objectId]);
+  useEffect(()=>{
+    const params=new URLSearchParams(window.location.search);
+    const id=params.get("object");
+    const map=params.get("map"), revision=params.get("revision");
+    if(id){setTargetObject(id);setOpen(true);setTab("objects");if(section.current)section.current.open=true;}
+    else if(map && revision){setSelection(mapKey({map_id:map,revision}));setOpen(true);setTab("objects");if(section.current)section.current.open=true;}
+    if(id||(map&&revision))requestAnimationFrame(()=>section.current?.scrollIntoView({block:"start"}));
+  },[]);
+  function openMap(ref: MapRef) { setSelection(mapKey(ref)); switchTab("maps"); }
+  function editMap(ref: Summary) {setSelection(mapKey(ref));setTargetObject(undefined);switchTab("objects");}
   return (
-    <details className={styles.sources} onToggle={event => setOpen(event.currentTarget.open)}>
+    <details ref={section} className={styles.sources} onToggle={event=>{
+      if(!event.currentTarget.open&&dirty&&!window.confirm(t("objectDraft"))){event.currentTarget.open=true;return;}
+      setOpen(event.currentTarget.open);
+    }}>
       <summary><span className={styles.mapTitle}><Map size={18}/>{t("mapTitle")}</span></summary>
       {open && <>
         <nav className={styles.scanActions}>
-          <button aria-pressed={tab === "maps"} onClick={() => setTab("maps")}>{t("mapSaved")}</button>
-          <button aria-pressed={tab === "scans"} onClick={() => setTab("scans")}>{t("scanTitle")}</button>
-          <button aria-pressed={tab === "registration"} onClick={() => setTab("registration")}>{t("registrationTitle")}</button>
-          <button aria-pressed={tab === "spaces"} onClick={() => setTab("spaces")}>{t("spaceTitle")}</button>
+          <button aria-pressed={tab === "maps"} onClick={() => switchTab("maps")}>{t("mapSaved")}</button>
+          <button aria-pressed={tab === "objects"} onClick={() => switchTab("objects")}>{t("objectCatalog")}</button>
+          <button aria-pressed={tab === "scans"} onClick={() => switchTab("scans")}>{t("scanTitle")}</button>
+          <button aria-pressed={tab === "registration"} onClick={() => switchTab("registration")}>{t("registrationTitle")}</button>
+          <button aria-pressed={tab === "spaces"} onClick={() => switchTab("spaces")}>{t("spaceTitle")}</button>
         </nav>
-        {tab === "maps" && <MapCatalog request={request} t={t} initialSelection={selection} />}
+        {(tab === "maps"||tab==="objects") && <MapCatalog request={request} uuid={uuid} t={t} lang={lang}
+          initialSelection={selection} initialObject={targetObject} editor={tab==="objects"} onEdit={editMap}
+          onDirty={markDirty} onCamera={onCamera} />}
         {tab === "scans" && <SpatialScans request={request} uuid={uuid} t={t} onOpenMap={openMap}
           renderPreview={(url, ref, pose) => <StagedPreview key={ref.sha256} url={url} refValue={ref} request={request} t={t} pose={pose} />} />}
         {tab === "registration" && <SpatialRegistration request={request} t={t} validateMap={validSummary} renderMap={summary => <RevisionView key={summary.sha256} summary={summary} request={request} t={t} />} />}

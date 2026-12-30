@@ -1176,7 +1176,7 @@ async function run() {
     await browser.close();
   }
 }
-run().catch((error) => {
+run().then(()=>origin?undefined:require("./object-catalog.cjs").run()).catch((error) => {
   console.error(error);
   process.exitCode = 1;
 });

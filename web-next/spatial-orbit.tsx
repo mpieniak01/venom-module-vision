@@ -3,12 +3,11 @@ import { type Translate } from "./messages";
 import { type Frame, type Layer } from "./spatial-maps";
 import type { ScanPose } from "./spatial-scans";
 import styles from "./vision.module.css";
+import { createProjection, frameAxes, hitTest, initialCamera, layerVertices, PLAN_CAMERA, sceneBounds, type MapHit, type Point3 } from "./spatial-geometry";
 
-type Geometry = Exclude<Layer, { kind: "grid" }>;
 type Guide = { minimum: [number, number, number]; maximum: [number, number, number]; label: string };
 type LayerStyle = { label: string; color: string };
-type Camera = { yaw: number; pitch: number; zoom: number; x: number; y: number };
-const initialCamera: Camera = { yaw: -0.5, pitch: 0.6, zoom: 1, x: 0, y: 0 };
+export type EditorMarker = { id: string; label: string; points: Point3[]; selected?: boolean; closed?: boolean; edges?: [Point3,Point3][] };
 const colors = ["#50e0c3", "#f7ad82", "#8ab8ff", "#d9a9fc", "#fadc81"];
 const width = 640, height = 400, maxPrimitives = 20_000;
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
@@ -27,52 +26,32 @@ function headsetForward(pose: ScanPose | undefined, frame: Frame) {
   return [-2 * (x * z + w * y), -2 * (y * z - w * x), -(1 - 2 * (x * x + y * y))];
 }
 
-export function OrbitPreview({ layers, frame, t, pose, guide, layerStyles, compact = false }: Readonly<{
-  layers: Geometry[]; frame: Frame; t: Translate; pose?: ScanPose;
+export function OrbitPreview({ layers, frame, t, pose, guide, layerStyles, compact = false, plan = false, onPick, markers = [], selection, onSelectMarker }: Readonly<{
+  layers: Layer[]; frame: Frame; t: Translate; pose?: ScanPose;
   guide?: Guide; layerStyles?: Record<string, LayerStyle>; compact?: boolean;
+  plan?: boolean; onPick?: (hits: MapHit[]) => void; markers?: EditorMarker[]; selection?: MapHit; onSelectMarker?: (id: string) => void;
 }>) {
   const marker = qualifiedPose(pose, frame);
   const direction = headsetForward(pose, frame);
-  const namedUp = frame.axes.findIndex(axis => axis.toLowerCase() === "up");
-  const up = namedUp === -1 ? 2 : namedUp;
-  const horizontalAxis = up === 0 ? 1 : 0;
-  const depthAxis = up === 2 ? 1 : 2;
+  const { up } = frameAxes(frame);
   const [camera, setCamera] = useState(initialCamera);
   const [hidden, setHidden] = useState<string[]>([]);
   const canvas = useRef<HTMLCanvasElement>(null);
-  const drag = useRef<{ id: number; x: number; y: number } | null>(null);
-  const { center, radius } = useMemo(() => {
-    const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
-    for (const layer of layers) for (const point of layer.vertices) {
-      for (let axis = 0; axis < 3; axis++) {
-        min[axis] = Math.min(min[axis], point[axis]);
-        max[axis] = Math.max(max[axis], point[axis]);
-      }
-    }
-    if (guide) for (let axis = 0; axis < 3; axis++) {
-      min[axis] = Math.min(min[axis], guide.minimum[axis]);
-      max[axis] = Math.max(max[axis], guide.maximum[axis]);
-    }
-    const center = min.map((value, axis) => (value + max[axis]) / 2);
-    return { center, radius: Math.hypot(...max.map((value, axis) => value - center[axis])) || 1 };
-  }, [layers, guide]);
+  const drag = useRef<{ id: number; x: number; y: number; moved: boolean } | null>(null);
+  const visible = useMemo(()=>layers.filter(layer=>!hidden.includes(layer.layer_id)),[layers,hidden]);
+  const fitLayers=onPick&&visible.length?visible:layers;
+  const { center, radius } = useMemo(() => sceneBounds(fitLayers, guide ? [guide.minimum, guide.maximum] : []), [fitLayers, guide]);
+  const view = plan ? { ...PLAN_CAMERA, zoom:camera.zoom, x:camera.x, y:camera.y } : camera;
+  const projection = useMemo(()=>createProjection(frame,center,radius,view,width,height),[frame,center,radius,view.yaw,view.pitch,view.zoom,view.x,view.y]);
   const budget = Math.max(1, Math.floor(maxPrimitives / Math.max(1, layers.length)));
-  const sampled = layers.some(layer => (layer.kind === "mesh" ? layer.triangles.length : layer.vertices.length) > budget);
+  const sampled = layers.some(layer => layer.kind !== "grid" && (layer.kind === "mesh" ? layer.triangles.length : layer.vertices.length) > budget);
+  const rasters = useMemo(() => new Map<string, HTMLCanvasElement>(), [layers]);
   useEffect(() => {
     const context = canvas.current?.getContext("2d");
     if (!context) return;
     context.fillStyle = "#071420";
     context.fillRect(0, 0, width, height);
-    const scale = (height / 2 - 20) / radius * camera.zoom;
-    const project = (point: number[]): [number, number] => {
-      const x = point[horizontalAxis] - center[horizontalAxis];
-      const y = point[depthAxis] - center[depthAxis];
-      const z = point[up] - center[up];
-      const horizontal = x * Math.cos(camera.yaw) - y * Math.sin(camera.yaw);
-      const depth = x * Math.sin(camera.yaw) + y * Math.cos(camera.yaw);
-      const vertical = z * Math.cos(camera.pitch) + depth * Math.sin(camera.pitch);
-      return [width / 2 + camera.x + horizontal * scale, height / 2 + camera.y - vertical * scale];
-    };
+    const project = projection.project;
     function line(vertices: number[][], close: boolean) {
       context!.beginPath();
       vertices.forEach((point, index) => {
@@ -85,7 +64,35 @@ export function OrbitPreview({ layers, frame, t, pose, guide, layerStyles, compa
     layers.forEach((layer, index) => {
       if (hidden.includes(layer.layer_id)) return;
       context.strokeStyle = context.fillStyle = layerStyles?.[layer.layer_id]?.color ?? colors[index % colors.length];
-      if (layer.kind === "mesh") {
+      if (layer.kind === "grid") {
+        // The small raster is cached across redraws; picking uses its original indices.
+        let raster = rasters.get(layer.layer_id);
+        if (!raster) {
+          raster = document.createElement("canvas");
+          raster.width = layer.width; raster.height = layer.height;
+          const rasterContext = raster.getContext("2d");
+          if (rasterContext) {
+            const image = rasterContext.createImageData(layer.width,layer.height);
+            const colors = [[78,93,109],[179,212,204],[248,154,105]];
+            let raw: string | undefined;
+            try { if (layer.raw_cells_base64) raw = atob(layer.raw_cells_base64); } catch { /* use normalized occupancy */ }
+            layer.cells.forEach((value,i) => {
+              const code = raw?.charCodeAt(i);
+              const rgb = code && code>0 ? [56+code*131%192,56+code*73%192,56+code*197%192] : colors[value+1];
+              image.data.set([...rgb,255],i*4);
+            });
+            rasterContext.putImageData(image,0,0);
+          }
+          rasters.set(layer.layer_id,raster);
+        }
+        const [origin, right, , bottom] = layerVertices(layer).map(project);
+        context.save();
+        context.transform((right[0]-origin[0])/layer.width,(right[1]-origin[1])/layer.width,
+          (bottom[0]-origin[0])/layer.height,(bottom[1]-origin[1])/layer.height,origin[0],origin[1]);
+        context.imageSmoothingEnabled=false;
+        context.drawImage(raster,0,0);
+        context.restore();
+      } else if (layer.kind === "mesh") {
         const step = Math.max(1, Math.ceil(layer.triangles.length / budget));
         for (let i = 0; i < layer.triangles.length; i += step) {
           line(layer.triangles[i].map(vertex => layer.vertices[vertex]), true);
@@ -116,6 +123,23 @@ export function OrbitPreview({ layers, frame, t, pose, guide, layerStyles, compa
       }
       context.restore();
     }
+    for (const item of markers) {
+      if (!item.points.length) continue;
+      context.save();
+      context.strokeStyle = context.fillStyle = item.selected ? "#ffdd57" : "#b9c9e6";
+      context.lineWidth = item.selected ? 2 : 1;
+      if (item.edges) item.edges.forEach(edge => line(edge,false));
+      else if (item.points.length > 1) line(item.points, Boolean(item.closed));
+      const [x,y] = project(item.points[0]);
+      context.beginPath(); context.arc(x,y,item.selected ? 5 : 3,0,Math.PI*2); context.fill();
+      if (item.label) context.fillText(item.label,x+8,y-8);
+      context.restore();
+    }
+    if (selection) {
+      const [x,y] = project(selection.point);
+      context.strokeStyle="#ffdd57"; context.lineWidth=2;
+      context.beginPath(); context.arc(x,y,7,0,Math.PI*2); context.stroke();
+    }
     if (marker) {
       const [x, y] = project(marker);
       context.fillStyle = context.strokeStyle = "#ffdd57";
@@ -128,15 +152,16 @@ export function OrbitPreview({ layers, frame, t, pose, guide, layerStyles, compa
         context.lineWidth = 1;
       }
     }
-  }, [layers, camera, hidden, center, radius, budget, horizontalAxis, depthAxis, up, guide, layerStyles, marker, direction]);
+  }, [layers, projection, hidden, budget, guide, layerStyles, marker, direction, markers, selection, rasters]);
   function rotate(dx: number, dy: number) {
+    if (plan) return;
     setCamera(view => ({ ...view, yaw: view.yaw + dx, pitch: clamp(view.pitch + dy, -1.5, 1.5) }));
   }
   function zoom(factor: number) {
     setCamera(view => ({ ...view, zoom: clamp(view.zoom * factor, 0.25, 16) }));
   }
   return <div className={styles.mapPreview}>
-    <p>{compact ? t("mapOrbitSimple") : `${t("mapOrbitHelp")} ${t("mapOrbitUp")} · ${frame.axes[up]}.`}</p>
+    <p>{plan ? t("objectPlanHelp") : compact ? t("mapOrbitSimple") : `${t("mapOrbitHelp")} ${t("mapOrbitUp")} · ${frame.axes[up]}.`}</p>
     {marker && <p data-map-pose>{t("mapTrackedPose")}</p>}
     <details open={compact ? undefined : true} className={styles.sources}>
       <summary>{t("mapShowLayers")}</summary>
@@ -145,28 +170,44 @@ export function OrbitPreview({ layers, frame, t, pose, guide, layerStyles, compa
         <input type="checkbox" checked={!hidden.includes(layer.layer_id)} onChange={event => {
           setHidden(items => event.target.checked ? items.filter(id => id !== layer.layer_id) : [...items, layer.layer_id]);
         }} /><i className={styles.mapSwatch} style={{ background: layerStyles?.[layer.layer_id]?.color ?? colors[index % colors.length] }} />
-        {layerStyles?.[layer.layer_id]?.label ?? layer.layer_id} · {layer.vertices.length} {t("mapVertices")}
+        {layerStyles?.[layer.layer_id]?.label ?? layer.layer_id} · {layer.kind === "grid" ? layer.cells.length : layer.vertices.length} {t(layer.kind==="grid"?"mapCells":"mapVertices")}
       </label>)}
     </fieldset>
     </details>
     {guide && <p data-orbit-guide>{guide.label}</p>}
+    {onPick&&<p>{frame.axes.join(" / ")} · 100 px ≈ {(100/projection.pixelsPerUnit).toPrecision(3)} {frame.unit}</p>}
     <canvas ref={canvas} width={width} height={height} className={styles.mapCanvas + " " + styles.mapOrbitCanvas}
-      data-map-orbit data-map-up={frame.axes[up]} role="img" aria-label={t("mapOrbitPreview")} tabIndex={0}
+      data-map-orbit data-map-up={frame.axes[up]} data-map-plan={plan} role="img" aria-label={t("mapOrbitPreview")} tabIndex={0}
       onPointerDown={event => {
         event.currentTarget.setPointerCapture(event.pointerId);
-        drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
+        drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false };
       }}
       onPointerMove={event => {
         const previous = drag.current;
         if (!previous || previous.id !== event.pointerId) return;
         const dx = event.clientX - previous.x, dy = event.clientY - previous.y;
-        drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
-        if (event.shiftKey) {
+        if (!previous.moved && Math.hypot(dx,dy) < 3) return;
+        drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY, moved:true };
+        if (event.shiftKey || plan) {
           const factor = width / Math.max(1, event.currentTarget.clientWidth);
           setCamera(view => ({ ...view, x: view.x + dx * factor, y: view.y + dy * factor }));
         } else rotate(dx * 0.01, dy * 0.01);
       }}
-      onPointerUp={() => { drag.current = null; }} onLostPointerCapture={() => { drag.current = null; }}
+      onPointerUp={event => {
+        const previous=drag.current;
+        drag.current=null;
+        if (!previous || previous.moved || previous.id!==event.pointerId) return;
+        const rect=event.currentTarget.getBoundingClientRect();
+        const pixel: [number,number] = [(event.clientX-rect.left)*width/rect.width,(event.clientY-rect.top)*height/rect.height];
+        if (onSelectMarker) {
+          const item=markers.find(item => item.points.some(point => {
+            const [x,y]=projection.project(point);
+            return Math.hypot(x-pixel[0],y-pixel[1])<=7;
+          }));
+          if (item) { onSelectMarker(item.id); return; }
+        }
+        onPick?.(hitTest(visible,projection,pixel));
+      }} onLostPointerCapture={() => { drag.current = null; }}
       onKeyDown={event => {
         switch (event.key) {
           case "ArrowLeft": rotate(-0.2, 0); break;
@@ -181,10 +222,10 @@ export function OrbitPreview({ layers, frame, t, pose, guide, layerStyles, compa
         event.preventDefault();
       }} />
     <div className={styles.scanActions}>
-      <button onClick={() => rotate(-0.2, 0)} aria-label={t("mapRotateLeft")}>←</button>
+      {!plan && <><button onClick={() => rotate(-0.2, 0)} aria-label={t("mapRotateLeft")}>←</button>
       <button onClick={() => rotate(0.2, 0)} aria-label={t("mapRotateRight")}>→</button>
       <button onClick={() => rotate(0, 0.2)} aria-label={t("mapRotateUp")}>↑</button>
-      <button onClick={() => rotate(0, -0.2)} aria-label={t("mapRotateDown")}>↓</button>
+      <button onClick={() => rotate(0, -0.2)} aria-label={t("mapRotateDown")}>↓</button></>}
       <button onClick={() => zoom(1.25)} aria-label={t("mapZoomIn")}>+</button>
       <button onClick={() => zoom(0.8)} aria-label={t("mapZoomOut")}>−</button>
       <button onClick={() => setCamera(initialCamera)}>{t("mapFit")}</button>

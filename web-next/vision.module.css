@@ -813,3 +813,27 @@
 .usbReport { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; color:var(--text); }
 .usbControls textarea { width:100%; min-width:0; }
 @media (max-width:640px) { .usbGrid { grid-template-columns:1fr; } }
+
+.objectWorkspace { display: grid; gap: .75rem; min-width: 0; }
+.objectColumns { display: grid; grid-template-columns: minmax(9rem, 1fr) minmax(0, 3fr) minmax(12rem, 1.4fr); gap: .75rem; align-items: start; }
+.objectSidebar, .objectMap { min-width: 0; display: grid; align-content: start; gap: .65rem; }
+.objectSidebar { padding: .6rem; border: 1px solid #53667c66; border-radius: .65rem; }
+.objectSidebar label, .objectForm { display: grid; gap: .25rem; min-width: 0; }
+.objectSidebar label:has(input[type="checkbox"]) { display: flex; align-items: center; }
+.objectForm { border: 0; padding: 0; }
+.objectSidebar input, .objectSidebar select { min-width: 0; max-width: 100%; }
+.objectSidebar h3, .objectSidebar h4, .objectSidebar p { margin: .25rem 0; overflow-wrap: anywhere; }
+.objectSidebar details { display: grid; gap: .4rem; overflow-wrap: anywhere; }
+.objectList { display: grid; gap: .3rem; padding: 0; margin: 0; list-style: none; max-height: 24rem; overflow: auto; }
+.objectList li, .objectList button { width: 100%; min-width: 0; text-align: left; }
+.objectList button { display: grid; justify-items: start; }
+.objectList strong, .objectList small { overflow-wrap: anywhere; }
+.objectVector { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: .25rem; padding: .25rem; border: 1px solid #53667c66; min-width: 0; }
+.objectMap canvas { max-width: 100%; }
+@media (max-width: 900px) { .objectColumns { grid-template-columns: minmax(0,1fr) minmax(0,2fr); }.objectColumns>aside:last-child { grid-column: 1/-1; } }
+@media (max-width: 560px) { .objectColumns { grid-template-columns: minmax(0,1fr); }.objectColumns>aside:last-child { grid-column: auto; } }
+
+.objectManual { display:grid; gap:.5rem; border-top:1px solid var(--border, #334155); padding-top:.7rem; }
+.objectFrozenImage { position:relative; line-height:0; width:100%; touch-action:none; cursor:crosshair; }
+.objectFrozenImage img { width:100%; height:auto; user-select:none; }
+.objectFrozenBox { position:absolute; border:2px solid #65d9c0; background:#65d9c022; pointer-events:none; }
