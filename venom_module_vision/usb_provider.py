@@ -475,7 +475,9 @@ class UsbPreviewSupervisor:
     def run(self):
         while not self.closed.is_set():
             with self.source.lock:
-                active = self.source.thread is not None and self.source.thread.is_alive()
+                active = (
+                    self.source.thread is not None and self.source.thread.is_alive()
+                )
             if not active and connected_rgb_ir() is True and not self.closed.is_set():
                 try:
                     self.source.start(ManagedUsb())
