@@ -9,8 +9,8 @@ from typing import Any
 import cv2
 import numpy as np
 
-from .object_taxonomy import ADE20K_BACKGROUND
 from . import quality, robot_identity
+from .object_taxonomy import ADE20K_BACKGROUND
 
 _MODELS = {
     "segformer": (
