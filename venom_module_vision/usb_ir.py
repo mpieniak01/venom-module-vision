@@ -49,7 +49,8 @@ def read_report(stream: BinaryIO) -> dict:
         raise ValueError("invalid_usb_report")
     data = json.loads(_read(stream, size))
     if not isinstance(data, dict):
-        raise ValueError("invalid_usb_report")
+        # Invalid wire payloads use the same ValueError contract as invalid lengths.
+        raise ValueError("invalid_usb_report")  # noqa: TRY004
     return data
 
 
