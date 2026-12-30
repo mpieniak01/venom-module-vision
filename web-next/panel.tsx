@@ -1109,7 +1109,8 @@ export default function VisionPanel(props: Readonly<PanelProps>) {
       <SpatialMaps request={request} uuid={props.uuid} t={t} lang={props.language} onCamera={(source,device)=>{
         const slots=Array.from(document.querySelectorAll<HTMLElement>("[data-slot],[data-usb-camera]")).filter(element=>element.dataset.slot===source||(source==="rgbd"&&element.hasAttribute("data-usb-camera")));
         const exact=slots.find(element=>device&&element.dataset.device===device);
-        const target=exact??(slots.length===1?slots[0]:undefined);
+        const fallback=slots.filter(element=>!device||!element.dataset.device);
+        const target=exact??(fallback.length===1?fallback[0]:undefined);
         setCameraNavigationError(!target);
         if(target){target.setAttribute("tabindex","-1");target.focus({preventScroll:true});target.scrollIntoView({block:"start"});}
       }} />

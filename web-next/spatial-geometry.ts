@@ -149,15 +149,14 @@ export function hitTest(layers: Layer[], projection: Projection, pixel: Pixel, r
     else if (layer.kind === "mesh") for (const [a,b,c] of layer.triangles) add(triangleHit(ray,layer.vertices[a],layer.vertices[b],layer.vertices[c]));
     else {
       let nearest = radiusPx;
-      let chosen: Point3 | undefined;
-      let ambiguous = false;
+      let chosen: Point3[] = [];
       for (const vertex of layer.vertices) {
         const [x,y] = projection.project(vertex);
         const distance = Math.hypot(x-pixel[0],y-pixel[1]);
-        if (distance<nearest-epsilon) { nearest=distance; chosen=vertex; ambiguous=false; }
-        else if (chosen && Math.abs(distance-nearest)<epsilon && Math.hypot(...subtract(vertex,chosen))>epsilon) ambiguous=true;
+        if (distance<nearest-epsilon) { nearest=distance; chosen=[vertex]; }
+        else if (Math.abs(distance-nearest)<epsilon) chosen.push(vertex);
       }
-      if (!ambiguous) add(chosen);
+      chosen.forEach(add);
     }
     points.sort((a,b)=>dot(subtract(a,b),ray.direction));
     for (let index=0;index<points.length;index++){

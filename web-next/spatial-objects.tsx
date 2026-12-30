@@ -163,17 +163,17 @@ export function SpatialObjects(props:Readonly<ObjectProps&{lang:Language}>) {
             <button aria-pressed={!view3D||onlyGrid} onClick={()=>setView3D(false)}>{t("mapView2D")}</button>
             <button aria-pressed={view3D&&!onlyGrid} disabled={onlyGrid} onClick={()=>setView3D(true)}>{t("mapView3D")}</button>
             {(Object.keys(labels) as Geometry["kind"][]).map(tool=><button key={tool} aria-pressed={mode===tool} disabled={pending||doc.status==="invalid"||
-              (doc.frame.unit!=="m"&&tool==="oriented_box")||(doc.frame.unit==="unknown"&&tool!=="unknown")||(doc.frame.unit==="cell"&&tool==="mesh_reference")||(onlyGrid&&tool==="mesh_reference")} onClick={()=>changeTool(tool)}>{t(labels[tool])}</button>)}
+              (doc.frame.unit!=="m"&&tool==="oriented_box")||(doc.frame.unit==="unknown"&&tool!=="unknown")||(doc.frame.unit==="cell"&&tool==="mesh_reference")||(tool==="mesh_reference"&&!doc.layers.some(layer=>layer.kind==="mesh"&&layer.status!=="invalid"))} onClick={()=>changeTool(tool)}>{t(labels[tool])}</button>)}
           </div>
           {mode&&mode!=="unknown"&&<p>{t("objectPickSurface")}</p>}
           <OrbitPreview key={currentMap.sha256} layers={doc.layers} frame={doc.frame} t={t}
             plan={!view3D||onlyGrid} onPick={pending?undefined:pick} markers={markers}
-            selection={selectedHit} onSelectMarker={!mode?id=>{
+            selection={selectedHit} onSelectMarker={!mode&&!pending?id=>{
               const record=rows.find(row=>row.object_id===id);if(record)openObject(record);
             }:undefined}/>
           {pickMiss&&<p role="status">{t("objectPickMiss")}</p>}
           {hits.length>1&&<div role="group" aria-label={t("objectPickAmbiguous")} className={styles.scanActions}>
-            <p>{t("objectPickAmbiguous")}</p>{hits.map((hit,index)=><button key={index} onClick={()=>useHit(hit)}>
+            <p>{t("objectPickAmbiguous")}</p>{hits.map((hit,index)=><button key={index} disabled={pending} onClick={()=>useHit(hit)}>
               {hit.layerId} · {hit.point.map(value=>value.toFixed(3)).join(", ")}
             </button>)}
           </div>}

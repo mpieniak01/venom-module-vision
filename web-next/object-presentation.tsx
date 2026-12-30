@@ -2,7 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { type Frame, type Transport, api } from "./stream";
-import { type Category, type ObjectRecord, endpoint, mutationOptions, readOptions } from "./spatial-objects-contract";
+import { type Category, type ObjectRecord, endpoint, mutationOptions, readOptions, objectUrl } from "./spatial-objects-contract";
 import { type Language, type Translate } from "./messages";
 import styles from "./vision.module.css";
 
@@ -37,7 +37,8 @@ export function ManualObjectLink({frame,t,request}:Readonly<{frame?:Frame;t:Tran
   const [roi,setRoi]=useState<BoundingBox|null>(null);
   const [start,setStart]=useState<[number,number]|null>(null);
   const [busy,setBusy]=useState(false);
-  const [message,setMessage]=useState<"objectLinkDone"|"objectLinkExpired"|"objectError">();
+  const [message,setMessage]=useState<"objectLinkDone"|"objectLinkExpired"|"objectLinkConflict"|"objectError">();
+  const [linkedId,setLinkedId]=useState<string>();
   const running=useRef(false);
   const ref=frozen?.frame_ref;
   const record=rows.find(row=>row.object_id===selected);
@@ -45,7 +46,7 @@ export function ManualObjectLink({frame,t,request}:Readonly<{frame?:Frame;t:Tran
     frame.frame_ref.width===frame.width&&frame.frame_ref.height===frame.height&&frame.frame_ref.sequence===frame.sequence&&
     frame.frame_ref.source_id===frame.source_id&&frame.frame_ref.session_id===frame.session_id&&!!frame.images.rgb;
   function reset(){
-    setFrozen(undefined);setTrack(null);setRoi(null);setStart(null);setSelected("");setRows([]);setCursor(null);setMessage(undefined);
+    setFrozen(undefined);setTrack(null);setRoi(null);setStart(null);setSelected("");setRows([]);setCursor(null);setMessage(undefined);setLinkedId(undefined);
   }
   async function load(next?:string){
     const value=await request<{objects:ObjectRecord[];next_cursor:string|null}>(endpoint+(next?"?cursor="+encodeURIComponent(next):""),readOptions());
@@ -55,7 +56,12 @@ export function ManualObjectLink({frame,t,request}:Readonly<{frame?:Frame;t:Tran
     if(running.current)return;
     running.current=true;setBusy(true);setMessage(undefined);
     try{await run();}
-    catch(error){setMessage(typeof error==="object"&&error!==null&&"status" in error&&error.status===409?"objectLinkExpired":"objectError");}
+    catch(error){
+      const conflict=typeof error==="object"&&error!==null&&"status" in error&&error.status===409;
+      const data=conflict&&"data" in error?error.data:null;
+      const revisionConflict=typeof data==="object"&&data!==null&&"detail" in data&&data.detail==="catalog_object_revision_conflict";
+      setMessage(revisionConflict?"objectLinkConflict":conflict?"objectLinkExpired":"objectError");
+    }
     finally{running.current=false;setBusy(false);}
   }
   function freeze(){
@@ -67,7 +73,15 @@ export function ManualObjectLink({frame,t,request}:Readonly<{frame?:Frame;t:Tran
     if(!ref||!record||(track===null&&!roi))return;
     void action(async()=>{
       await request(api+"/observations/manual-link",mutationOptions({frame_ref:ref,object_id:record.object_id,catalog_revision:record.revision,...(track===null?{bbox:roi}:{track_id:track})}));
-      setMessage("objectLinkDone");
+      setLinkedId(record.object_id);setMessage("objectLinkDone");
+    });
+  }
+  function refreshRecord(){
+    if(!record)return;
+    void action(async()=>{
+      const latest=await request<ObjectRecord>(objectUrl(record.object_id),readOptions());
+      setRows(rows=>latest.state==="active"?rows.map(row=>row.object_id===latest.object_id?latest:row):rows.filter(row=>row.object_id!==latest.object_id));
+      if(latest.state!=="active")setSelected("");
     });
   }
   function coordinate(event:React.PointerEvent<HTMLDivElement>):[number,number]{
@@ -105,8 +119,9 @@ export function ManualObjectLink({frame,t,request}:Readonly<{frame?:Frame;t:Tran
       <option value="">{t("objectNone")}</option>{rows.map(row=><option value={row.object_id} key={row.object_id}>{row.display_name} · {row.display_id}</option>)}
     </select></label>
     {cursor&&<button disabled={busy} onClick={()=>void action(()=>load(cursor))}>{t("objectMore")}</button>}
-    <button disabled={busy||!record||(track===null&&(!roi||roi[0]>=roi[2]||roi[1]>=roi[3]))||message==="objectLinkDone"} onClick={link}>{t("objectLink")}</button>
+    <button disabled={busy||!record||(track===null&&(!roi||roi[0]>=roi[2]||roi[1]>=roi[3]))||message==="objectLinkDone"||message==="objectLinkConflict"} onClick={link}>{t("objectLink")}</button>
     {message&&<p role={message==="objectLinkDone"?"status":"alert"}>{t(message)}</p>}
-    {message==="objectLinkDone"&&record&&<a href={"/vision?object="+encodeURIComponent(record.object_id)}>{t("objectOpen")}</a>}
+    {message==="objectLinkConflict"&&<button disabled={busy} onClick={refreshRecord}>{t("objectReloadRecord")}</button>}
+    {message==="objectLinkDone"&&linkedId&&<a href={"/vision?object="+encodeURIComponent(linkedId)}>{t("objectOpen")}</a>}
   </section>;
 }

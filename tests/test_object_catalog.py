@@ -34,7 +34,7 @@ from venom_module_vision.object_taxonomy import (
 from venom_module_vision.spatial_map import MapDocument
 
 
-def put(maps, *, unit="m", source="quest", revision="r1"):
+def put(maps, *, unit="m", source="quest", revision="r1", room="living"):
     axes = ["right", "up", "back"] if unit == "m" else ["column", "row", "plane_normal"]
     common = {"source_id": source, "source_revision": revision, "frame_id": "local"}
     layers = [
@@ -82,7 +82,7 @@ def put(maps, *, unit="m", source="quest", revision="r1"):
             "created_ms": 1,
             "building": "house",
             "level": "ground",
-            "room": "living",
+            "room": room,
             "frame": {
                 "id": "local",
                 "unit": unit,
@@ -285,6 +285,52 @@ def test_placement_validation_and_revert(catalog):
     )
     assert len(catalog.placements(first.object_id)["placements"]) == 3
     assert catalog.maps.active() is None
+
+
+def test_atomic_room_and_placement(catalog):
+    living = put(catalog.maps)
+    kitchen = put(catalog.maps, revision="r2", room="kitchen")
+    first = create(
+        catalog,
+        room_id="living",
+        initial_placement=PlacementInput.model_validate(point(living)),
+    )
+    change = PatchObject(
+        expected_revision=1,
+        idempotency_key="move",
+        room_id="kitchen",
+        placement=PlacementInput.model_validate(point(kitchen)),
+    )
+    updated = catalog.patch(first.object_id, change)
+    assert updated.revision == 2
+    assert updated.room_id == "kitchen"
+    assert updated.current_placement.map == kitchen.reference()
+    assert updated.current_placement.object_revision == 2
+    assert catalog.patch(first.object_id, change) == updated
+    assert len(catalog.placements(first.object_id)["placements"]) == 2
+    with pytest.raises(ObjectError, match="object_scope_mismatch"):
+        catalog.patch(
+            first.object_id,
+            PatchObject(
+                expected_revision=2,
+                idempotency_key="bad-move",
+                room_id="living",
+                placement=PlacementInput.model_validate(point(kitchen)),
+            ),
+        )
+    assert catalog.get(first.object_id) == updated
+
+
+def test_triangle_tolerance_uses_map_units():
+    import numpy as np
+    from venom_module_vision.object_annotations import _on_triangles
+
+    for size in (0.1, 1000):
+        vertices = np.array([[0, 0, 0], [size, 0, 0], [0, size, 0]])
+        faces = np.array([[0, 1, 2]])
+        assert _on_triangles(np.array([-0.0005, size / 2, 0]), vertices, faces)
+        assert not _on_triangles(np.array([-0.002, size / 2, 0]), vertices, faces)
+        assert not _on_triangles(np.array([-0.0008, size / 2, 0.0008]), vertices, faces)
 
 
 def test_cell_and_unknown_geometry(catalog):
@@ -648,6 +694,30 @@ def test_catalog_snapshot_exact_restore(catalog, tmp_path):
             SnapshotEnvelope(
                 schema_version=1, catalog=tampered, sha256=tampered.digest()
             ),
+        )
+    records = {item.object_id: item for item in snapshot.catalog.objects}
+    last = records[first.object_id].model_copy(
+        update={"state": "merged", "merged_into": other.object_id}
+    )
+    cycle = snapshot.catalog.model_copy(
+        update={
+            "objects": [
+                last if item.object_id == first.object_id else item
+                for item in snapshot.catalog.objects
+            ],
+            "events": [
+                event.model_copy(update={"object": last})
+                if event.object.object_id == first.object_id
+                and event.revision == last.revision
+                else event
+                for event in snapshot.catalog.events
+            ],
+        }
+    )
+    with pytest.raises(ObjectError, match="invalid_object_snapshot"):
+        restore_snapshot(
+            restored,
+            SnapshotEnvelope(schema_version=1, catalog=cycle, sha256=cycle.digest()),
         )
     restored.patch(
         first.object_id,

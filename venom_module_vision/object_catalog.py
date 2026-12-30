@@ -120,16 +120,18 @@ class ObjectCatalog:
         self.maps = maps
 
     @contextmanager
-    def _connection(self, *, write: bool) -> Iterator[sqlite3.Connection]:
+    def _connection(
+        self, *, write: bool, timeout: float = 30
+    ) -> Iterator[sqlite3.Connection]:
         if write:
             self.path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
             # Create with private permissions before SQLite writes any data.
             fd = os.open(self.path, os.O_CREAT | os.O_WRONLY, 0o600)
             os.close(fd)
-            connection = sqlite3.connect(self.path, timeout=30)
+            connection = sqlite3.connect(self.path, timeout=timeout)
         elif self.path.exists():
             connection = sqlite3.connect(
-                self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=30
+                self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=timeout
             )
         else:
             connection = sqlite3.connect(":memory:")
@@ -196,7 +198,8 @@ class ObjectCatalog:
             raise ObjectError("invalid_object_request")
         for object_id in object_ids:
             _validate(_object_id, object_id)
-        with self._connection(write=False) as connection:
+        # Live presentation is best-effort while a catalogue writer owns SQLite.
+        with self._connection(write=False, timeout=0) as connection:
             return [self._get(connection, object_id) for object_id in object_ids]
 
     def list(
@@ -511,10 +514,12 @@ class ObjectCatalog:
         _validate(_object_id, object_id)
 
         def action(connection):
-            record = self._current(connection, object_id, item, active=False)
+            record = self._current(
+                connection, object_id, item, active=item.placement is not None
+            )
             values = item.model_dump(
                 exclude_unset=True,
-                exclude={"idempotency_key", "reason", "expected_revision"},
+                exclude={"idempotency_key", "reason", "expected_revision", "placement"},
             )
             result = _copy(
                 ObjectRecord,
@@ -523,9 +528,23 @@ class ObjectCatalog:
                 revision=record.revision + 1,
                 updated_ms=_now(),
             )
-            if result.current_placement:
+            if item.placement is not None:
+                result = _copy(
+                    ObjectRecord,
+                    result,
+                    current_placement=self._placement(
+                        item.placement, result
+                    ).model_dump(),
+                )
+            elif result.current_placement:
                 self._placement(result.current_placement, result)
-            return self._save(connection, result, "patch", item.reason)
+            return self._save(
+                connection,
+                result,
+                "patch",
+                item.reason,
+                placement_changed=item.placement is not None,
+            )
 
         return self._mutate(f"patch:{object_id}", item, action, ObjectRecord)
 

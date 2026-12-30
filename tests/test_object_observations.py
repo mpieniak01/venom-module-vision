@@ -173,6 +173,37 @@ def test_replay_and_rider_missing_native_identity_have_no_ref():
         assert "frame_ref" not in result
 
 
+def test_busy_catalog_does_not_hold_observation_lock(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    buffer = ObservationBuffer()
+    store = ObservationStore(tmp_path / "observations.sqlite3")
+    catalog = Catalog()
+    sample = packet(1)
+    result = frame(sample)
+    buffer.receive(sample, result, "epoch", lambda: catalog)
+    buffer.link(link(result, track_id=1), store, catalog)
+
+    def can_enter():
+        acquired = buffer._lock.acquire(blocking=False)
+        if acquired:
+            buffer._lock.release()
+        return acquired
+
+    original = catalog.get_many
+
+    def read(ids):
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            assert executor.submit(can_enter).result()
+        return original(ids)
+
+    catalog.get_many = read
+    sample = packet(2)
+    result = frame(sample)
+    buffer.receive(sample, result, "epoch", lambda: catalog)
+    assert result["objects"][0]["association_status"] == "confirmed"
+
+
 def test_api_operator_capability_and_exact_manual_link(tmp_path, monkeypatch):
     catalog = Catalog()
     store = ObservationStore(tmp_path / "observations.sqlite3")
@@ -213,6 +244,23 @@ def test_api_operator_capability_and_exact_manual_link(tmp_path, monkeypatch):
             },
         )
         assert invalid.status_code == 409
+
+        def mutation_denied(*_):
+            raise PermissionError("disabled")
+
+        monkeypatch.setattr(observations, "_allow_mutation", mutation_denied)
+        denied = client.post(
+            endpoint,
+            json={"frame_ref": ref, "bbox": [1, 1, 100, 100], "object_id": OBJ},
+        )
+        assert denied.status_code == 403
+        entry = decision.json()
+        denied = client.post(
+            f"/api/vision/v1/observations/{entry['observation_id']}/revoke",
+            json={"decision_id": entry["decision_id"]},
+        )
+        assert denied.status_code == 403
+        assert len(store.history(OBJ, 50)) == 1
         replay = client.post("/api/vision/v1/analyze", json=body)
         assert replay.status_code == 200
         assert "frame_ref" not in replay.json()

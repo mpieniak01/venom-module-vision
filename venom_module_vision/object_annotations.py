@@ -33,15 +33,20 @@ def _on_triangles(point, vertices, faces):
     distance = np.sum(delta * normal, axis=1) / np.sqrt(normal2)
     beta = np.sum(np.cross(delta, v) * normal, axis=1) / normal2
     gamma = np.sum(np.cross(u, delta) * normal, axis=1) / normal2
-    margin = 1e-4
-    return bool(
-        np.any(
-            (np.abs(distance) <= _TOLERANCE)
-            & (beta >= -margin)
-            & (gamma >= -margin)
-            & (beta + gamma <= 1 + margin)
+    inside = (beta >= 0) & (gamma >= 0) & (beta + gamma <= 1)
+    if np.any(inside & (np.abs(distance) <= _TOLERANCE)):
+        return True
+    # Outside the triangle, the closest point lies on one of its finite edges.
+    for start, edge in ((a, u), (a, v), (a + u, v - u)):
+        factor = np.clip(
+            np.sum((point - start) * edge, axis=1) / np.sum(edge * edge, axis=1),
+            0,
+            1,
         )
-    )
+        nearest = start + factor[:, None] * edge
+        if np.any(np.linalg.norm(point - nearest, axis=1) <= _TOLERANCE):
+            return True
+    return False
 
 
 def _on_polygon(point, vertices):

@@ -6,6 +6,7 @@ from threading import BoundedSemaphore
 from time import monotonic
 
 import cv2
+from anyio import move_on_after, to_thread
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
@@ -202,7 +203,18 @@ async def _analyze(request: Request, response: Response, stream: bool):
             stream and token is None and _operator_stream(request, response)
         )
         if operator_stream:
-            await run_in_threadpool(decorate, packet, result, epoch)
+            # Give best-effort catalogue presentation a bounded budget. A late
+            # read may finish on the worker, but cannot mutate the published frame.
+            decorated = {
+                **result,
+                "objects": [item.copy() for item in result["objects"]],
+            }
+            with move_on_after(0.1) as scope:
+                await to_thread.run_sync(
+                    decorate, packet, decorated, epoch, abandon_on_cancel=True
+                )
+            if not scope.cancel_called:
+                result = decorated
         if stream:
             if owner is not None:
                 result["analysis_location"] = owner

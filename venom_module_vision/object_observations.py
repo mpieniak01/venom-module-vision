@@ -296,7 +296,9 @@ class ObservationBuffer:
         )
         stream = self._stream(ref)
         now = self._clock()
-        with self._lock:
+        if not self._lock.acquire(blocking=False):
+            return
+        try:
             self._prune(now)
             previous = self._streams.get(stream)
             if previous and (
@@ -352,7 +354,7 @@ class ObservationBuffer:
                     tokens[identity] = token or token_hex(16)
                     token = tokens[identity]
                     if token in self._bindings:
-                        pending.append((item, self._bindings[token]))
+                        pending.append((item, token, self._bindings[token]))
                 else:
                     token = None
                 evidence[track_id] = (
@@ -387,23 +389,35 @@ class ObservationBuffer:
             while len(self._frames) > MAX_FRAMES:
                 self._frames.popitem(last=False)
             result["frame_ref"] = ref.model_dump(mode="json")
-            if pending:
-                records = {
-                    record.object_id: record
-                    for record in catalog_factory().get_many(
-                        list({binding["object_id"] for _, binding in pending})
+        finally:
+            self._lock.release()
+        if not pending:
+            return
+        records = {
+            record.object_id: record
+            for record in catalog_factory().get_many(
+                list({binding["object_id"] for _, _, binding in pending})
+            )
+        }
+        if not self._lock.acquire(blocking=False):
+            return
+        try:
+            for item, token, binding in pending:
+                record = records.get(binding["object_id"])
+                if (
+                    self._bindings.get(token) == binding
+                    and record is not None
+                    and record.state == "active"
+                ):
+                    item.update(
+                        category_id=record.category_id,
+                        catalog_object_id=record.object_id,
+                        object_display_name=record.display_name,
+                        association_status="confirmed",
+                        catalog_revision=record.revision,
                     )
-                }
-                for item, binding in pending:
-                    record = records.get(binding["object_id"])
-                    if record is not None and record.state == "active":
-                        item.update(
-                            category_id=record.category_id,
-                            catalog_object_id=record.object_id,
-                            object_display_name=record.display_name,
-                            association_status="confirmed",
-                            catalog_revision=record.revision,
-                        )
+        finally:
+            self._lock.release()
 
     def link(self, request: ManualLink, store: ObservationStore, catalog):
         ref = request.frame_ref

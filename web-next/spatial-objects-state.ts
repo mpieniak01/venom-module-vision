@@ -89,6 +89,7 @@ export function useObjectEditor({request,uuid,maps,selectedMap,initialObject,t,o
   }
   function open(record?:ObjectRecord) {
     if(!mayDiscard())return false;
+    initialLoaded.current=initialObject;
     setActive(record);
     const value=record?editable(record):blank(currentMap);
     setDraft(value);setBase(value);setUndo([]);setRedo([]);setError(undefined);setHits([]);setSelectedHit(undefined);setHistoryMarker(null);
@@ -120,6 +121,7 @@ export function useObjectEditor({request,uuid,maps,selectedMap,initialObject,t,o
   }
   function cancelPick(){setHits([]);setPickMiss(false);setSelectedHit(undefined);setMode(null);}
   function useHit(hit:MapHit) {
+    if(mode==="mesh_reference"&&!currentMap?.document.layers.some(layer=>layer.layer_id===hit.layerId&&layer.kind==="mesh")){setPickMiss(true);return;}
     setSelectedHit(hit);setHits([]);
     if(mode==="point")updatePlacement({kind:"point",point:hit.point},"manual_point");
     else if(mode==="polygon"){
@@ -133,8 +135,9 @@ export function useObjectEditor({request,uuid,maps,selectedMap,initialObject,t,o
   }
   function pick(intersections:MapHit[]){
     if(!mode||mode==="unknown")return;
-    setPickMiss(intersections.length===0);setHits(intersections);
-    if(intersections.length===1)useHit(intersections[0]);
+    const candidates=mode==="mesh_reference"?intersections.filter(hit=>currentMap?.document.layers.some(layer=>layer.layer_id===hit.layerId&&layer.kind==="mesh")):intersections;
+    setPickMiss(candidates.length===0);setHits(candidates);
+    if(candidates.length===1)useHit(candidates[0]);
   }
   const readyGeometry=!geometry||geometry.kind!=="polygon"||(geometry.vertices.length>=3&&new Set(geometry.vertices.map(point=>JSON.stringify(point))).size>=3);
   const validAliases=draft.aliases.map(alias=>alias.trim()).filter(Boolean);
@@ -159,7 +162,7 @@ export function useObjectEditor({request,uuid,maps,selectedMap,initialObject,t,o
     if(!initialObject||initialLoaded.current===initialObject||!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(initialObject))return;
     const abort=new AbortController();
     request<ObjectRecord>(objectUrl(initialObject),readOptions(abort.signal)).then(record=>{
-      if(abort.signal.aborted)return;
+      if(abort.signal.aborted||initialLoaded.current===initialObject)return;
       initialLoaded.current=initialObject;
       const value=editable(record);
       setActive(record);setDraft(value);setBase(value);setMode(null);
@@ -230,13 +233,13 @@ export function useObjectEditor({request,uuid,maps,selectedMap,initialObject,t,o
       if(!active){
         apply(await mutate<ObjectRecord>(endpoint,{...fields,display_name:fields.display_name.trim(),...(placement?{initial_placement:placement}:{})}));return;
       }
-      let record=active;
-      if(!equal(fields,oldFields)){
-        record=await mutate<ObjectRecord>(objectUrl(record.object_id),{...fields,display_name:fields.display_name.trim(),expected_revision:record.revision},"PATCH");
-        setActive(record);setBase(editable(record));setReload(n=>n+1);
+      const changedPlacement=placement&&!equal(placement,oldPlacement);
+      const changedFields=!equal(fields,oldFields);
+      if(changedFields||changedPlacement){
+        apply(await mutate<ObjectRecord>(objectUrl(active.object_id),{
+          ...(changedFields?{...fields,display_name:fields.display_name.trim()}:{}),
+          ...(changedPlacement?{placement}:{}),expected_revision:active.revision},"PATCH"));
       }
-      if(placement&&!equal(placement,oldPlacement))record=await mutate<ObjectRecord>(objectUrl(record.object_id)+"/placements",{...placement,expected_revision:record.revision});
-      apply(record);
     });
   }
   function reloadRecord(){

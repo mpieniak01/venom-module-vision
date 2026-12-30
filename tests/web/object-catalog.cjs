@@ -12,6 +12,7 @@ async function run() {
   const bundle = await build({
     stdin: { contents: `
       import { createRoot } from "react-dom/client";
+      import { useState } from "react";
       import { SpatialMaps } from "./web-next/spatial-maps";
       import { CatalogNames, ManualObjectLink, ObjectName } from "./web-next/object-presentation";
       import { translate } from "./web-next/messages";
@@ -41,6 +42,7 @@ async function run() {
       const frameRef={source_id:"quest",device_id:"q-device",session_id:"q-session",epoch:"epoch",sequence:1,captured_ms:123,sha256:"b".repeat(64),width:320,height:180,modality:"rgb",transport_epoch:"transport",source_frame:null};
       const canvas=document.createElement("canvas");canvas.width=320;canvas.height=180;
       const frame={...frameRef,origin:"upload",observation_capability:1,frame_ref:frameRef,images:{rgb:canvas.toDataURL()},objects:[{track_id:4,label:"chair",category_id:"chair",bbox:[32,45,144,90],score:.95,motion:"static",distance_m:null}]};
+      window.originalFrameRef=frameRef;
       async function request(url,init){
         const path=new URL(url,location.href).pathname.split("/api/vision/v1")[1];
         const body=init?.body?JSON.parse(init.body):null;
@@ -66,7 +68,16 @@ async function run() {
         if(path==="/observations/manual-link")return {object_id:body.object_id,association_status:"confirmed"};
         throw Error(path);
       }
-      createRoot(document.getElementById("app")).render(<CatalogNames request={request} language="pl"><main className={styles.panel}><SpatialMaps request={request} uuid={()=>crypto.randomUUID()} t={t}/><ObjectName item={frame.objects[0]}/><ManualObjectLink frame={frame} t={t} request={request}/></main></CatalogNames>);
+      function App(){
+        const [current,setCurrent]=useState(frame);
+        window.nextFrame=()=>{
+          const next={...frameRef,sequence:2,captured_ms:456,width:640,height:360,sha256:"c".repeat(64)};
+          const canvas=document.createElement("canvas");canvas.width=640;canvas.height=360;
+          setCurrent({...frame,...next,frame_ref:next,images:{rgb:canvas.toDataURL()}});
+        };
+        return <CatalogNames request={request} language="pl"><main className={styles.panel}><SpatialMaps request={request} uuid={()=>crypto.randomUUID()} t={t}/><ObjectName item={frame.objects[0]}/><ManualObjectLink frame={current} t={t} request={request}/></main></CatalogNames>;
+      }
+      createRoot(document.getElementById("app")).render(<App/>);
     `, resolveDir:root, loader:"tsx" },
     jsx:"automatic",nodePaths:[join(host,"node_modules")],bundle:true,write:false,outdir:"out",define:{"process.env.NODE_ENV":'"production"'},
   });
@@ -114,17 +125,34 @@ async function run() {
     await workspace.getByRole("button",{name:"Porzuć zmiany",exact:true}).click();
     await page.locator("[data-object-freeze]").click();
     const linking=page.locator("[data-object-link-session]");
+    await page.evaluate(()=>window.nextFrame());
     await linking.getByLabel("Wykrycie").selectOption("4");
     await linking.getByLabel("Nazwa obiektu").selectOption("obj-1");
     await linking.getByRole("button",{name:"Powiąż obiekt",exact:true}).click();
     await linking.getByText("Powiązanie zapisane.").waitFor();
     const linked=await page.evaluate(()=>window.calls.find(call=>call.path==="/observations/manual-link").body);
     assert.equal(linked.track_id,4);
-    assert.equal(linked.frame_ref.transport_epoch,"transport");
-    assert.equal(linked.frame_ref.sha256,"b".repeat(64));
+    assert.deepEqual(linked.frame_ref,await page.evaluate(()=>window.originalFrameRef));
     assert.equal(linked.catalog_revision,1);
     assert(!("bbox" in linked));
     assert.equal(await linking.getByRole("link").getAttribute("href"),"/vision?object=obj-1");
+    await linking.getByRole("button",{name:"Wróć do podglądu"}).click();
+    await page.locator("[data-object-freeze]").click();
+    await linking.getByLabel("Nazwa obiektu").selectOption("obj-1");
+    const picture=linking.locator("img");
+    const roi=await picture.boundingBox();
+    await picture.scrollIntoViewIfNeeded();
+    const visible=await picture.boundingBox();
+    await page.mouse.move(visible.x+roi.width*.25,visible.y+roi.height*.25);
+    await page.mouse.down();
+    await page.mouse.move(visible.x+roi.width*.5,visible.y+roi.height*.5);
+    await page.mouse.up();
+    await linking.getByRole("button",{name:"Powiąż obiekt",exact:true}).click();
+    await linking.getByText("Powiązanie zapisane.").waitFor();
+    const manual=await page.evaluate(()=>window.calls.filter(call=>call.path==="/observations/manual-link").at(-1).body);
+    assert.deepEqual(manual.bbox,[160,90,320,180]);
+    assert.equal(manual.frame_ref.sequence,2);
+    assert(!("track_id" in manual));
     await page.setViewportSize({width:375,height:800});
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"mobile catalog overflow");
     assert.deepEqual(errors,[]);

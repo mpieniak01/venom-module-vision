@@ -159,6 +159,15 @@ def _validate_events(snapshot):
                 else:
                     _require(placement.source_layer_id is None)
         events[object_id] = history
+    checked_merges = set()
+    for object_id in objects:
+        path = set()
+        current = object_id
+        while current is not None and current not in checked_merges:
+            _require(current not in path)
+            path.add(current)
+            current = objects[current].merged_into
+        checked_merges.update(path)
     for proposal in snapshot.proposals:
         _require((proposal.status == "accepted") == (proposal.object_id is not None))
         if proposal.object_id:
@@ -247,33 +256,33 @@ def restore_snapshot(catalog: ObjectCatalog, envelope: SnapshotEnvelope):
     def map_document(map_id, revision, digest):
         return catalog._map(MapRef(map_id=map_id, revision=revision, sha256=digest))
 
-    with catalog._connection(write=True) as connection:
-        checked = set()
-        for history in events.values():
-            for event in history:
-                item = event.object
-                placement = item.current_placement
-                if not placement:
-                    continue
-                key = (
-                    placement.placement_id,
-                    item.building_id,
-                    item.level_id,
-                    item.room_id,
-                )
-                if key not in checked:
-                    ref = placement.map
-                    catalog._placement(
-                        placement,
-                        item,
-                        document=map_document(ref.map_id, ref.revision, ref.sha256),
-                    )
-                    checked.add(key)
-        for proposal in snapshot.proposals:
-            ref = proposal.map
-            _validate_proposal(
-                catalog, proposal, map_document(ref.map_id, ref.revision, ref.sha256)
+    checked = set()
+    for history in events.values():
+        for event in history:
+            item = event.object
+            placement = item.current_placement
+            if not placement:
+                continue
+            key = (
+                placement.placement_id,
+                item.building_id,
+                item.level_id,
+                item.room_id,
             )
+            if key not in checked:
+                ref = placement.map
+                catalog._placement(
+                    placement,
+                    item,
+                    document=map_document(ref.map_id, ref.revision, ref.sha256),
+                )
+                checked.add(key)
+    for proposal in snapshot.proposals:
+        ref = proposal.map
+        _validate_proposal(
+            catalog, proposal, map_document(ref.map_id, ref.revision, ref.sha256)
+        )
+    with catalog._connection(write=True) as connection:
         for item in snapshot.objects:
             existing = connection.execute(
                 "SELECT record FROM objects WHERE id=? OR display_id=?",

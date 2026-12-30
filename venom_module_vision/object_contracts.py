@@ -207,6 +207,7 @@ class PatchObject(Change):
     room_id: Identifier | None = None
     mobility: Mobility | None = None
     state: Literal["active", "archived"] | None = None
+    placement: PlacementInput | None = None
 
     @model_validator(mode="after")
     def check_fields(self):

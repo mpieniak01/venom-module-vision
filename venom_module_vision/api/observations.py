@@ -88,7 +88,7 @@ def _invoke(action):
 @router.post("/manual-link")
 async def manual_link(request: Request, response: Response):
     _operator_view(request, response)
-    _allow_mutation("object_observation_link")
+    _invoke(lambda: _allow_mutation("object_observation_link"))
     body = await _body(request, ManualLink)
     return await run_in_threadpool(
         _invoke, lambda: buffer.link(body, _store(), _catalog())
@@ -98,7 +98,7 @@ async def manual_link(request: Request, response: Response):
 @router.post("/{observation_id}/revoke")
 async def revoke(observation_id: Identifier, request: Request, response: Response):
     _operator_view(request, response)
-    _allow_mutation("object_observation_revoke")
+    _invoke(lambda: _allow_mutation("object_observation_revoke"))
     body = await _body(request, Revoke)
     return await run_in_threadpool(
         _invoke, lambda: buffer.revoke(observation_id, body.decision_id, _store())

@@ -85,6 +85,8 @@ const messages = {
   objectFreeze: ["Zatrzymaj klatkę do powiązania", "Freeze frame for linking", "Bild zum Verknüpfen einfrieren"],
   objectUnfreeze: ["Wróć do podglądu", "Resume preview", "Vorschau fortsetzen"],
   objectLinkExpired: ["Dowód wygasł lub klatka się zmieniła. Wybierz aktualną klatkę.", "Evidence expired or frame changed. Choose a current frame.", "Nachweis abgelaufen oder Bild geändert. Aktuelles Bild wählen."],
+  objectLinkConflict: ["Ktoś zmienił wybrany obiekt. Odśwież jego dane i spróbuj ponownie.", "The selected object changed. Refresh its record and try again.", "Das gewählte Objekt wurde geändert. Daten aktualisieren und erneut versuchen."],
+  objectReloadRecord: ["Odśwież dane obiektu", "Refresh object", "Objektdaten aktualisieren"],
   objectLinkUnavailable: ["Brak dowodu klatki do powiązania.", "No frame evidence available for linking.", "Kein Bildnachweis zur Verknüpfung vorhanden."],
   objectProposalName: ["Nazwa z propozycji", "Proposed name", "Vorgeschlagener Name"],
   objectProposed: ["sugestia", "suggestion", "Vorschlag"],
