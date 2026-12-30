@@ -381,6 +381,16 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.cameraState {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cameraState button {
+  min-height: 28px;
+  padding: 3px 8px;
+  font-size: 12px;
+}
 .panel .refreshCameras {
   background: #0c403c;
   border-color: #27988a;
@@ -419,7 +429,8 @@
 }
 .liveDetails {
   display: grid;
-  grid-template-rows: 44px 20px 46px;
+  grid-template-rows: 44px;
+  grid-auto-rows: auto;
   gap: 8px;
   margin-top: 12px;
 }
@@ -434,6 +445,7 @@
 }
 .liveActions {
   grid-template-columns: repeat(3, minmax(0, 1fr));
+  min-height: 46px;
 }
 .liveDetails :is(button, select, a) {
   justify-content: center;
@@ -450,9 +462,37 @@
   align-items: center;
 }
 .liveStatus {
+  min-height: 20px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.depthSummary {
+  display: grid;
+  gap: 5px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 12px;
+}
+.depthSummary > div:not(.depthLegend) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 12px;
+}
+.depthLegend {
+  display: grid;
+  gap: 3px;
+}
+.depthLegend > div:last-of-type {
+  display: flex;
+  justify-content: space-between;
+}
+.depthScale {
+  height: 7px;
+  border-radius: 4px;
+  background: linear-gradient(90deg, #7a0403, #fb7e20, #a4fc3c, #28b8ee, #30123b);
 }
 .cameraDetails {
   min-width: 0;

@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ManualObjectLink, ObjectName } from "./object-presentation";
 import { useLive } from "./live";
+import { useCameraStatus } from "./camera-status";
+import type { CameraState } from "./native-cameras";
 import { type Translate } from "./messages";
 import { api, type Transport } from "./stream";
 import styles from "./vision.module.css";
@@ -50,22 +52,61 @@ export async function startUsbCapture(request: Request, mode = "shared", profile
   return request<UsbStatus>(path + "/start", post({ mode, profile, fps: 10, ttl_seconds: 300 }));
 }
 
+type UsbPreviewState = CameraState & { connected?: boolean | null };
+const initialPreview: CameraState = { available: null, enabled: null, streaming: false, frame_age_seconds: null };
+
 export function useUsbPreview(request: Request, revision: number) {
-  const [connected, setConnected] = useState<boolean | null>(null);
+  const [state, setState] = useState(initialPreview);
   const [checking, setChecking] = useState(true);
+  const eventVersion = useRef(0);
+  const mutating = useRef(false);
+  const update = useCallback((value: UsbPreviewState) => {
+    if (!value || typeof value !== "object") return;
+    const next: CameraState = {
+      available: value.available ?? value.connected ?? null,
+      enabled: typeof value.enabled === "boolean" ? value.enabled : null,
+      streaming: value.streaming === true,
+      frame_age_seconds: value.frame_age_seconds ?? null,
+      reason: typeof value.reason === "string" ? value.reason : undefined,
+      capture_active: value.capture_active,
+      requested_enabled: value.requested_enabled,
+    };
+    setState(old => old.available === next.available && old.enabled === next.enabled && old.streaming === next.streaming && old.reason === next.reason && old.capture_active === next.capture_active && old.requested_enabled === next.requested_enabled ? old : next);
+  }, []);
   useEffect(() => {
     const controller = new AbortController();
+    const version = eventVersion.current;
     setChecking(true);
-    void request<{ connected: boolean | null }>(path + "/devices", {
+    void request<UsbPreviewState>(path + "/devices" + (revision > 0 ? "?refresh=true" : ""), {
       cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(9000)]),
     }).then(value => {
-      if (!controller.signal.aborted) setConnected(value.connected);
+      if (!controller.signal.aborted && !mutating.current && eventVersion.current === version) update(value);
     }).catch(() => { /* Keep the last confirmed discovery result. */ }).finally(() => {
       if (!controller.signal.aborted) setChecking(false);
     });
     return () => controller.abort();
-  }, [request, revision]);
-  return { connected, checking };
+  }, [request, revision, update]);
+  const updateEvent = useCallback((value: UsbPreviewState, source: "event" | "cache") => {
+    if (source === "cache" && mutating.current) return;
+    eventVersion.current++;
+    update(value);
+  }, [update]);
+  const stale = useCallback(() => {
+    if (!mutating.current) update({ ...initialPreview, reason: "status_stale" });
+  }, [update]);
+  useCameraStatus(request, path + "/ws", path + "/devices", updateEvent, true, stale, eventVersion, stale, false);
+  async function setEnabled(enabled: boolean) {
+    const version = ++eventVersion.current;
+    mutating.current = true;
+    try {
+      const value = await request<UsbPreviewState>(path + "/preview", post({ enabled }));
+      if (eventVersion.current === version) update(value);
+    } finally {
+      eventVersion.current++;
+      mutating.current = false;
+    }
+  }
+  return { ...state, checking, setEnabled };
 }
 
 function download(name: string, blob: Blob) {
@@ -106,7 +147,7 @@ function CameraControls({ request, t }: Readonly<{ request: Request; t: Translat
   const session = status?.session_id;
   const running = status?.state === "running";
   const active = running || status?.state === "starting" || status?.state === "stopping";
-  const { frames } = useLive(request, noPairs, 0, true);
+  const { frames } = useLive(request, noPairs, 0, true, false);
   const frame = running ? frames.find(item => item.id === "operator-rgbd" && item.frame.session_id === session)?.frame : undefined;
   const aligned = !!(frame && status?.alignment_id && status.alignment_from_sequence != null && frame.sequence >= status.alignment_from_sequence);
   const board = optical?.session_id === session ? optical : undefined;

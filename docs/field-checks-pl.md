@@ -70,3 +70,16 @@ Na nieruchomej zasłonie kamera wykonała jedną korektę w lewo po dwóch potwi
 Zaufane wejście przyjęło 8/8 próbek Xiaomi. Każde z 7 źródeł udostępnia 17 sygnałów. W teście 6 próbek dało jedną decyzję po dwukrotnym wykryciu krzesła. Sceny nie uruchamiano. Nie pozostawiono aktywnych reguł Vision.
 
 - [ ] Opcjonalnie, po wyborze konkretnej sceny, sprawdzić pojedyncze wykonanie i odporność na powtarzające się wykrycia. Po próbie przywrócić poprzedni stan reguł.
+
+## Kamera Quest i natywna głębia
+
+Oba natywne profile stereo i opcjonalny algorytm CUDA sprawdzono na Quest 3. W nieruchomym kadrze, po 45 klatek na profil, mediana opóźnienia całego strumienia wyniosła około 413 ms dla 640 oraz 1009 ms dla 1280. Pokrycie ważnych próbek stereo zależało od sceny; brak niezależnych odległości referencyjnych. Ciągłej pracy bez operatora po uśpieniu systemu nie zakwalifikowano.
+
+Osobny skaner natywny dostarczył RGB, Environment Depth i pozę. Dostępne są niezależny podgląd głębi i zamrożone próbki referencyjne. Wyrównana głębia w siatce RGB wymaga jeszcze potwierdzenia kalibracji optycznej i synchronizacji. Zobacz [protokół pomiaru](providers.md#native-depth-measurement-and-spatial-projection).
+
+- [ ] Sprawdzić głębię natywną dla co najmniej pięciu niezależnie zmierzonych odległości, z powtórzeniami, statystykami błędu i pokrycia.
+- [ ] Potwierdzić transformację optyczną, intrinsics i synchronizację czasów z niepewnością przed kwalifikacją odległości w obrazie RGB.
+- [ ] Niezależnie zakwalifikować pozę gogli i rejestrację mapy przed użyciem projekcji obiektów na wspólnej mapie 3D.
+- [ ] Jeśli wymagana jest praca bez operatora, potwierdzić ciągłość akwizycji przy docelowej konfiguracji cyklu życia gogli.
+
+Sprawdzono lokalną zgodę, zdalne zatrzymanie i wznowienie akwizycji oraz zamknięcie klienta Camera2 aplikacji. Śledzenie systemowe i zasilanie platformy działają niezależnie.

@@ -6,6 +6,7 @@ import styles from "./vision.module.css";
 import { OrbitPreview } from "./spatial-orbit";
 import { SpatialScans, type MapRef, type ScanPose } from "./spatial-scans";
 import { SpatialRegistration } from "./spatial-registration";
+import { EnvironmentQualification } from "./environment-qualification";
 import { SpatialSpaces } from "./spatial-spaces";
 import { SpatialObjects } from "./spatial-objects";
 
@@ -527,7 +528,10 @@ export function SpatialMaps({ request, uuid, t, lang = "pl", objectId, onCamera 
           onDirty={markDirty} onCamera={onCamera} />}
         {tab === "scans" && <SpatialScans request={request} uuid={uuid} t={t} onOpenMap={openMap}
           renderPreview={(url, ref, pose) => <StagedPreview key={ref.sha256} url={url} refValue={ref} request={request} t={t} pose={pose} />} />}
-        {tab === "registration" && <SpatialRegistration request={request} t={t} validateMap={validSummary} renderMap={summary => <RevisionView key={summary.sha256} summary={summary} request={request} t={t} />} />}
+        {tab === "registration" && <>
+          <EnvironmentQualification request={request} t={t} />
+          <SpatialRegistration request={request} t={t} validateMap={validSummary} renderMap={summary => <RevisionView key={summary.sha256} summary={summary} request={request} t={t} />} />
+        </>}
         {tab === "spaces" && <SpatialSpaces request={request} t={t} onOpenMap={openMap} />}
       </>}
     </details>

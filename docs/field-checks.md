@@ -57,3 +57,16 @@ After two confirmations of a stationary curtain, the camera corrected left once.
 The trusted input accepted 8/8 Xiaomi samples. Each of seven sources exposes 17 signals. Six test samples yielded one decision after two chair detections. No scene ran and no Vision rules were left enabled.
 
 - [ ] Optionally, after choosing a specific scene, verify one execution and suppression of repeated detections. Restore the prior rule state afterwards.
+
+## Quest camera and native depth
+
+Both native stereo profiles and the optional CUDA matcher were exercised on Quest 3. In a stationary 45-frame comparison per profile, the median end-to-end delay was about 413 ms at 640 and 1009 ms at 1280. Valid stereo coverage depended on the scene; independent distance references were unavailable. Continuous unattended capture after system sleep has not been qualified.
+
+The separate native scanner demonstrated RGB, Environment Depth and pose ingestion. Native depth preview and frozen reference samples are available. Registered RGB-depth references remain unavailable until optical calibration and timing are verified. See [the measurement protocol](providers.md#native-depth-measurement-and-spatial-projection).
+
+- [ ] Verify native depth against at least five independently measured distances with repeat samples and both error and coverage statistics.
+- [ ] Establish the optical transform, matching intrinsics and synchronized timestamps with uncertainty before qualifying registered distances.
+- [ ] Qualify the headset pose and map registration independently before using object projections in a shared 3D map.
+- [ ] Confirm stationary capture under the intended headset lifecycle configuration if unattended operation is needed.
+
+Local headset consent, remote acquisition stop/resume and the subsequent release of the app's Camera2 client were exercised. Platform tracking and system power remain independent.

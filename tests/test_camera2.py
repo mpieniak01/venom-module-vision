@@ -64,3 +64,22 @@ def test_reject_invalid_geometry():
         Camera2Pair(
             left=p["left"] | {"rotation": (0.0, 0.0, 0.0, 0.0)}, right=p["right"]
         )
+
+
+@pytest.mark.parametrize("size", [640, 1280])
+def test_negotiated_stereo(size):
+    image = np.random.default_rng(42).integers(0, 255, (size, size, 3), dtype=np.uint8)
+    disparity = int(size * 14 / 320)
+    body = packet() | {
+        "rgb": encoded(image, jpeg=True),
+        "right": encoded(np.roll(image, -disparity, axis=1), jpeg=True),
+    }
+    result = Pipeline(device="cpu").analyze(
+        Packet(**body), "quest-local", f"stereo_{size}"
+    )
+    assert result["width"] == result["height"] == size
+    assert result["depth_kind"] == "stereo"
+    assert result["diagnostics"]["stereo_valid"]
+    assert result["diagnostics"]["center_distance_m"] == pytest.approx(
+        0.064 * 216.5 / 14, abs=0.1
+    )

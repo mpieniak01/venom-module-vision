@@ -58,6 +58,7 @@ function typecheck() {
 
 const status = {
   live_profiles: { default: "provider" },
+  stereo: { requested: "cpu", library_configured: true, cuda_disparities: "auto", cuda_paths: 4 },
   module_id: "vision",
   mode: "offline",
   sources: [
@@ -91,7 +92,7 @@ function mock(body, img) {
       rgb: img,
       segmentation: img,
       ...(body.source_id === "rgbd" ? { depth: img, ir: img } : {}),
-      ...(body.source_id === "quest" ? { right: img } : {}),
+      ...(body.source_id === "quest" ? { right: img, depth: img } : {}),
     },
     objects: [
       {
@@ -104,8 +105,8 @@ function mock(body, img) {
       },
     ],
     camera: { state: "stable", dx_px: 0, dy_px: 0 },
-    diagnostics: { elapsed_ms: 2, inference_ms: 1, skew_ms: 0, device: "cpu" },
-    depth_kind: "sensor",
+    diagnostics: { elapsed_ms: 2, inference_ms: 1, skew_ms: 0, device: "cpu", ...(body.source_id === "quest" ? { center_distance_m: 3.11, stereo_backend: "cuda", stereo_valid_fraction: 0.48 } : {}) },
+    depth_kind: body.source_id === "quest" ? "stereo" : "sensor",
   };
 }
 
@@ -148,6 +149,23 @@ async function run() {
       viewport: { width: 1440, height: 960 },
     });
     page.setDefaultTimeout(9000);
+    if (!origin) await page.addInitScript(() => {
+      const subscribers = new Map();
+      window.emitProviderState = (path, state) => {
+        for (const subscriber of subscribers.get(path) || []) subscriber.onmessage?.({ data: JSON.stringify(state) });
+      };
+      window.failProviderSockets = (path) => {
+        for (const [url, sockets] of subscribers) if (!path || path === url) for (const socket of sockets) socket.onerror?.();
+      };
+      window.WebSocket = class {
+        constructor(url) {
+          this.url = new URL(url).pathname;
+          subscribers.set(this.url, [...(subscribers.get(this.url) || []), this]);
+          queueMicrotask(() => this.onopen?.());
+        }
+        close() { subscribers.set(this.url, (subscribers.get(this.url) || []).filter(subscriber => subscriber !== this)); }
+      };
+    });
     const errors = [],
       requests = [];
     page.on("pageerror", (error) => errors.push(error.message));
@@ -161,15 +179,58 @@ async function run() {
     const usbStarts = [];
     let usbStatus = { state: "idle", session_id: null };
     let usbConnected = false;
+    let usbEnabled = false;
+    let usbStreaming = false;
+    const usbPower = [];
+    const usbPreviewReads = [];
+    const usbInventoryReads = [];
+    let wifiInventoryChecks = 0;
+    let usbReason;
+    const usbState = () => ({ connected: usbConnected, available: usbConnected, enabled: usbConnected ? usbEnabled : null,
+      streaming: usbConnected && usbStreaming, reason: usbReason ?? (!usbConnected ? "unavailable" : !usbEnabled ? "powered_off" : usbStreaming ? "live" : "starting") });
     let usbDiscoveryGate = null;
+    let staleUsbRead = null;
+    let staleWifiRead = null;
+    let failWifiPower = false;
+    function holdRead() {
+      let entered, finish;
+      const started = new Promise(resolve => { entered = resolve; });
+      const release = new Promise(resolve => { finish = resolve; });
+      return { started, entered, release, finish };
+    }
     let passivePreviews = false;
+    let passivePreviewGate = null;
+    let questProviderState = null;
+    let questProviderError = 404;
+    let questDepth = "stereo";
+    let questEnvironment = false;
+    let environmentMode = "pending";
+    let frozenMode;
+    const referenceId = "environment-reference";
+    const geometryDigest = "e".repeat(64);
+    const projectionRequest = {
+      reference_id: referenceId, geometry_sha256: geometryDigest, evidence_sha256: "f".repeat(64),
+      evidence: { status: "validated", origin: "measured", depth_kind: "sensor", camera_model: "undistorted_pinhole_axial_z",
+        convention: "optical_to_local_xyzw", depth_sha256: "a".repeat(64), source_id: "quest", session_id: "env-session",
+        map_id: "room", map_revision: "r2", map_sha256: "b".repeat(64), calibration_id: "external-cal",
+        calibration_sha256: "c".repeat(64), width_px: 320, height_px: 180, valid_from_ms: 100, valid_until_ms: 300,
+        pose: { frame:"quest-local", position_m:[0,0,0], orientation:[0,0,0,1] }, pose_ms:200, translation_error_m:0.01,
+        rotation_error_rad:0.01, ray_error_per_m:0.01, depth_error_m:0.04, min_depth_m:0.25, max_depth_m:5, max_roi_depth_span_m:0.1 },
+      mask_evidence: { status:"validated", sample:{source_id:"quest", session_id:"env-session", sequence:7, captured_ms:200, rgb_sha256:"d".repeat(64)},
+        mask_sha256:"9".repeat(64) },
+      mask_base64: "AQ==",
+    };
     let duplicatePairedPreviews = false;
     let opticalStatus = { session_id: null, fit_poses: 0, rgb_coverage: [], ir_coverage: [], coverage_ready: false, rms_px: null, checks: [], quality: {} };
     let disconnectQuest = false;
     let freezeDepth = false;
     let sharedPreviewActive = false;
     let wifiConfigured = true;
+    let wifiManaged = false;
+    let wifiEnabled = false;
+    const wifiState = () => wifiConfigured ? [{ entity_id: "switch.camera", active: sharedPreviewActive, ...(wifiManaged ? {available: true, enabled: wifiEnabled, streaming: sharedPreviewActive} : {}) }] : [];
     let robotsActive = false;
+    let robotsAvailable = false;
     let failRiderSnapshot = false;
     const loonaId = "12345678-1234-1234-1234-123456789abc";
     const scans = [];
@@ -215,8 +276,27 @@ async function run() {
         const name = new URL(req.url()).pathname.split("/usb-rgb-ir/")[1];
         if (name === "status") return route.fulfill({ json: usbStatus });
         if (name === "devices") {
+          usbInventoryReads.push(new URL(req.url()).search);
           if (usbDiscoveryGate) await usbDiscoveryGate;
-          return route.fulfill({ json: { connected: usbConnected } });
+          if (staleUsbRead) {
+            const gate = staleUsbRead;
+            staleUsbRead = null;
+            const before = usbState();
+            gate.entered();
+            await gate.release;
+            return route.fulfill({ json: before });
+          }
+          return route.fulfill({ json: usbState() });
+        }
+        if (name === "preview") {
+          usbEnabled = req.postDataJSON().enabled;
+          if (!usbEnabled) usbStreaming = false;
+          usbPower.push(usbEnabled);
+          return route.fulfill({ json: usbState() });
+        }
+        if (name === "preview.mjpg") {
+          usbPreviewReads.push(req.url());
+          return route.fulfill({ contentType: "image/png", body: Buffer.from(img43.split(",")[1], "base64") });
         }
         if (name === "calibration/status") return route.fulfill({ json: opticalStatus });
         if (name === "calibration/profiles") return route.fulfill({ json: { profiles: [] } });
@@ -242,6 +322,39 @@ async function run() {
           return route.fulfill({ json: opticalStatus });
         }
         return route.fulfill({ status: 422 });
+      }
+      if (!origin && req.url() === base + "/api/vision/v1/quest/environment-readiness") {
+        assert.equal(req.method(), "GET");
+        return route.fulfill({ json: { version:1, source_id:"quest", session_id:"env-session", tracking_epoch:"epoch", sequence:6,
+          geometry:environmentMode === "registered" ? "ready" : "pending", qualification:"unverified", map:"unqualified",
+          reasons:environmentMode === "registered" ? ["external_qualification_required"] : ["clock_unverified"],
+          reference_measurement_available:environmentMode !== "pending", native_reference_available:environmentMode !== "pending",
+          registered_reference_available:environmentMode === "registered" } });
+      }
+      if (!origin && req.url() === base + "/api/vision/v1/quest/environment-reference") {
+        frozenMode = environmentMode;
+        assert.deepEqual(req.postDataJSON(), {session_id:"env-session", tracking_epoch:"epoch", mode:frozenMode});
+        return route.fulfill({ json: { reference_id:referenceId, session_id:"env-session", tracking_epoch:"epoch", sequence:7,
+          width:320, height:180, rgb:img, geometry_sha256:geometryDigest, mode:frozenMode } });
+      }
+      if (!origin && req.url() === base + "/api/vision/v1/quest/environment-measure") {
+        assert.deepEqual(req.postDataJSON(), {reference_id:referenceId, geometry_sha256:geometryDigest,
+          calibration:{calibration_id:"external-cal",source_id:"quest",width:320,height:180,
+            calibration:{intrinsics:{fx:250,fy:250,cx:160,cy:90},depth_aligned:true},invalid_depth_mm:[]},
+          reference:{reference_m:1.75,roi:[10,20,60,55]}});
+        const native = frozenMode === "native";
+        return route.fulfill({ json:{status:"measured",physical_qualification:"unverified",coverage:0.9,mae_m:0.024,p95_abs_error_m:0.035,
+          mode:frozenMode, reference_id:referenceId,session_id:"env-session",tracking_epoch:"epoch",sequence:7,geometry_sha256:geometryDigest,
+          native_depth_sha256:native ? "a".repeat(64) : null,native_calibration_sha256:native ? "c".repeat(64) : null,
+          registered_depth_sha256:native ? null : "a".repeat(64),registered_calibration_sha256:native ? null : "c".repeat(64),
+          rgb_sha256:native ? null : "d".repeat(64)} });
+      }
+      if (!origin && req.url() === base + "/api/vision/v1/quest/environment-project") {
+        assert.deepEqual(req.postDataJSON(), projectionRequest);
+        return route.fulfill({ json:{session_id:"env-session",tracking_epoch:"epoch",sequence:7,geometry_sha256:geometryDigest,
+          external_evidence_sha256:projectionRequest.evidence_sha256,
+          observation:{status:"unknown",reason:"map_registration_unverified",origin:"measured",map_id:"room",map_revision:"r2",map_sha256:"b".repeat(64),region:null},
+          shared_observation:null} });
       }
       if (!origin && req.url() === base + "/api/vision/v1/maps/registration") {
         assert.equal(req.method(), "POST");
@@ -324,6 +437,7 @@ async function run() {
       }
       if (!origin && req.url() === base + "/api/v1/smart-home/devices") {
         assert.equal(req.method(), "GET");
+        wifiInventoryChecks++;
         return route.fulfill({ json: [{ entity_id: "vacuum.h40", name: "H40" }, { entity_id: "light.test", name: "Lamp" }] });
       }
       if (!origin && req.url() === base + "/api/v1/smart-home/devices/vacuum.h40/map/spatial") {
@@ -346,6 +460,12 @@ async function run() {
         } });
         return route.fulfill({ json: record });
       }
+      if (!origin && req.url() === base + "/api/vision/v1/stereo-config") {
+        assert.equal(req.method(), "PUT");
+        assert.deepEqual(req.postDataJSON(), { backend: "cuda", disparities: 128, paths: 8 });
+        status.stereo = { requested: "cuda", library_configured: true, cuda_disparities: 128, cuda_paths: 8 };
+        return route.fulfill({ json: status.stereo });
+      }
       if (!origin && req.url() === base + "/api/vision/v1/live-profile") {
         assert.equal(req.method(), "PUT");
         const { source, profile } = req.postDataJSON();
@@ -355,17 +475,31 @@ async function run() {
       }
       if (!origin && req.url() === base + "/api/v1/smart-home/camera-previews") {
         scans.push("xiaomi");
+        if (staleWifiRead) {
+          const gate = staleWifiRead;
+          staleWifiRead = null;
+          const before = wifiState();
+          gate.entered();
+          await gate.release;
+          return route.fulfill({ json: before });
+        }
         return route.fulfill({
-          json: wifiConfigured ? [{ entity_id: "switch.camera", active: sharedPreviewActive }] : [],
+          json: wifiState(),
         });
+      }
+      if (!origin && req.url() === base + "/api/v1/smart-home/devices/switch.camera/power") {
+        if (failWifiPower) return route.fulfill({ status: 503 });
+        wifiEnabled = req.postDataJSON().state === "on";
+        if (!wifiEnabled) sharedPreviewActive = false;
+        return route.fulfill({ json: { ok: true } });
       }
       if (!origin && req.url() === base + "/api/v1/rider/camera/pipeline") {
         scans.push("rider");
-        return route.fulfill({ json: { supported: true, state: robotsActive ? "active" : "idle", camera_session: "test" } });
+        return route.fulfill({ json: { supported: robotsActive || robotsAvailable, state: robotsActive ? "active" : "idle", camera_session: "test" } });
       }
       if (!origin && req.url() === base + "/api/loona/v1/status") {
         scans.push("loona");
-        return route.fulfill({ json: { media: { id: loonaId, phase: robotsActive ? "connected" : "idle", frame_age_seconds: 0.1 } } });
+        return route.fulfill({ json: { ...(robotsAvailable ? {readings: {age_seconds: 1, time: new Date().toISOString()}} : {}), media: { id: loonaId, phase: robotsActive ? "connected" : "idle", frame_age_seconds: 0.1 } } });
       }
       if (!origin && [base + "/api/v1/rider/camera/vision-preview", base + `/api/loona/v1/media/${loonaId}/stream.mjpg`].includes(new URL(req.url()).origin + new URL(req.url()).pathname)) {
         assert.equal(req.method(), "GET");
@@ -391,11 +525,45 @@ async function run() {
           contentType: "text/html",
           body: '<!doctype html><meta charset="utf-8"/><div id="app"></div>',
         });
+      if (!origin && req.url() === base + "/api/vision/v1/quest/control") {
+        assert.equal(req.method(), "PUT");
+        assert.deepEqual(req.postDataJSON(), { rgb: false, depth: false, pose: false, expected_revision: 10 });
+        return route.fulfill({ json: { ...questProviderState.control, revision: 11, state: "stopping" } });
+      }
+      if (!origin && req.url() === base + "/api/vision/v1/quest/status") {
+        return questProviderState ? route.fulfill({ json: questProviderState }) : route.fulfill({ status: questProviderError });
+      }
+      if (!origin && req.url() === base + "/api/vision/v1/quest/profile") {
+        assert.equal(req.method(), "PUT");
+        assert.deepEqual(req.postDataJSON(), { session_id: "passive-quest", profile: "stereo_1280" });
+        return route.fulfill({ json: { ...questProviderState, requested_profile: "stereo_1280" } });
+      }
       if (!origin && req.url() === base + "/api/vision/v1/camera-previews") {
         assert.equal(req.method(), "GET");
         if (usbStatus.state === "running") return route.fulfill({ json: { frames: [{ ...mock({ source_id:"rgbd", session_id: usbSession, sequence: ++seq, profile:"hog", rgb:"frame" }, img43), depth_kind: "none", images: { rgb: img43, ir: img43 } }] } });
-        return route.fulfill({ json: { frames: (passivePreviews || duplicatePairedPreviews) ? ["quest", "rgbd"].map(source_id => mock(
-          { source_id, session_id: (duplicatePairedPreviews ? "remote-" : "passive-") + source_id, sequence: ++seq, profile: "hog", rgb: "frame" }, img)) : [] } });
+        const cached = { frames: (passivePreviews || duplicatePairedPreviews) ? ["quest", "rgbd"].map(source_id => {
+          const frame = mock({ source_id, session_id: (duplicatePairedPreviews ? "remote-" : "passive-") + source_id, sequence: ++seq, profile: "hog", rgb: "frame" }, img);
+          if (source_id === "quest" && questDepth !== "stereo") {
+            frame.depth_kind = questDepth;
+            frame.diagnostics = { elapsed_ms: 2, inference_ms: 1, skew_ms: 0, device: "cpu" };
+            if (questDepth === "none") delete frame.images.depth;
+          }
+          if (source_id === "quest" && questEnvironment) {
+            frame.quest_profile = "environment";
+            frame.profile = "raw";
+            frame.objects = [];
+            frame.depth_kind = "none";
+            frame.images = { environment_depth: img };
+            frame.captured_ms = null;
+            frame.environment_observation = { version: 1, source_id: "quest", scope: "operator", session_id: frame.session_id,
+              sequence: frame.sequence, tracking_epoch: "epoch", map_status: "unqualified", depth: { valid: true, fresh: true,
+                width: 100, height: 100, encoding: "float32-le-meters", valid_fraction: .75, legend: { near: 0, far: 5 },
+                timestamp: { ns: "9007199254740993", clock_domain: "device", kind: "sample" } } };
+          }
+          return frame;
+        }) : [] };
+        if (passivePreviewGate) await passivePreviewGate;
+        return route.fulfill({ json: cached });
       }
       if (
         ![
@@ -491,6 +659,13 @@ async function run() {
     assert.equal(await page.locator("[data-slot]").count(), 7);
     await page.getByText("Ustawienia kamer i połączenia prywatne", { exact: true }).click();
     if (!origin) {
+      const catalogBeforeStereo = catalogChecks;
+      await page.getByLabel("Backend głębi").selectOption("cuda");
+      await page.getByLabel("Zakres dysparycji CUDA (px)").selectOption("128");
+      await page.getByLabel("Liczba kierunków SGM").selectOption("8");
+      await page.getByRole("button", { name: "Zastosuj ustawienia głębi" }).click();
+      await page.getByText("Ustawienia zastosowane do sesji API").waitFor();
+      assert.equal(catalogChecks, catalogBeforeStereo, "stereo config does not refresh camera catalog");
       assert.equal(await page.evaluate(() => !!window.cameraImage), false);
       for (const [source, profile] of [
         ["default", "raw"],
@@ -513,6 +688,15 @@ async function run() {
       }
       assert.equal(await page.evaluate(() => !!window.cameraImage), false);
       assert.equal(previewRequests.length, 0);
+      robotsAvailable = true;
+      await click("Odśwież kamery");
+      const availableRobots = page.locator("[data-camera-column=native-rider], [data-camera-column=native-loona]");
+      await availableRobots.getByText("Dostępna · wyłączona").first().waitFor();
+      assert.equal(await availableRobots.getByText("Dostępna · wyłączona").count(), 2);
+      assert.equal(await availableRobots.getByRole("link", { name: /Otwórz panel/ }).count(), 2);
+      assert.equal(await availableRobots.locator("img").count(), 0);
+      await page.waitForFunction(() => [...document.querySelectorAll("button")].some(button => button.textContent.includes("Odśwież kamery") && !button.disabled));
+      robotsAvailable = false;
       scans.length = 0;
       sharedPreviewActive = true;
       robotsActive = true;
@@ -708,15 +892,97 @@ async function run() {
       assert.equal(usbStarts.filter(profile => profile === "preview").length, 0, "discovery never starts hardware");
       assert.equal(await page.getByLabel("Tylko dostępne").isChecked(), false);
       assert(previewRequests.every(url => new URL(url).searchParams.get("existing_only") === "true"));
+      const usbCard = page.locator("[data-camera-column=operator-rgbd]");
+      await usbCard.getByText("Dostępna · wyłączona").waitFor();
+      const usbOld = staleUsbRead = holdRead();
+      const wifiBeforeManual = wifiInventoryChecks;
+      await click("Odśwież kamery");
+      await usbOld.started;
+      await usbCard.locator("[data-camera-power]").click();
+      await usbCard.getByText("Włączona · brak obrazu").waitFor();
+      const usbOldResponse = page.waitForResponse(response => response.url() === base + "/api/vision/v1/usb-rgb-ir/devices?refresh=true");
+      usbOld.finish();
+      await usbOldResponse;
+      await page.waitForFunction(() => [...document.querySelectorAll("button")].some(button => button.textContent.includes("Odśwież kamery") && !button.disabled));
+      assert.equal(await usbCard.locator("article").getAttribute("data-enabled"), "true");
+      assert(wifiInventoryChecks > wifiBeforeManual, "manual refresh reloads HA inventory");
+      assert.deepEqual(usbPower, [true]);
+      usbStreaming = true;
+      await page.evaluate(state => window.emitProviderState("/api/vision/v1/usb-rgb-ir/ws", state), usbState());
+      await usbCard.locator("[data-live=rgbd] img:visible").waitFor();
+      assert.equal(usbPreviewReads.length, 1, "raw USB preview works without paired input");
+      await page.evaluate(state => window.emitProviderState("/api/vision/v1/usb-rgb-ir/ws", state), {...usbState(),frame_age_seconds: 0.1});
+      await page.waitForTimeout(300);
+      assert.equal(usbPreviewReads.length, 1, "USB frame age updates do not reopen image");
+      usbStreaming = false;
+      usbReason = "frame_expired";
+      await page.evaluate(state => window.emitProviderState("/api/vision/v1/usb-rgb-ir/ws", state), usbState());
+      await usbCard.getByText("Brak świeżych klatek").waitFor();
+      assert.equal(await usbCard.locator("[data-live]").count(), 0);
+      usbReason = "capture_failed";
+      await page.evaluate(state => window.emitProviderState("/api/vision/v1/usb-rgb-ir/ws", state), usbState());
+      await usbCard.getByText("Błąd odczytu kamery").waitFor();
+      usbReason = undefined;
+      await usbCard.locator("[data-camera-power]").click();
+      await usbCard.getByText("Dostępna · wyłączona").waitFor();
+      assert.deepEqual(usbPower, [true, false]);
+      wifiManaged = true;
+      const wifiCard = page.locator('[data-camera-column="wifi-switch.camera"]');
+      await page.evaluate(state => window.emitProviderState("/api/v1/smart-home/camera-previews/ws", state), wifiState());
+      await wifiCard.getByText("Dostępna · wyłączona").waitFor();
+      const wifiOld = staleWifiRead = holdRead();
+      await click("Odśwież kamery");
+      await wifiOld.started;
+      await wifiCard.locator("[data-camera-power]").click();
+      await wifiCard.getByText("Włączona · brak obrazu").waitFor();
+      const wifiOldResponse = page.waitForResponse(response => response.url() === base + "/api/v1/smart-home/camera-previews");
+      wifiOld.finish();
+      await wifiOldResponse;
+      await page.waitForFunction(() => [...document.querySelectorAll("button")].some(button => button.textContent.includes("Odśwież kamery") && !button.disabled));
+      assert.equal(await wifiCard.locator("article").getAttribute("data-enabled"), "true");
+      sharedPreviewActive = true;
+      await page.evaluate(state => window.emitProviderState("/api/v1/smart-home/camera-previews/ws", state), wifiState());
+      await wifiCard.locator("[data-live=xiaomi] img:visible").waitFor();
+      failWifiPower = true;
+      await wifiCard.locator("[data-camera-power]").click();
+      await wifiCard.getByRole("alert").filter({hasText: "Nie można zmienić stanu kamery"}).waitFor();
+      assert.equal(await wifiCard.locator("[data-live=xiaomi] img:visible").count(), 1);
+      failWifiPower = false;
+      await wifiCard.locator("[data-camera-power]").click();
+      await wifiCard.getByText("Dostępna · wyłączona").waitFor();
+      wifiManaged = false;
+      await page.evaluate(state => window.emitProviderState("/api/v1/smart-home/camera-previews/ws", state), wifiState());
+      usbEnabled = true;
+      usbStreaming = true;
+      await page.evaluate(state => window.emitProviderState("/api/vision/v1/usb-rgb-ir/ws", state), usbState());
       passivePreviews = true;
       await page.getByRole("heading", { name: "Aktywne podglądy · 4" }).waitFor();
       await page.locator("[data-live=quest]").waitFor();
+      const questPreview = page.locator("[data-live=quest]");
+      await questPreview.locator("[data-object-distance]").getByText("2.31 m", { exact: true }).waitFor();
+      await questPreview.locator("[data-depth-summary]").getByText("3.11 m", { exact: true }).waitFor();
+      await questPreview.locator("[data-live-layer]").selectOption("depth");
+      await questPreview.locator("[data-depth-legend]").getByText("8+ m", { exact: true }).waitFor();
+      await questPreview.getByRole("img", { name: "Głębia", exact: true }).waitFor();
+      questDepth = "estimated";
+      await questPreview.getByText("Względna mapa głębi AI (bez skali metrycznej)").waitFor();
+      assert.equal(await questPreview.locator("[data-object-distance], [data-depth-legend]").count(), 0);
+      questDepth = "none";
+      await questPreview.getByText("Brak klatki tej warstwy · Głębia").waitFor();
+      assert.equal(await questPreview.locator("[data-live-layer]").inputValue(), "depth");
+      questDepth = "stereo";
+      await questPreview.getByRole("img", { name: "Głębia", exact: true }).waitFor();
+      await questPreview.locator("[data-live-layer]").selectOption("right");
+      assert.equal(await questPreview.locator("[data-object-distance]").count(), 0);
+      await questPreview.locator("[data-live-layer]").selectOption("rgb");
       await page.locator("[data-live=rgbd]").waitFor();
       usbConnected = false;
       await click("Odśwież kamery");
       await page.waitForFunction(() => [...document.querySelectorAll("button")].some(button => button.textContent.includes("Odśwież kamery") && button.getAttribute("aria-busy") === "false"));
-      passivePreviews = false;
       await page.locator("[data-live=rgbd]").waitFor({ state: "detached" });
+      await page.waitForRequest(request => request.url() === base + "/api/vision/v1/camera-previews");
+      assert.equal(await page.locator("[data-live=rgbd]").count(), 0, "stale cached analysis cannot restore a disconnected USB preview");
+      passivePreviews = false;
       assert.equal(await page.locator("[data-camera-column=operator-rgbd]").count(), 1, "shared slot survives a temporary gap without local USB fallback");
       assert.equal(await page.locator("[data-camera-column=operator-quest]").count(), 1, "remote shared slot survives a temporary gap");
       await page.locator("[data-camera-column=operator-rgbd]").getByText("Kamera odłączona").waitFor();
@@ -736,6 +1002,15 @@ async function run() {
         .first()
         .waitFor({ state: "detached" });
       await page.getByLabel("Tylko dostępne").uncheck();
+      await page.waitForFunction(() => [...document.querySelectorAll("button")].some(button => button.textContent.includes("Odśwież kamery") && !button.disabled));
+      const usbBeforeFallback = usbInventoryReads.length;
+      const wifiBeforeFallback = wifiInventoryChecks;
+      const wifiCache = page.waitForResponse(response => response.url() === base + "/api/v1/smart-home/camera-previews");
+      const usbCache = page.waitForResponse(response => response.url() === base + "/api/vision/v1/usb-rgb-ir/devices");
+      await page.evaluate(() => window.failProviderSockets());
+      await Promise.all([usbCache, wifiCache]);
+      assert.deepEqual(usbInventoryReads.slice(usbBeforeFallback), [""], "fallback reads USB cache without discovery");
+      assert.equal(wifiInventoryChecks, wifiBeforeFallback, "fallback never reloads HA inventory");
     }
     assert.equal(
       await page.locator("[data-slot=recording], [data-slot] img").count(),
@@ -743,6 +1018,7 @@ async function run() {
     );
     await page.locator("[data-slot=quest] [data-camera-settings]").click();
     await page.locator("[data-camera-details=quest]").getByText("Możliwości", { exact: true }).waitFor();
+    if (!origin) assert.equal(await page.locator("[data-camera-details=quest]").getByLabel("Backend głębi").inputValue(), "cuda");
     const liveFrame = mock(
       {
         source_id: "rider",
@@ -806,12 +1082,19 @@ async function run() {
       await pair("b".repeat(32));
       await page.locator("[data-live=rgbd] img").waitFor();
       assert.equal(await page.locator("[data-live] img").count(), 7);
+      usbConnected = true;
+      usbEnabled = true;
+      usbStreaming = true;
       duplicatePairedPreviews = true;
+      await page.evaluate(state => window.emitProviderState("/api/vision/v1/usb-rgb-ir/ws", state), usbState());
       await page.locator("[data-live=rgbd]").getByText("USB RGB / IR", { exact: true }).waitFor();
       await page.getByText("Połączenie 1 · quest", { exact: true }).waitFor();
       await page.getByText("Połączenie 2 · USB RGB-D", { exact: true }).waitFor();
-      assert.equal(await page.locator("[data-live] img").count(), 7);
+      await page.waitForFunction(() => document.querySelectorAll("[data-live]").length === 7);
+      assert.equal(await page.locator("[data-live] img:visible").count(), 7);
       duplicatePairedPreviews = false;
+      usbConnected = false;
+      await page.evaluate(state => window.emitProviderState("/api/vision/v1/usb-rgb-ir/ws", state), usbState());
       await page.locator("[data-live=rgbd]").getByText("USB RGB-D", { exact: true }).waitFor();
       await page.locator("[data-live=quest]").getByText("Powiększ").click();
       assert.equal(await page.locator("[data-live]").count(), 1);
@@ -985,6 +1268,49 @@ async function run() {
       assert.equal(await h40.getByRole("button", { name: "Pobierz listę odkurzaczy" }).count(), 0);
       assert.equal(await h40.locator("input[type=file]").count(), 0);
       await click("Dopasowanie map");
+      const qualification = page.locator("[data-environment-qualification]");
+      await qualification.getByText("Kwalifikacja fizyczna · niezweryfikowana", {exact:false}).waitFor();
+      const checkReadiness = qualification.getByRole("button", {name:"Sprawdź gotowość Questa"});
+      const captureNative = qualification.getByRole("button", {name:"Zamroź próbkę natywnej głębi"});
+      const captureRegistered = qualification.getByRole("button", {name:"Zamroź próbkę RGB–głębia"});
+      await checkReadiness.click();
+      await qualification.getByText("Brak zweryfikowanego wspólnego zegara", {exact:true}).waitFor();
+      assert.equal(await captureNative.count(), 0);
+      assert.equal(await captureRegistered.count(), 0);
+      async function fillPhysicalMeasurement() {
+        const submit = qualification.getByRole("button", {name:"Porównaj z pomiarem fizycznym"});
+        await submit.waitFor();
+        assert.equal(await submit.isEnabled(), false);
+        for (const [label, value] of Object.entries({"Identyfikator kalibracji":"external-cal","Szerokość kalibracji (px)":"320",
+          "Wysokość kalibracji (px)":"180",fx:"250",fy:"250",cx:"160",cy:"90","Odległość Z zmierzona przyrządem (m)":"1.75",
+          Lewa:"10",Góra:"20",Prawa:"60",Dół:"55"})) {
+          await qualification.getByLabel(label, {exact:true}).fill(value);
+        }
+        await submit.click();
+        const measured = qualification.locator("[data-environment-measurement]");
+        await measured.getByText("Pokrycie obszaru · 90%", {exact:true}).waitFor();
+        await measured.getByText("Średni błąd bezwzględny · 0.024 m", {exact:true}).waitFor();
+        await measured.getByText("Kwalifikacja fizyczna · niezweryfikowana", {exact:true}).waitFor();
+      }
+      environmentMode = "native";
+      await checkReadiness.click();
+      await captureNative.waitFor();
+      assert.equal(await captureRegistered.count(), 0);
+      await captureNative.click();
+      await qualification.getByRole("img", {name:"Wizualizacja zamrożonej natywnej głębi"}).waitFor();
+      await fillPhysicalMeasurement();
+      assert.equal(await qualification.getByLabel("Plik ProjectionRequest (.json)").count(), 0);
+      environmentMode = "registered";
+      await checkReadiness.click();
+      await captureRegistered.click();
+      await qualification.getByRole("img", {name:"Zamrożona klatka RGB"}).waitFor();
+      await fillPhysicalMeasurement();
+      await qualification.getByLabel("Plik ProjectionRequest (.json)").setInputFiles({
+        name:"projection.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify(projectionRequest)),
+      });
+      await qualification.getByRole("button", {name:"Oblicz położenie obserwacji"}).click();
+      await qualification.locator("[data-environment-projection=unknown]").waitFor();
+      await qualification.getByText("Położenie nieznane", {exact:false}).waitFor();
       await page.getByLabel("Plik żądania RegistrationRequest (.json)").setInputFiles({
         name: "registration.json", mimeType: "application/json", buffer: Buffer.from('{"version":1}'),
       });
@@ -1089,8 +1415,77 @@ async function run() {
         .locator("[data-live]")
         .first()
         .waitFor({ state: "detached", timeout: 5000 });
+      passivePreviews = true;
+      questProviderState = { version: 1, source_id: "quest", available: true, enabled: true, streaming: true,
+        frame_age_seconds: 0.1, reason: "live", session_id: "passive-quest", profile: "stereo_640", profile_control: true };
+      await page.evaluate(state => window.emitProviderState("/api/vision/v1/quest/ws", state), questProviderState);
+      const allowedSensors = { rgb: true, depth: false, pose: true };
+      questProviderState.control = { available: true, state: "active", desired: allowedSensors, actual: allowedSensors,
+        revision: 10, applied_revision: 10, reason: "active", capabilities: allowedSensors, can_control: true, streaming: true };
+      await page.evaluate(state => window.emitProviderState("/api/vision/v1/quest/ws", state), questProviderState);
+      await page.locator("[data-camera-column=operator-quest] [data-live=quest]").waitFor();
+      const stopMeasurements = page.getByRole("button", { name: "Wyłącz pomiary", exact: true });
+      await stopMeasurements.waitFor();
+      const controlResponse = page.waitForResponse(response => response.url().endsWith("/quest/control"));
+      await stopMeasurements.click();
+      assert.equal((await controlResponse).status(), 200);
+      const offSensors = { rgb: false, depth: false, pose: false };
+      questProviderState.control = { ...questProviderState.control, revision: 11, applied_revision: 11, actual: offSensors, desired: offSensors, state: "idle", streaming: false };
+      questProviderState.enabled = false;
+      questProviderState.streaming = false;
+      await page.evaluate(state => window.emitProviderState("/api/vision/v1/quest/ws", state), questProviderState);
+      await page.getByRole("button", { name: "Włącz pomiary", exact: true }).waitFor();
+      assert.equal(await page.locator("[data-live=quest]").count(), 0, "inactive Quest retains its controls without a preview");
+      delete questProviderState.control;
+      questProviderState.enabled = true;
+      questProviderState.streaming = true;
+      await page.evaluate(state => window.emitProviderState("/api/vision/v1/quest/ws", state), questProviderState);
+      await page.locator("[data-camera-column=operator-quest] [data-live=quest]").waitFor();
+      await page.locator("[data-live=quest] [data-camera-settings]").click();
+      const captureProfile = page.locator("[data-camera-details=quest]").getByLabel("Profil przechwytywania");
+      assert.equal(await captureProfile.inputValue(), "stereo_640");
+      const requestedProfile = page.waitForResponse(response => response.url().endsWith("/quest/profile"));
+      await captureProfile.selectOption("stereo_1280");
+      assert.equal((await requestedProfile).status(), 200);
+      await page.getByText("Trwa zmiana profilu na goglach…").waitFor();
+      let releasePreview;
+      passivePreviewGate = new Promise(resolve => { releasePreview = resolve; });
+      await page.waitForRequest(request => request.url() === base + "/api/vision/v1/camera-previews");
+      questProviderState = {...questProviderState, enabled: false, streaming: false, frame_age_seconds: null, reason: "stopped"};
+      await page.evaluate(state => window.emitProviderState("/api/vision/v1/quest/ws", state), questProviderState);
+      await page.locator("[data-camera-column=operator-quest]").getByText("Dostępna · wyłączona").waitFor();
+      const oldResponse = page.waitForResponse(response => response.url() === base + "/api/vision/v1/camera-previews");
+      releasePreview();
+      passivePreviewGate = null;
+      await oldResponse;
+      passivePreviews = false;
+      await page.waitForTimeout(600);
+      assert.equal(await page.locator("[data-live=quest]").count(), 0, "late cached Quest response cannot revive a stopped stream");
+      questEnvironment = true;
+      passivePreviews = true;
+      questProviderState = {...questProviderState, enabled: true, streaming: false, frame_age_seconds: 0.1, reason: "depth_only", profile: "environment", profile_control: false};
+      await page.evaluate(state => window.emitProviderState("/api/vision/v1/quest/ws", state), questProviderState);
+      const envCard = page.locator("[data-camera-column=operator-quest]");
+      await envCard.locator("[data-environment-depth-legend]").waitFor();
+      assert.equal(await envCard.locator("[data-live-layer]").inputValue(), "environment_depth");
+      questEnvironment = false;
+      passivePreviews = false;
+      questProviderState = {...questProviderState, enabled: false, reason: "stopped", frame_age_seconds: null};
+      await page.evaluate(state => window.emitProviderState("/api/vision/v1/quest/ws", state), questProviderState);
+      await envCard.locator("[data-environment-depth-legend]").waitFor({state: "detached"});
+      questProviderState = null;
+      questProviderError = 403;
+      passivePreviews = true;
+      const denied = page.waitForResponse(response => response.url().endsWith("/quest/status") && response.status() === 403);
+      await page.evaluate(() => window.failProviderSockets("/api/vision/v1/quest/ws"));
+      await denied;
+      assert.equal(await page.locator("[data-live=quest]").count(), 0, "authorization failure cannot enable a legacy preview");
+      questProviderError = 404;
+      await page.waitForResponse(response => response.url().endsWith("/quest/status") && response.status() === 404);
+      await page.locator("[data-camera-column=operator-quest] [data-live=quest]").waitFor();
+      passivePreviews = false;
       console.log(
-        "Camera wall OK: 5 tabs + 2 codes, focus, mobile, isolation, expiry, frozen feed recovery",
+        "Camera wall OK: 5 tabs + 2 codes, focus, mobile, isolation, expiry, frozen feed recovery, Quest STOP and legacy rollback",
       );
     }
     if (origin) {

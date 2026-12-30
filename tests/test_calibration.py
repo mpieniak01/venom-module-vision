@@ -4,8 +4,10 @@ import pytest
 from PIL import Image
 
 from scripts import calibrate
+from venom_module_vision import cuda_stereo, depth
 from venom_module_vision.adapters import Capture
 from venom_module_vision.calibration import Camera, Rig, fit
+from venom_module_vision.cuda_stereo import StereoBackend, StereoSettings
 from venom_module_vision.depth import stereo
 from venom_module_vision.frames import unpack
 from venom_module_vision.sources import SOURCES, Packet
@@ -32,6 +34,59 @@ def test_stereo():
     np.testing.assert_array_equal(frame.rgb, a)
     assert frame.calibration.rectified
     assert np.median(stereo(frame)[:, 100:-20]) == pytest.approx(2, abs=0.02)
+
+
+def test_stereo_cuda_configuration_and_fallback(monkeypatch):
+    a = np.random.default_rng(42).integers(0, 256, (180, 320, 3), np.uint8)
+    packet = rig().packet(
+        Capture("stereo", 1, 100), a, np.roll(a, -8, axis=1), second_ms=101
+    )
+    frame = unpack(packet, SOURCES["quest"])
+    monkeypatch.setenv("VISION_STEREO_BACKEND", "cuda")
+    monkeypatch.setenv("VISION_STEREO_LIBSGM_LIBRARY", "/unused.so")
+    monkeypatch.setenv("VISION_STEREO_CUDA_PATHS", "8")
+    settings = StereoSettings.from_env()
+    assert settings.paths == 8
+    assert settings.range_for(640) == 128
+    assert settings.range_for(1280) == 256
+    assert StereoSettings(disparities=64).range_for(1280) == 64
+    with pytest.raises(ValueError):
+        StereoSettings(disparities=192)
+
+    calls = []
+
+    class Worker:
+        def __init__(self, settings):
+            calls.append(settings)
+
+        def compute(self, left, right, settings):
+            return np.full(left.shape, 8, dtype=np.float32)
+
+        def close(self):
+            calls.append("closed")
+
+    monkeypatch.setattr(cuda_stereo, "CudaWorker", Worker)
+    backend = StereoBackend(settings)
+    diagnostics = {}
+    np.testing.assert_allclose(stereo(frame, backend, diagnostics), 2)
+    assert diagnostics["stereo_backend"] == "cuda"
+    assert diagnostics["stereo_valid_fraction"] == 1
+
+    def fail(*args):
+        raise EOFError
+
+    monkeypatch.setattr(Worker, "compute", fail)
+    np.testing.assert_array_equal(stereo(frame, backend, diagnostics), stereo(frame))
+    assert diagnostics["stereo_backend"] == "cpu"
+    assert diagnostics["stereo_fallback_reason"] == "libsgm_unavailable"
+    assert calls == [settings, "closed"]
+    stereo(frame, backend)
+    assert calls == [settings, "closed"]
+
+    missing = StereoBackend(StereoSettings(backend="auto"))
+    assert missing.try_cuda(a, a) is None
+    assert missing.status()["fallback_reason"] == "libsgm_not_configured"
+    assert depth.resolve(frame, None, missing)[0] == "stereo"
 
 
 def test_rgbd_projection_occlusion():
