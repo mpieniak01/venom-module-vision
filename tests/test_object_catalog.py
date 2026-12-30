@@ -385,20 +385,24 @@ def test_map_proposals_never_auto_create(catalog):
 
 def test_operator_api(catalog, monkeypatch):
     operations = []
+
+    def is_same_origin(request):
+        return request.headers.get("origin") == "http://localhost"
+
+    def resolve_state_path(**kwargs):
+        paths = {
+            "spatial-objects.sqlite3": catalog.path,
+            "object-observations.sqlite3": catalog.path.parent / "observations.sqlite3",
+        }
+        return paths.get(kwargs["file_name"], catalog.maps.root)
+
     transport = SimpleNamespace(
         is_localhost_request=lambda request: request.client.host == "127.0.0.1",
-        is_same_origin_request=lambda request: request.headers.get("origin")
-        == "http://localhost",
+        is_same_origin_request=is_same_origin,
         require_operator_request=lambda request: None,
     )
     policy = SimpleNamespace(
-        resolve_module_state_path=lambda **kwargs: catalog.path
-        if kwargs["file_name"] == "spatial-objects.sqlite3"
-        else (
-            catalog.path.parent / "observations.sqlite3"
-            if kwargs["file_name"] == "object-observations.sqlite3"
-            else catalog.maps.root
-        ),
+        resolve_module_state_path=resolve_state_path,
         ensure_module_mutation_allowed=lambda **kwargs: operations.append(kwargs),
     )
     monkeypatch.setitem(sys.modules, "venom_core.api.transport_access", transport)
