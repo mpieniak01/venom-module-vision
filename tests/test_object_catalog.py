@@ -390,7 +390,11 @@ def test_operator_api(catalog, monkeypatch):
     policy = SimpleNamespace(
         resolve_module_state_path=lambda **kwargs: catalog.path
         if kwargs["file_name"] == "spatial-objects.sqlite3"
-        else catalog.maps.root,
+        else (
+            catalog.path.parent / "observations.sqlite3"
+            if kwargs["file_name"] == "object-observations.sqlite3"
+            else catalog.maps.root
+        ),
         ensure_module_mutation_allowed=lambda **kwargs: operations.append(kwargs),
     )
     monkeypatch.setitem(sys.modules, "venom_core.api.transport_access", transport)
@@ -447,6 +451,40 @@ def test_operator_api(catalog, monkeypatch):
         assert (
             client.get(base, headers={"sec-fetch-site": "cross-site"}).status_code
             == 403
+        )
+        archive = client.get(base + "/export")
+        assert (
+            archive.status_code == 200
+            and archive.headers["cache-control"] == "no-store"
+        )
+        assert archive.json()["catalog"]["objects"] == [created.json()]
+        assert (
+            client.get(
+                base + "/export", headers={"sec-fetch-site": "cross-site"}
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                base + "/import", json=archive.json(), headers={"origin": "http://evil"}
+            ).status_code
+            == 403
+        )
+        assert client.post(base + "/import", json=archive.json()).json() == {
+            "objects": 1,
+            "events": 1,
+            "proposals": 0,
+        }
+        assert (
+            client.post(
+                base + "/import", json={**archive.json(), "sha256": "0" * 64}
+            ).status_code
+            == 422
+        )
+        assert client.get(base + "/suggestions").status_code == 422
+        assert (
+            client.get(base + "/suggestions?observation_id=" + "0" * 64).status_code
+            == 404
         )
     assert operations
 
@@ -529,3 +567,138 @@ def test_webxr_annotations_and_native_scene(catalog):
         next(item for item in proposals if item.raw_label == "chair").mapping.runtime
         == "meta-xr-sdk-core-205.0.0"
     )
+
+
+def test_catalog_snapshot_exact_restore(catalog, tmp_path):
+    from venom_module_vision.object_snapshot import (
+        SnapshotEnvelope,
+        export_snapshot,
+        restore_snapshot,
+    )
+
+    empty = export_snapshot(catalog)
+    assert empty.catalog.objects == []
+    record = put(catalog.maps)
+    proposal = catalog.import_proposals(
+        ImportProposals(map=record.reference(), idempotency_key="import"),
+    ).proposals[0]
+    accepted = catalog.decide_proposal(
+        proposal.proposal_id,
+        DecideProposal(
+            decision="accept",
+            idempotency_key="accept",
+        ),
+    )
+    first = catalog.get(accepted.object_id)
+    updated = catalog.patch(
+        first.object_id,
+        PatchObject(
+            expected_revision=first.revision,
+            idempotency_key="rename",
+            display_name="Renamed",
+        ),
+    )
+    other = create(catalog, "other")
+    catalog.merge(
+        updated.object_id,
+        MergeObject(
+            expected_revision=2,
+            source_object_id=other.object_id,
+            source_expected_revision=1,
+            idempotency_key="merge",
+        ),
+    )
+    snapshot = export_snapshot(catalog)
+    restored = ObjectCatalog(tmp_path / "restore.sqlite", catalog.maps)
+    assert restore_snapshot(restored, snapshot) == {
+        "objects": 2,
+        "events": 5,
+        "proposals": 3,
+    }
+    assert restore_snapshot(restored, snapshot) == {
+        "objects": 2,
+        "events": 5,
+        "proposals": 3,
+    }
+    assert export_snapshot(restored) == snapshot
+    assert restored.placements(first.object_id) == catalog.placements(first.object_id)
+    missing = ObjectCatalog(
+        tmp_path / "missing.sqlite", MapCatalog(tmp_path / "absent")
+    )
+    with pytest.raises(ValueError, match="map_not_found"):
+        restore_snapshot(missing, snapshot)
+    assert missing.list()["objects"] == []
+    bad = SnapshotEnvelope(schema_version=1, catalog=snapshot.catalog, sha256="0" * 64)
+    with pytest.raises(ObjectError, match="invalid_object_snapshot"):
+        restore_snapshot(restored, bad)
+    tampered = snapshot.catalog.model_copy(
+        update={"events": snapshot.catalog.events[:-1]}
+    )
+    with pytest.raises(ObjectError, match="invalid_object_snapshot"):
+        restore_snapshot(
+            restored,
+            SnapshotEnvelope(
+                schema_version=1, catalog=tampered, sha256=tampered.digest()
+            ),
+        )
+    restored.patch(
+        first.object_id,
+        PatchObject(
+            expected_revision=3,
+            idempotency_key="new",
+            display_name="Local edit",
+        ),
+    )
+    with pytest.raises(ObjectError, match="object_snapshot_conflict"):
+        restore_snapshot(restored, snapshot)
+    assert restored.get(first.object_id).display_name == "Local edit"
+    assert catalog.maps.active() is None
+
+
+def test_suggestions_unknown_without_qualified_geometry(catalog, tmp_path):
+    from venom_module_vision.object_observations import ObservationStore
+    from venom_module_vision.object_suggestions import suggestions
+
+    store = ObservationStore(tmp_path / "observations.sqlite")
+    first = create(catalog)
+    table = catalog.create(
+        CreateObject(category_id="table", display_name="Table", idempotency_key="table")
+    )
+    unknown = catalog.create(
+        CreateObject(
+            category_id="unknown", display_name="Other", idempotency_key="other"
+        )
+    )
+    with pytest.raises(ObjectError, match="object_observation_not_found"):
+        suggestions(catalog, store, observation_id="0" * 64)
+    assert not store.path.exists()
+    mapping = resolve_label("vision", "segformer", "chair")
+    ref = store.associate(
+        {
+            "profile": "segformer",
+            "raw_label": "chair",
+            "category_id": "chair",
+            "mapping_version": mapping.mapping_version,
+            "model_runtime": mapping.runtime,
+        },
+        first.object_id,
+        first.revision,
+    )["observation_id"]
+    result = suggestions(catalog, store, observation_id=ref)
+    items = {item["object_id"]: item for item in result["candidates"]}
+    assert items[first.object_id]["category"] == "compatible"
+    assert items[table.object_id]["category"] == "conflict"
+    assert items[unknown.object_id]["category"] == "unknown"
+    assert all(
+        item["appearance"] == item["spatial"] == "unknown" for item in items.values()
+    )
+    unknown_ref = store.associate(
+        {"profile": "segformer", "raw_label": "chair"}, first.object_id, first.revision
+    )["observation_id"]
+    assert all(
+        item["category"] == "unknown"
+        for item in suggestions(catalog, store, observation_id=unknown_ref)[
+            "candidates"
+        ]
+    )
+    assert catalog.get(first.object_id) == first

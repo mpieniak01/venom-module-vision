@@ -17,6 +17,13 @@ from ..object_contracts import (
     SetPlacement,
     SplitObject,
 )
+from ..object_snapshot import (
+    MAX_SNAPSHOT_BYTES,
+    SnapshotEnvelope,
+    export_snapshot,
+    restore_snapshot,
+)
+from ..object_suggestions import suggestions
 from ..object_taxonomy import CATEGORIES, LABEL_MAPPINGS, MAPPING_VERSION
 from ..shared_space import SpaceError
 from .maps import _NO_STORE, _allow_mutation, _catalog
@@ -26,6 +33,7 @@ router = APIRouter(prefix="/objects")
 _MAX_BODY = 64 * 1024
 _NOT_FOUND = {
     "object_not_found",
+    "object_observation_not_found",
     "object_revision_not_found",
     "object_proposal_not_found",
     "map_not_found",
@@ -33,6 +41,7 @@ _NOT_FOUND = {
 }
 _CONFLICT = {
     "object_idempotency_conflict",
+    "object_snapshot_conflict",
     "object_revision_conflict",
     "object_state_conflict",
     "object_map_reference_mismatch",
@@ -51,6 +60,7 @@ _STORAGE = {
 }
 _INVALID = {
     "invalid_object_request",
+    "invalid_object_snapshot",
     "object_frame_mismatch",
     "object_layer_reference_invalid",
     "object_geometry_outside_grid",
@@ -80,6 +90,8 @@ def _call(action):
         code = str(exc)
         if code in _NOT_FOUND:
             status = 404
+        elif code == "object_payload_too_large":
+            status = 413
         elif code in _CONFLICT:
             status = 409
         elif code in _INVALID:
@@ -115,8 +127,7 @@ def _query(request, allowed):
     return values
 
 
-async def _mutate(request, response, model, method, *args):
-    _operator_only(request, response)
+async def _read_json(request, maximum):
     if (
         request.headers.get("content-type", "").split(";")[0].strip().lower()
         != "application/json"
@@ -124,9 +135,15 @@ async def _mutate(request, response, model, method, *args):
         raise HTTPException(415, "json_required", headers=_NO_STORE)
     body = bytearray()
     async for chunk in request.stream():
-        if len(body) + len(chunk) > _MAX_BODY:
+        if len(body) + len(chunk) > maximum:
             raise HTTPException(413, "object_payload_too_large", headers=_NO_STORE)
         body.extend(chunk)
+    return body
+
+
+async def _mutate(request, response, model, method, *args):
+    _operator_only(request, response)
+    body = await _read_json(request, _MAX_BODY)
 
     def write():
         _allow_mutation(f"object_{method}")
@@ -197,6 +214,37 @@ async def decide_proposal(proposal_id: str, request: Request, response: Response
     return await _mutate(
         request, response, DecideProposal, "decide_proposal", proposal_id
     )
+
+
+@router.get("/export")
+def export_catalog(request: Request, response: Response):
+    _operator_only(request, response)
+    return _call(lambda: export_snapshot(_object_catalog()))
+
+
+@router.post("/import")
+async def restore_catalog(request: Request, response: Response):
+    _operator_only(request, response)
+    body = await _read_json(request, MAX_SNAPSHOT_BYTES)
+
+    def write():
+        _allow_mutation("object_import")
+        return restore_snapshot(
+            _object_catalog(), SnapshotEnvelope.model_validate_json(body)
+        )
+
+    return await run_in_threadpool(_call, write)
+
+
+@router.get("/suggestions")
+def candidate_suggestions(request: Request, response: Response):
+    from .observations import _store
+
+    _operator_only(request, response)
+    values = _query(request, {"observation_id", "cursor", "limit"})
+    if "observation_id" not in values:
+        raise HTTPException(422, "invalid_object_request", headers=_NO_STORE)
+    return _call(lambda: suggestions(_object_catalog(), _store(), **values))
 
 
 @router.get("/{object_id}")

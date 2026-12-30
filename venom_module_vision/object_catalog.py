@@ -381,8 +381,11 @@ class ObjectCatalog:
             if map_id is not None and object_id is not None and map_id != object_id:
                 raise ObjectError("object_scope_mismatch")
 
-    def _placement(self, item: PlacementInput, record: ObjectRecord) -> Placement:
-        document = self._map(item.map)
+    def _placement(
+        self, item: PlacementInput, record: ObjectRecord, *, document=None
+    ) -> Placement:
+        if document is None:
+            document = self._map(item.map)
         self._scope(document, record)
         if (item.frame_id, item.unit, item.axes) != (
             document.frame.id,

@@ -175,6 +175,26 @@ class ObservationStore:
                 db, observation_id, old["object_id"], old["catalog_revision"], "revoked"
             )
 
+    def read_evidence(self, observation_id):
+        """Read a saved immutable observation without initializing a store."""
+        if not self.path.exists():
+            return None
+        with closing(
+            sqlite3.connect(
+                self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2
+            )
+        ) as db:
+            row = db.execute(
+                "SELECT evidence FROM observation WHERE observation_id=?",
+                (observation_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            evidence = json.loads(row[0])
+            if not isinstance(evidence, dict) or _identity(evidence) != observation_id:
+                raise sqlite3.DatabaseError("corrupt observation")
+            return evidence
+
     def history(self, object_id, limit):
         with closing(self._open()) as db:
             rows = db.execute(

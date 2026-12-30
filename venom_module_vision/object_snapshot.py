@@ -1,0 +1,312 @@
+"""Bounded additive transfer of catalogue history; maps remain independent."""
+
+from collections import defaultdict
+from functools import lru_cache
+from hashlib import sha256
+from typing import Literal
+
+from pydantic import Field
+
+from .map_catalog import MapRef
+from .object_annotations import annotation_on_layer
+from .object_catalog import ObjectCatalog, ObjectError, _decode
+from .object_contracts import HistoryEvent, ObjectRecord, Placement, Proposal
+from .sources import Contract
+from .spatial_map import Digest, canonical_json
+
+MAX_SNAPSHOT_BYTES = 16 * 1024 * 1024
+
+
+class Snapshot(Contract):
+    objects: list[ObjectRecord] = Field(max_length=10000)
+    events: list[HistoryEvent] = Field(max_length=50000)
+    proposals: list[Proposal] = Field(max_length=10000)
+
+    def digest(self):
+        return sha256(canonical_json(self.model_dump(mode="json"))).hexdigest()
+
+
+class SnapshotEnvelope(Contract):
+    schema_version: Literal[1]
+    sha256: Digest
+    catalog: Snapshot
+
+
+def _bounded_records(connection, query, model, limit, remaining):
+    records = []
+    for (raw,) in connection.execute(query):
+        remaining -= len(raw.encode("utf-8"))
+        if remaining < 0 or len(records) >= limit:
+            raise ObjectError("object_payload_too_large")
+        records.append(_decode(model, raw))
+    return records, remaining
+
+
+def export_snapshot(catalog):
+    with catalog._connection(write=False) as connection:
+        connection.execute("BEGIN")
+        objects, remaining = _bounded_records(
+            connection,
+            "SELECT record FROM objects ORDER BY id",
+            ObjectRecord,
+            10000,
+            MAX_SNAPSHOT_BYTES,
+        )
+        events, remaining = _bounded_records(
+            connection,
+            "SELECT event FROM history ORDER BY object_id,revision",
+            HistoryEvent,
+            50000,
+            remaining,
+        )
+        proposals, _ = _bounded_records(
+            connection,
+            "SELECT record FROM proposals ORDER BY id",
+            Proposal,
+            10000,
+            remaining,
+        )
+    payload = Snapshot(objects=objects, events=events, proposals=proposals)
+    result = SnapshotEnvelope(
+        schema_version=1, sha256=payload.digest(), catalog=payload
+    )
+    if len(canonical_json(result.model_dump(mode="json"))) > MAX_SNAPSHOT_BYTES:
+        raise ObjectError("object_payload_too_large")
+    return result
+
+
+def _require(condition):
+    if not condition:
+        raise ObjectError("invalid_object_snapshot")
+
+
+def _validate_events(snapshot):
+    objects = {item.object_id: item for item in snapshot.objects}
+    proposals = {item.proposal_id: item for item in snapshot.proposals}
+    _require(
+        len(objects) == len(snapshot.objects)
+        and len(proposals) == len(snapshot.proposals)
+    )
+    _require(len({item.display_id for item in objects.values()}) == len(objects))
+    events = defaultdict(list)
+    placement_owners = {}
+    for event in snapshot.events:
+        _require(event.object.object_id in objects)
+        events[event.object.object_id].append(event)
+    for object_id, record in objects.items():
+        history = sorted(events[object_id], key=lambda event: event.revision)
+        _require(len(history) == record.revision and bool(history))
+        _require(history[-1].object == record)
+        _require(history[0].action in ("create", "split", "proposal"))
+        seen_placements = {}
+        for revision, event in enumerate(history, start=1):
+            item = event.object
+            _require(event.revision == item.revision == revision)
+            _require(
+                item.created_ms == record.created_ms
+                and event.created_ms == item.updated_ms
+            )
+            _require(item.display_id == record.display_id == f"O-{object_id[:12]}")
+            _require((item.state == "merged") == (item.merged_into is not None))
+            _require(
+                item.merged_into is None
+                or (item.merged_into in objects and item.merged_into != object_id)
+            )
+            _require(
+                event.related_object_id is None
+                or (
+                    event.related_object_id in objects
+                    and event.related_object_id != object_id
+                )
+            )
+            _require(
+                revision == 1 or event.action not in ("create", "split", "proposal")
+            )
+            placement = item.current_placement
+            if placement:
+                _require(
+                    placement_owners.setdefault(placement.placement_id, object_id)
+                    == object_id
+                )
+                _require(
+                    placement.object_id == object_id
+                    and placement.object_revision <= revision
+                )
+                _require(
+                    placement.status
+                    == ("local" if placement.unit == "cell" else "pending")
+                )
+                if placement.placement_id in seen_placements:
+                    _require(seen_placements[placement.placement_id] == placement)
+                else:
+                    _require(
+                        placement.object_revision == revision
+                        and placement.created_ms == item.updated_ms
+                    )
+                    seen_placements[placement.placement_id] = placement
+                if placement.proposal_id:
+                    proposal = proposals.get(placement.proposal_id)
+                    _require(
+                        proposal is not None
+                        and proposal.object_id == object_id
+                        and proposal.status == "accepted"
+                    )
+                    _require(
+                        proposal.map == placement.map
+                        and proposal.layer_id == placement.source_layer_id
+                        and proposal.geometry == placement.geometry
+                    )
+                else:
+                    _require(placement.source_layer_id is None)
+        events[object_id] = history
+    for proposal in snapshot.proposals:
+        _require((proposal.status == "accepted") == (proposal.object_id is not None))
+        if proposal.object_id:
+            _require(proposal.object_id in objects)
+            first = events[proposal.object_id][0]
+            _require(
+                first.action == "proposal"
+                and first.object.current_placement is not None
+            )
+            _require(first.object.current_placement.proposal_id == proposal.proposal_id)
+    return events
+
+
+def _validate_proposal(catalog, proposal, document):
+    layer = next(
+        (layer for layer in document.layers if layer.layer_id == proposal.layer_id),
+        None,
+    )
+    _require(layer is not None and layer.status != "invalid")
+    source = next(
+        (
+            source
+            for source in document.sources
+            if source.source_id == layer.source_id
+            and source.revision == layer.source_revision
+        ),
+        None,
+    )
+    _require(source is not None and source.source_id == "quest")
+    profile = source.metadata.get("producer")
+    _require(profile in ("webxr-scene", "native-scene-poc", "unity-scene-fixture"))
+    if proposal.annotation:
+        _require(
+            profile == "webxr-scene" and proposal.annotation.layer_id == layer.layer_id
+        )
+        _require(
+            document.frame.unit == "m"
+            and annotation_on_layer(proposal.annotation.position, layer)
+        )
+    else:
+        _require(bool(layer.semantic))
+    original = catalog._make_proposal(
+        proposal.map, document, layer, profile, proposal.annotation
+    )
+    excluded = {"status", "object_id", "decision_reason"}
+    _require(
+        original.model_dump(exclude=excluded) == proposal.model_dump(exclude=excluded)
+    )
+
+
+def _existing_history(connection, object_id, history):
+    rows = connection.execute(
+        "SELECT event FROM history WHERE object_id=? ORDER BY revision", (object_id,)
+    )
+    _require(len(history) > 0)
+    existing = [_decode(HistoryEvent, raw) for (raw,) in rows]
+    if existing != history:
+        raise ObjectError("object_snapshot_conflict")
+    expected = [
+        event.object.current_placement
+        for event in history
+        if event.object.current_placement
+        and event.object.current_placement.object_revision == event.revision
+    ]
+    actual = [
+        _decode(Placement, raw)
+        for (raw,) in connection.execute(
+            "SELECT record FROM placements WHERE object_id=? ORDER BY revision",
+            (object_id,),
+        )
+    ]
+    if actual != expected:
+        raise ObjectError("object_snapshot_conflict")
+
+
+def restore_snapshot(catalog: ObjectCatalog, envelope: SnapshotEnvelope):
+    snapshot = envelope.catalog
+    _require(snapshot.digest() == envelope.sha256)
+    if len(canonical_json(envelope.model_dump(mode="json"))) > MAX_SNAPSHOT_BYTES:
+        raise ObjectError("object_payload_too_large")
+    events = _validate_events(snapshot)
+
+    # Revalidate every distinct placement and scope against exact current local map
+    # artifacts. Import does not create, activate, re-register or qualify a map.
+    @lru_cache(maxsize=2)
+    def map_document(map_id, revision, digest):
+        return catalog._map(MapRef(map_id=map_id, revision=revision, sha256=digest))
+
+    with catalog._connection(write=True) as connection:
+        checked = set()
+        for history in events.values():
+            for event in history:
+                item = event.object
+                placement = item.current_placement
+                if not placement:
+                    continue
+                key = (
+                    placement.placement_id,
+                    item.building_id,
+                    item.level_id,
+                    item.room_id,
+                )
+                if key not in checked:
+                    ref = placement.map
+                    catalog._placement(
+                        placement,
+                        item,
+                        document=map_document(ref.map_id, ref.revision, ref.sha256),
+                    )
+                    checked.add(key)
+        for proposal in snapshot.proposals:
+            ref = proposal.map
+            _validate_proposal(
+                catalog, proposal, map_document(ref.map_id, ref.revision, ref.sha256)
+            )
+        for item in snapshot.objects:
+            existing = connection.execute(
+                "SELECT record FROM objects WHERE id=? OR display_id=?",
+                (item.object_id, item.display_id),
+            ).fetchall()
+            history = events[item.object_id]
+            if existing:
+                if len(existing) != 1 or _decode(ObjectRecord, existing[0][0]) != item:
+                    raise ObjectError("object_snapshot_conflict")
+                _existing_history(connection, item.object_id, history)
+                continue
+            for event in history:
+                placement = event.object.current_placement
+                catalog._save(
+                    connection,
+                    event.object,
+                    event.action,
+                    event.reason,
+                    related_object_id=event.related_object_id,
+                    placement_changed=placement is not None
+                    and placement.object_revision == event.revision,
+                )
+        for proposal in snapshot.proposals:
+            row = connection.execute(
+                "SELECT record FROM proposals WHERE id=?", (proposal.proposal_id,)
+            ).fetchone()
+            if row:
+                if _decode(Proposal, row[0]) != proposal:
+                    raise ObjectError("object_snapshot_conflict")
+            else:
+                catalog._insert_proposal(connection, proposal)
+    return {
+        "objects": len(snapshot.objects),
+        "events": len(snapshot.events),
+        "proposals": len(snapshot.proposals),
+    }
