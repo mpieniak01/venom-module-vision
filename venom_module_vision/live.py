@@ -37,6 +37,20 @@ SIGNALS = (
     *(f"vision.{label}" for label in LABELS),
 )
 _views: dict[str, tuple[dict, asyncio.TimerHandle]] = {}
+_operator_quest: tuple[dict, float] | None = None
+
+
+def share_operator_quest(result: dict):
+    global _operator_quest
+    _operator_quest = (result, monotonic())
+
+
+def operator_quest():
+    global _operator_quest
+    if _operator_quest is None or monotonic() - _operator_quest[1] > VIEW_TTL:
+        _operator_quest = None
+        return None
+    return _operator_quest[0]
 
 
 @dataclass(frozen=True)

@@ -14,6 +14,8 @@ from .. import live
 from ..pipeline import Pipeline, StaleFrame
 from ..profiles import LiveProfiles, Selection
 from ..sources import MAX_BODY, Packet
+from ..usb_provider import provider as usb_provider
+from .maps import _operator_view
 from .maps import router as maps_router
 from .scans import router as scans_router
 from .spaces import router as spaces_router
@@ -133,6 +135,37 @@ async def view(request: Request, response: Response):
     return live.preview(request.headers.get("x-vision-view"))
 
 
+@router.get("/camera-previews")
+async def camera_previews(request: Request, response: Response):
+    """Read only the already running local RGB/IR and operator Quest streams."""
+    _operator_view(request, response)
+    frames = []
+    quest = live.operator_quest()
+    if quest is not None:
+        frames.append(quest)
+    key = usb_provider.preview_key()
+    if key is not None:
+        try:
+            frame = live.preview(key)
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                raise
+        else:
+            if frame.get("source_id") == "rgbd":
+                frames.append(frame)
+    return {"frames": frames}
+
+
+def _operator_quest(request: Request, response: Response, packet: Packet, key, token):
+    if packet.source_id != "quest" or key is not None or token is not None:
+        return False
+    try:
+        _operator_view(request, response)
+    except HTTPException:
+        return False
+    return True
+
+
 async def _analyze(request: Request, response: Response, stream: bool):
     started = monotonic()
     if not _slots.acquire(blocking=False):
@@ -173,6 +206,11 @@ async def _analyze(request: Request, response: Response, stream: bool):
                 if token is not None:
                     diagnostics.pop("object_states", None)
                 live.share(key, {**result, "diagnostics": diagnostics})
+            if stream and _operator_quest(request, response, packet, key, token):
+                diagnostics = result["diagnostics"].copy()
+                diagnostics.pop("object_memory_key", None)
+                diagnostics.pop("object_states", None)
+                live.share_operator_quest({**result, "diagnostics": diagnostics})
             if token is not None:
                 live.observe(result)
         return result

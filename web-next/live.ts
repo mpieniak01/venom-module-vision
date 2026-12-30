@@ -62,7 +62,7 @@ export function validFrame(frame: Frame) {
 
 export type Pair = { id: string; code: string };
 
-export function useLive(request: Transport["request"], pairs: Pair[], revision: number) {
+export function useLive(request: Transport["request"], pairs: Pair[], revision: number, automatic = false) {
   const [frames, setFrames] = useState<Sample[]>([]);
   const [missing, setMissing] = useState<string[]>([]);
   // Keep the cursor even after the corresponding image has expired.
@@ -152,6 +152,36 @@ export function useLive(request: Transport["request"], pairs: Pair[], revision: 
       }
     }
     pairs.forEach((pair) => void read(pair));
+    const passiveSources = ["quest", "rgbd"];
+    async function readActive() {
+      let delay = 2000;
+      try {
+        const result = await request<{ frames: Frame[] }>(api + "/camera-previews", {
+          cache: "no-store", redirect: "error",
+          signal: AbortSignal.any([abort.signal, AbortSignal.timeout(3500)]),
+        });
+        if (abort.signal.aborted) return;
+        if (!Array.isArray(result.frames)) throw Error("previews");
+        for (const source of passiveSources) {
+          const id = "operator-" + source;
+          const frame = result.frames.find(item => validFrame(item) && item.source_id === source);
+          if (frame) {
+            delay = 500;
+            const last = cursors.current.get(id);
+            if (last?.session !== frame.session_id || last.sequence < frame.sequence) {
+              cursors.current.set(id, { session: frame.session_id, sequence: frame.sequence, received: performance.now() });
+              add(id, frame);
+            }
+          }
+          else drop(id);
+        }
+      } catch {
+        if (!abort.signal.aborted) passiveSources.forEach(source => drop("operator-" + source));
+      } finally {
+        if (!abort.signal.aborted) timers.set("operator", setTimeout(() => void readActive(), delay));
+      }
+    }
+    if (automatic) void readActive();
     const expiry = setInterval(() => {
       const now = performance.now();
       setFrames((rows) =>
@@ -166,7 +196,7 @@ export function useLive(request: Transport["request"], pairs: Pair[], revision: 
       clearInterval(expiry);
       channel?.close();
     };
-  }, [pairs, request, revision]);
+  }, [pairs, request, revision, automatic]);
   function disconnect(id: string) {
     cursors.current.delete(id);
     setFrames((rows) => rows.filter((row) => row.id !== id));
