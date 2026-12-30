@@ -17,6 +17,8 @@ from ..sources import MAX_BODY, Packet
 from ..usb_provider import provider as usb_provider
 from .maps import _operator_view
 from .maps import router as maps_router
+from .observations import decorate
+from .observations import router as observations_router
 from .scans import router as scans_router
 from .spaces import router as spaces_router
 from .usb import router as usb_router
@@ -24,6 +26,7 @@ from .usb_calibration import router as usb_calibration_router
 
 router = APIRouter(prefix="/api/vision/v1", tags=["Vision"])
 router.include_router(maps_router)
+router.include_router(observations_router)
 router.include_router(scans_router)
 router.include_router(spaces_router)
 router.include_router(usb_router)
@@ -156,9 +159,7 @@ async def camera_previews(request: Request, response: Response):
     return {"frames": frames}
 
 
-def _operator_quest(request: Request, response: Response, packet: Packet, key, token):
-    if packet.source_id != "quest" or key is not None or token is not None:
-        return False
+def _operator_stream(request: Request, response: Response):
     try:
         _operator_view(request, response)
     except HTTPException:
@@ -194,6 +195,12 @@ async def _analyze(request: Request, response: Response, stream: bool):
         response.headers["Cache-Control"] = "no-store"
         channel = "trusted" if token is not None else "panel" if stream else "offline"
         result = await run_in_threadpool(pipeline.analyze, packet, channel)
+        epoch = result.pop("_observation_epoch", None)
+        operator_stream = (
+            stream and token is None and _operator_stream(request, response)
+        )
+        if operator_stream:
+            await run_in_threadpool(decorate, packet, result, epoch)
         if stream:
             if owner is not None:
                 result["analysis_location"] = owner
@@ -206,7 +213,7 @@ async def _analyze(request: Request, response: Response, stream: bool):
                 if token is not None:
                     diagnostics.pop("object_states", None)
                 live.share(key, {**result, "diagnostics": diagnostics})
-            if stream and _operator_quest(request, response, packet, key, token):
+            if operator_stream and packet.source_id == "quest" and key is None:
                 diagnostics = result["diagnostics"].copy()
                 diagnostics.pop("object_memory_key", None)
                 diagnostics.pop("object_states", None)

@@ -49,7 +49,7 @@ def read_report(stream: BinaryIO) -> dict:
         raise ValueError("invalid_usb_report")
     data = json.loads(_read(stream, size))
     if not isinstance(data, dict):
-        raise ValueError("invalid_usb_report")  # noqa: TRY004 - malformed wire data
+        raise ValueError("invalid_usb_report")
     return data
 
 
@@ -111,9 +111,21 @@ class Pair:
             first, second, cal = _rectify(alignment.rig)
             rgb = cv2.remap(rgb, *first, cv2.INTER_LINEAR)
             ir = cv2.remap(ir, *second, cv2.INTER_LINEAR)
-        return Capture(session, sequence, self.color_ms, profile).usb(
-            rgb, ir=ir, timestamps={"ir": self.ir_ms}, calibration=cal
+        fingerprint = self.device.split(":", 1)[0]
+        device_id = (
+            fingerprint
+            if len(fingerprint) == 64
+            and all(c in "0123456789abcdef" for c in fingerprint)
+            else None
         )
+        return Capture(
+            session,
+            sequence,
+            self.color_ms,
+            profile,
+            device_id=device_id,
+            transport_epoch=session,
+        ).usb(rgb, ir=ir, timestamps={"ir": self.ir_ms}, calibration=cal)
 
 
 class BridgeReport(Contract):
