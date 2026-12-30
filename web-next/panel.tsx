@@ -781,7 +781,7 @@ function LiveViews({
             <div className={styles.standby}>
               <Icon size={29} strokeWidth={1.5} />
               {id === "operator-rgbd" ? (
-                <strong>{t("cameraConnected")}</strong>
+                <strong>{t(usb.connected === true ? "cameraConnected" : usb.connected === false ? "cameraDisconnected" : "sourceUnavailable")}</strong>
               ) : recent.has(source.id) ? (
                 <>
                   <strong className={styles.received}>{t("received")}</strong>

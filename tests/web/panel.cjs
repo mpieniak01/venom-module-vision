@@ -367,9 +367,9 @@ async function run() {
         scans.push("loona");
         return route.fulfill({ json: { media: { id: loonaId, phase: robotsActive ? "connected" : "idle", frame_age_seconds: 0.1 } } });
       }
-      if (!origin && [base + "/api/v1/rider/camera/vision-preview", base + `/api/loona/v1/media/${loonaId}/stream.mjpg`].includes(req.url())) {
+      if (!origin && [base + "/api/v1/rider/camera/vision-preview", base + `/api/loona/v1/media/${loonaId}/stream.mjpg`].includes(new URL(req.url()).origin + new URL(req.url()).pathname)) {
         assert.equal(req.method(), "GET");
-        const rider = req.url().endsWith("/vision-preview");
+        const rider = new URL(req.url()).pathname.endsWith("/vision-preview");
         if (rider && failRiderSnapshot) return route.fulfill({ status: 503 });
         return route.fulfill({ contentType: "image/png", body: Buffer.from((rider ? img43 : img).split(",")[1], "base64") });
       }
@@ -535,7 +535,15 @@ async function run() {
       assert.equal(scans.length, discoveryCount, "no periodic device discovery");
       assert.equal(catalogChecks, statusCount, "no periodic catalog refresh");
       assert.equal(previewRequests.length, 1, "camera image stays attached");
-      assert(previewRequests[0].endsWith("?existing_only=true"));
+      assert.equal(new URL(previewRequests[0]).searchParams.get("existing_only"), "true");
+      await click("Odśwież kamery");
+      await page.waitForFunction(previous => {
+        const src = document.querySelector("[data-slot=xiaomi] img")?.src;
+        return !!src && src !== previous;
+      }, previewRequests[0]);
+      await page.getByRole("heading", { name: "Aktywne podglądy · 3" }).waitFor();
+      assert.equal(previewRequests.length, 2, "manual refresh reopens a completed native stream");
+      assert.notEqual(previewRequests[1], previewRequests[0]);
       // Different source aspect ratios, raw/analysis changes and signal loss
       // must preserve even the second row's position.
       await page.setViewportSize({ width: 1080, height: 960 });
@@ -683,15 +691,19 @@ async function run() {
       await page.waitForTimeout(300);
       assert.equal(usbStarts.filter(profile => profile === "preview").length, 0, "discovery never starts hardware");
       assert.equal(await page.getByLabel("Tylko dostępne").isChecked(), false);
-      assert(previewRequests.every(url => url.endsWith("?existing_only=true")));
+      assert(previewRequests.every(url => new URL(url).searchParams.get("existing_only") === "true"));
       passivePreviews = true;
       await page.getByRole("heading", { name: "Aktywne podglądy · 4" }).waitFor();
       await page.locator("[data-live=quest]").waitFor();
       await page.locator("[data-live=rgbd]").waitFor();
+      usbConnected = false;
+      await click("Odśwież kamery");
+      await page.waitForFunction(() => [...document.querySelectorAll("button")].some(button => button.textContent.includes("Odśwież kamery") && button.getAttribute("aria-busy") === "false"));
       passivePreviews = false;
       await page.locator("[data-live=rgbd]").waitFor({ state: "detached" });
-      assert.equal(await page.locator("[data-camera-column=operator-rgbd]").count(), 1, "shared slot survives a temporary gap");
-      usbConnected = false;
+      assert.equal(await page.locator("[data-camera-column=operator-rgbd]").count(), 1, "shared slot survives a temporary gap without local USB fallback");
+      assert.equal(await page.locator("[data-camera-column=operator-quest]").count(), 1, "remote shared slot survives a temporary gap");
+      await page.locator("[data-camera-column=operator-rgbd]").getByText("Kamera odłączona").waitFor();
       await page.getByLabel("Tylko dostępne").check();
       wifiConfigured = false;
       robotsActive = false;

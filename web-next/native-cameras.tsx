@@ -76,7 +76,12 @@ export function NativeImage({ camera, startCamera, analyze, report, hidden, name
   const { id, url, snapshot, source } = camera;
   useEffect(() => {
     const element = image.current;
-    if (!snapshot && element && !element.getAttribute("src")) element.src = url;
+    if (!snapshot && element) {
+      // Manual discovery refresh must also reopen a stream that ended without an error.
+      const address = new URL(url, globalThis.location.href);
+      address.searchParams.set("vision_refresh", String(revision));
+      element.src = address.href;
+    }
   }, [revision, snapshot, url]);
   useEffect(() => {
     if (!snapshot) return;
@@ -138,7 +143,7 @@ export function NativeImage({ camera, startCamera, analyze, report, hidden, name
 
   return (
     // eslint-disable-next-line @next/next/no-img-element -- same-origin live camera or bounded snapshot
-    <img ref={image} src={snapshot ? undefined : url} alt={name} style={hidden ? { display: "none" } : undefined}
+    <img ref={image} alt={name} style={hidden ? { display: "none" } : undefined}
       onLoad={() => report(id, { ready: true })}
       onError={() => { image.current?.removeAttribute("src"); report(id, { ready: false, frame: undefined }); }} />
   );

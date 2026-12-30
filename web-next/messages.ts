@@ -389,6 +389,7 @@ const messages = {
   idle: ["Brak danych w Vision", "No data in Vision", "Keine Daten in Vision"],
   usbWaitingPreview: ["Oczekiwanie na klatki RGB/IR", "Waiting for RGB/IR frames", "Warte auf RGB/IR-Bilder"],
   cameraConnected: ["Podłączona · brak obrazu", "Connected · no image", "Verbunden · kein Bild"],
+  cameraDisconnected: ["Kamera odłączona", "Camera disconnected", "Kamera getrennt"],
   recent: [
     "Źródła z klatkami przy sprawdzeniu",
     "Sources with frames at check",
