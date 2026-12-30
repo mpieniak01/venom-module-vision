@@ -3,6 +3,7 @@
 import sqlite3
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
@@ -218,13 +219,16 @@ def test_atomic_conflict_and_backup(catalog, tmp_path):
     assert results.count("object_revision_conflict") == 1
     assert catalog.get(first.object_id).revision == 2
     backup = tmp_path / "backup.sqlite3"
-    with sqlite3.connect(catalog.path) as source, sqlite3.connect(backup) as target:
+    with (
+        closing(sqlite3.connect(catalog.path)) as source,
+        closing(sqlite3.connect(backup)) as target,
+    ):
         source.backup(target)
     restored = ObjectCatalog(backup, catalog.maps)
     assert restored.get(first.object_id) == catalog.get(first.object_id)
     assert restored.history(first.object_id) == catalog.history(first.object_id)
     assert create(restored) == first
-    with sqlite3.connect(backup) as connection:
+    with closing(sqlite3.connect(backup)) as connection, connection:
         connection.execute("PRAGMA user_version=9")
     with pytest.raises(ObjectError, match="object_storage_version_unsupported"):
         restored.list()
