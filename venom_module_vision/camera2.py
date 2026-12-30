@@ -5,7 +5,7 @@ import numpy as np
 
 from .calibration import Camera, Rig, _stereo_maps
 from .frames import Frame
-from .sources import Camera2Lens, Camera2Pair
+from .sources import Camera2Lens, Camera2Pair, Packet
 
 
 def _rotation(lens: Camera2Lens):
@@ -45,6 +45,21 @@ def rig(pair: Camera2Pair, width: int, height: int) -> Rig:
         rotation=tuple(map(tuple, r)),
         translation_m=tuple(t),
     )
+
+
+def validate_profile(packet: Packet, frame: Frame, profile: str):
+    expected = int(profile.rsplit("_", 1)[1])
+    if frame.rgb.shape[:2] != (expected, expected):
+        raise ValueError("quest_profile_size_mismatch")
+    stereo = profile.startswith("stereo_")
+    if (
+        stereo != bool(packet.camera2)
+        or stereo != bool(packet.right)
+        or packet.calibration is not None
+    ):
+        raise ValueError("quest_profile_stream_mismatch")
+    if stereo:
+        rig(packet.camera2, expected, expected)
 
 
 def _quality(left, right):

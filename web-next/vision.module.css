@@ -381,6 +381,16 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.cameraState {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cameraState button {
+  min-height: 28px;
+  padding: 3px 8px;
+  font-size: 12px;
+}
 .panel .refreshCameras {
   background: #0c403c;
   border-color: #27988a;

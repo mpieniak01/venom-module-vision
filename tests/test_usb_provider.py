@@ -1,5 +1,6 @@
 """Mock WinRT process frames and exercise the operator lifecycle without hardware."""
 
+import asyncio
 import io
 import json
 import os
@@ -9,9 +10,11 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 from threading import Event
+from types import SimpleNamespace
 
 import pytest
-from fastapi import FastAPI, HTTPException
+from httpx import Headers
+from fastapi import FastAPI, HTTPException, WebSocketDisconnect
 from fastapi.testclient import TestClient
 from test_usb_ir import raw
 
@@ -455,6 +458,8 @@ def test_managed_usb_preview_is_independent_of_web_viewers(monkeypatch):
 
     monkeypatch.setattr(source, "_run", run)
     supervisor = usb.UsbPreviewSupervisor(source)
+    monkeypatch.setattr(supervisor, "watch_presence", lambda: None)
+    supervisor.watcher = usb.Thread(target=supervisor.watch_presence)
     supervisor.start()
     try:
         assert started.wait(1)
@@ -467,3 +472,176 @@ def test_managed_usb_preview_is_independent_of_web_viewers(monkeypatch):
         supervisor.thread.join(1)
         source.thread.join(1)
     assert not source.thread.is_alive()
+
+
+def test_preview_inventory_is_cached_and_reads_use_single_provider(monkeypatch):
+    manager = usb.UsbProvider()
+    supervisor = usb.UsbPreviewSupervisor(manager, enabled=False)
+    scans = []
+    present = True
+
+    def discover():
+        scans.append(present)
+        return present
+
+    monkeypatch.setattr(usb, "connected_rgb_ir", discover)
+    monkeypatch.setattr(api, "provider", manager)
+    monkeypatch.setattr(api, "_operator_only", lambda *_: None)
+    monkeypatch.setattr(api, "_allow_mutation", lambda *_: None)
+    app = FastAPI()
+    app.state.vision_usb_preview = supervisor
+    app.include_router(api.router)
+    with TestClient(app) as client:
+        route = "/usb-rgb-ir"
+        assert client.get(route + "/devices").json()["available"] is None
+        assert not scans
+        assert (
+            client.post(route + "/preview", json={"enabled": True}).status_code == 409
+        )
+        data = client.get(route + "/devices?refresh=true").json()
+        assert (
+            data["available"] is True
+            and data["enabled"] is False
+            and data["streaming"] is False
+        )
+        assert scans == [True]
+        assert (
+            client.post(route + "/preview", json={"enabled": "true"}).status_code == 422
+        )
+        assert (
+            client.post(route + "/preview", json={"enabled": True}).json()["enabled"]
+            is True
+        )
+        assert client.get(route + "/preview.jpg").status_code == 404
+        with manager.lock:
+            manager.state["state"] = "running"
+            manager._rgb_preview = (
+                b"shared-jpeg",
+                ("test", 1),
+                time.monotonic(),
+                (1600, 1200),
+            )
+        result = client.get(route + "/devices").json()
+        assert result["streaming"] is True and result["preview_rgb"]["width"] == 1600
+        assert client.get(route + "/preview.jpg").content == b"shared-jpeg"
+        assert client.get(route + "/preview.jpg").headers["cache-control"] == "no-store"
+        with manager.lock:
+            manager._rgb_preview = (
+                b"stale",
+                ("test", 1),
+                time.monotonic() - 3,
+                (1600, 1200),
+            )
+        assert client.get(route + "/devices").json()["streaming"] is False
+        assert client.get(route + "/preview.jpg").status_code == 404
+        assert client.get(route + "/preview.mjpg").status_code == 404
+        assert scans == [True]
+        with manager.lock:
+            manager.state["state"] = "idle"
+        assert (
+            client.post(route + "/preview", json={"enabled": False}).json()["enabled"]
+            is False
+        )
+        present = False
+        assert client.get(route + "/devices").json()["available"] is True
+        assert client.get(route + "/devices?refresh=true").json()["available"] is False
+        assert scans == [True, False]
+
+
+def test_device_sse_reports_transitions_only(monkeypatch):
+    event = {
+        "available": True,
+        "enabled": True,
+        "streaming": False,
+        "frame_age_seconds": 1,
+    }
+
+    class Supervisor:
+        def snapshot(self):
+            return event.copy()
+
+    sleeps = []
+
+    async def sleep(_):
+        sleeps.append(1)
+        event["frame_age_seconds"] += 1
+        if len(sleeps) == 3:
+            event["streaming"] = True
+
+    monkeypatch.setattr(api.asyncio, "sleep", sleep)
+
+    async def read():
+        generator = api._device_events(Supervisor())
+        assert (
+            json.loads((await anext(generator)).removeprefix("data: "))["streaming"]
+            is False
+        )
+        changed = json.loads((await anext(generator)).removeprefix("data: "))
+        assert changed["streaming"] is True and changed["frame_age_seconds"] == 4
+        assert len(sleeps) == 3
+        await generator.aclose()
+
+    asyncio.run(read())
+
+
+def test_device_websocket_operator_and_transitions(monkeypatch):
+    value = {
+        "available": True,
+        "enabled": False,
+        "streaming": False,
+        "frame_age_seconds": None,
+    }
+
+    def require_operator(request):
+        if request.client.host != "127.0.0.1":
+            raise HTTPException(403)
+
+    transport = SimpleNamespace(
+        is_localhost_request=lambda request: request.client.host == "127.0.0.1",
+        is_same_origin_request=lambda request: request.headers.get("origin")
+        == "http://localhost",
+        require_operator_request=require_operator,
+    )
+    monkeypatch.setitem(sys.modules, "venom_core.api.transport_access", transport)
+    app = FastAPI()
+    app.state.vision_usb_preview = SimpleNamespace(snapshot=lambda: value.copy())
+    app.include_router(api.router)
+    route = "ws://localhost/usb-rgb-ir/ws"
+    origin = {"origin": "http://localhost"}
+    with TestClient(
+        app, base_url="http://localhost", client=("127.0.0.1", 5001)
+    ) as client:
+        for headers in (
+            {},
+            {"origin": "http://malicious.test"},
+            {**origin, "sec-fetch-site": "cross-site"},
+            {**origin, "host": "malicious.test"},
+            {**origin, "authorization": "Bearer smx2_" + "a" * 43},
+            Headers(
+                [("origin", "http://localhost"), ("origin", "http://malicious.test")]
+            ),
+        ):
+            with (
+                pytest.raises(WebSocketDisconnect) as error,
+                client.websocket_connect(route, headers=headers),
+            ):
+                pytest.fail("Unauthorized websocket accepted")
+            assert error.value.code == 1008
+        with client.websocket_connect(route, headers=origin) as ws:
+            assert ws.receive_json() == value
+            value.update(enabled=True, streaming=True, frame_age_seconds=0.1)
+            assert ws.receive_json() == value
+            ws.send_text("stop")
+            with pytest.raises(WebSocketDisconnect) as error:
+                ws.receive_json()
+            assert error.value.code == 1008
+            assert value["enabled"] is True
+    with TestClient(
+        app, base_url="http://localhost", client=("192.0.2.1", 5001)
+    ) as client:
+        with (
+            pytest.raises(WebSocketDisconnect) as error,
+            client.websocket_connect(route, headers=origin),
+        ):
+            pytest.fail("Unauthorized network peer accepted")
+        assert error.value.code == 1008

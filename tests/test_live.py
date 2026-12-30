@@ -1,3 +1,5 @@
+import asyncio
+from contextlib import aclosing
 import time
 
 import numpy as np
@@ -30,6 +32,8 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setattr(routes, "pipeline", routes.Pipeline(device="cpu"))
     monkeypatch.setattr(live, "_views", {})
     monkeypatch.setattr(live, "_operator_quest", None)
+    monkeypatch.setattr(live, "_quest_public", None)
+    monkeypatch.setattr(live, "_quest_sessions", {})
     monkeypatch.setattr(routes, "_last_frame", {})
     monkeypatch.setattr(live, "_readings", {})
     monkeypatch.delenv("VISION_AUTOMATION_TOKEN", raising=False)
@@ -340,3 +344,193 @@ def test_public_taxonomy(client):
     assert {item["category_id"] for item in classes} <= {
         item["category_id"] for item in data["categories"]
     }
+
+
+QUEST = "/api/vision/v1/quest"
+
+
+def quest_headers(scope, profile="rgb_640", **extras):
+    return {"X-Vision-Quest-Scope": scope, "X-Vision-Quest-Profile": profile, **extras}
+
+
+@pytest.fixture
+def quest(client, monkeypatch):
+    from fastapi import HTTPException
+
+    def operator(request, response):
+        if request.headers.get("origin") != "https://venom.test":
+            raise HTTPException(403)
+
+    monkeypatch.setattr(routes, "_operator_view", operator)
+    monkeypatch.setattr(routes.usb_provider, "preview_key", lambda: None)
+    client.put(
+        "/api/vision/v1/live-profile", json={"source": "quest", "profile": "raw"}
+    )
+    return BODY | {
+        "source_id": "quest",
+        "rgb": encoded(np.full((640, 640, 3), 110, np.uint8), jpeg=True),
+    }
+
+
+def test_quest_local_and_private_scope(client, quest, monkeypatch):
+    origin = {"Origin": "https://venom.test"}
+    cap = client.get(QUEST + "/capabilities").json()
+    assert cap["version"] == 1 and "rgb_1280" in cap["profiles"]
+    assert client.post(QUEST + "/live", json=quest).status_code == 422
+    assert client.get(QUEST + "/status").status_code == 403
+    from starlette.websockets import WebSocketDisconnect
+
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect(QUEST + "/ws"):
+            pass
+    monkeypatch.setattr(
+        routes, "decorate", lambda *a: pytest.fail("private decoration")
+    )
+    local = client.post(
+        QUEST + "/live", headers=quest_headers("local", **origin), json=quest
+    )
+    assert local.is_success and local.json()["quest_scope"] == "local"
+    assert "object_memory_key" not in local.json()["diagnostics"]
+    assert (
+        client.post(
+            URL, json=quest | {"sequence": 2, "captured_ms": 2}, headers=origin
+        ).status_code
+        == 409
+    )
+    private = quest | {"session_id": "private"}
+    headers = quest_headers("private", **KEY, **origin)
+    assert (
+        client.post(
+            QUEST + "/live", json=private, headers=quest_headers("private")
+        ).status_code
+        == 422
+    )
+    assert client.post(QUEST + "/live", json=private, headers=headers).is_success
+    assert client.post(VIEW, headers=KEY).json()["session_id"] == "private"
+    assert client.get(QUEST + "/status", headers=origin).json()["reason"] == "unknown"
+    assert client.get("/api/vision/v1/camera-previews", headers=origin).json() == {
+        "frames": []
+    }
+    assert "quest" not in client.get("/api/vision/v1/status").json()["recent_sources"]
+    assert client.get(QUEST + "/preview.mjpg", headers=origin).status_code == 404
+    stop = {"session_id": "private", "scope": "private"}
+    wrong = {"X-Vision-View": "f" * 32}
+    assert client.post(QUEST + "/stop", headers=wrong, json=stop).status_code == 403
+    assert client.post(QUEST + "/stop", headers=KEY, json=stop).is_success
+    assert client.post(VIEW, headers=KEY).status_code == 404
+    assert (
+        client.post(
+            QUEST + "/live",
+            json=private | {"sequence": 2, "captured_ms": 2},
+            headers=headers,
+        ).status_code
+        == 409
+    )
+
+
+def test_quest_operator_preview_and_stop(client, quest):
+    origin = {"Origin": "https://venom.test"}
+    headers = quest_headers("operator", **origin)
+    assert (
+        client.post(
+            QUEST + "/live", headers=quest_headers("operator"), json=quest
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(QUEST + "/live", headers=headers | KEY, json=quest).status_code
+        == 422
+    )
+    with client.websocket_connect(QUEST + "/ws", headers=origin) as ws:
+        assert ws.receive_json()["reason"] == "unknown"
+        result = client.post(QUEST + "/live", headers=headers, json=quest)
+        assert result.is_success, result.text[:500]
+        state = client.get(QUEST + "/status", headers=origin).json()
+        assert state["streaming"] and state["available"] and state["enabled"]
+        state = ws.receive_json()
+        if state["reason"] == "starting":
+            state = ws.receive_json()
+        assert state["reason"] == "live"
+        assert (
+            client.get("/api/vision/v1/camera-previews", headers=origin).json()[
+                "frames"
+            ][0]["quest_scope"]
+            == "operator"
+        )
+        assert client.get(QUEST + "/preview.mjpg").status_code == 403
+
+        async def first_image():
+            async with aclosing(routes._quest_preview(quest["session_id"])) as stream:
+                return await anext(stream)
+
+        assert b"Content-Type: image/jpeg" in asyncio.run(first_image())
+        payload = {"session_id": quest["session_id"], "scope": "operator"}
+        assert client.post(QUEST + "/stop", json=payload).status_code == 403
+        assert client.post(QUEST + "/stop", headers=origin, json=payload).is_success
+        assert ws.receive_json()["reason"] == "stopped"
+    assert client.get(QUEST + "/status", headers=origin).json()["streaming"] is False
+    assert client.get(QUEST + "/preview.mjpg", headers=origin).status_code == 404
+    assert client.get("/api/vision/v1/camera-previews", headers=origin).json() == {
+        "frames": []
+    }
+    assert (
+        client.post(
+            QUEST + "/live",
+            headers=headers,
+            json=quest | {"sequence": 2, "captured_ms": 2},
+        ).status_code
+        == 409
+    )
+
+
+def test_quest_profiles_and_late_frame(client, quest):
+    from venom_module_vision.sources import Packet
+
+    wrong_size = client.post(
+        QUEST + "/live", headers=quest_headers("local", "rgb_1280"), json=quest
+    )
+    assert (
+        wrong_size.status_code == 422
+        and wrong_size.json()["detail"] == "quest_profile_size_mismatch"
+    )
+    wrong_pair = client.post(
+        QUEST + "/live",
+        headers=quest_headers("local", "stereo_640"),
+        json=quest | {"session_id": "pair"},
+    )
+    assert (
+        wrong_pair.status_code == 422
+        and wrong_pair.json()["detail"] == "quest_profile_stream_mismatch"
+    )
+    full = quest | {
+        "session_id": "full",
+        "rgb": encoded(np.full((1280, 1280, 3), 110, np.uint8), jpeg=True),
+    }
+    response = client.post(
+        QUEST + "/live", headers=quest_headers("local", "rgb_1280"), json=full
+    )
+    assert (
+        response.is_success
+        and response.json()["width"] == response.json()["height"] == 1280
+    )
+    packet = Packet.model_validate(quest | {"session_id": "pending"})
+    value = live.begin_quest(packet, "operator", "rgb_640", None)
+    live.stop_quest(packet.session_id, "operator", None)
+    live.finish_quest(value, {"session_id": packet.session_id, "sequence": 1})
+    assert live.operator_quest() is None
+
+
+def test_quest_expired_and_rejected_legacy_result(client, quest, monkeypatch):
+    origin = {"Origin": "https://venom.test"}
+    assert client.post(
+        QUEST + "/live", headers=quest_headers("operator", **origin), json=quest
+    ).is_success
+    now = live._quest_public[1]
+    monkeypatch.setattr(live, "monotonic", lambda: now + live.VIEW_TTL + 1)
+    state = client.get(QUEST + "/status", headers=origin).json()
+    assert state["reason"] == "frame_expired" and not state["streaming"]
+    assert state["available"] is None and state["enabled"] is None
+    live.stop_quest(quest["session_id"], "operator", None)
+    live.share_operator_quest({"session_id": quest["session_id"], "sequence": 2})
+    assert live.operator_quest() is None
+    assert live.quest_status()["reason"] == "stopped"

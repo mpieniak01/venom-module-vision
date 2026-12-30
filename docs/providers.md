@@ -26,8 +26,19 @@ The test suite substitutes both the camera and local HTTP transport. It exercise
 
 ## Xiaomi through Smart Life
 
-Choose the configured camera entity in Smart Life. With live preview enabled for that entity, supply its identifier, for example `python -m scripts.provider xiaomi --entity switch.cam --frames 8`. Replace the example ID with the camera's actual ID. The provider reads the local Smart Life JPEG stream. It sends no PTZ commands. Use the panel to select a tracking target and stop following.
+Smart Life is the owner of the configured Xiaomi camera and its shared producer. Both panels consume the existing preview and provider status. Switch camera power from either panel. For a CLI reader, choose the configured camera entity in Smart Life and supply its identifier, for example `python -m scripts.provider xiaomi --entity switch.cam --frames 8`. Replace the example ID with the camera's actual ID. The provider reads the local Smart Life JPEG stream. It sends no PTZ commands. Use the panel to select a tracking target and stop following.
 
 Add `--automation` to a trusted local provider to allow Smart Life rules to use these readings. The provider sends the private credential only on the Vision POST. In **Smart Life → Automations**, choose a state change, a Vision source, the signal and the target value, then select an existing scene. Save disabled and simulate the rule before enabling it. An automation needs a running provider for that source. Each source ID should have only one trusted publisher.
 
 A detection needs a score of at least 0.60. Each signal needs two consecutive consistent frames from the same session and expires after 2.5 seconds. Unknown or missing observations do not mean absence. Use a boolean for presence, motion or individual categories. Use an integer from 0 to 64 for the object count. Semantic profiles expose chair, door, table, bottle, plant, sofa, car, bicycle, monitor, television, cabinet, curtain, lamp and animal. HOG leaves these category signals unavailable. Browser previews and the native Quest app do not carry the secret. No cameras or rules start when a user opens the Vision tab.
+
+
+## Native Quest camera
+
+The native client negotiates `GET /api/vision/v1/quest/capabilities` before capture. Protocol version 1 advertises `local`, `private`, and `operator` scopes, `stereo_640`, `stereo_1280`, `rgb_640`, and `rgb_1280` profiles, and the 12 MiB JSON limit. Submit to `POST /api/vision/v1/quest/live` with both `X-Vision-Quest-Scope` and `X-Vision-Quest-Profile`. The response echoes `quest_scope` and `quest_profile`. Each scope or capture profile change starts a new session. Stereo packets contain equal-sized 640² or 1280² images with Camera2 calibration and both exposure timestamps. RGB packets omit the stereo fields. Returned image coordinates retain the decoded image size.
+
+- `local` returns analysis to the sender without sharing, observation history or automation signals.
+- `private` requires `X-Vision-View` with a 32-character hexadecimal key. A viewer with the same key can read the fresh result through `POST /api/vision/v1/view`. Private sessions never appear in operator status or aggregated previews.
+- `operator` requires existing Venom operator transport authorization. The current frame can appear in the operator-only Vision and Smart Life panels through cached `/camera-previews` or `/quest/preview.mjpg`. The operator `/quest/status` or `/quest/ws` reports availability, enablement, streaming, frame age in seconds and a reason. No ADB device discovery is performed. Without current evidence the status becomes unknown.
+
+Use `POST /api/vision/v1/quest/stop` with `session_id` and `scope` and the matching authorization or private key. STOP invalidates the corresponding preview and pending publication. Closed session identifiers are retained for 15 minutes. A shared frame expires 2.5 seconds after receipt even if the headset disconnects without STOP. The old `/live` route retains its original packet and view-key compatibility. New senders use `/quest/live` so an older API cannot accidentally accept an explicitly scoped packet as a legacy public preview.

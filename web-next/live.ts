@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type Frame, type Transport } from "./stream";
+import { useCameraStatus } from "./camera-status";
 
 type Sample = { id: string; frame: Frame; received: number };
 const lifetime = 2200;
@@ -62,9 +63,35 @@ export function validFrame(frame: Frame) {
 
 export type Pair = { id: string; code: string };
 
-export function useLive(request: Transport["request"], pairs: Pair[], revision: number, automatic = false) {
+export type QuestStatus = {
+  version: 1;
+  source_id: "quest";
+  available: boolean | null;
+  enabled: boolean | null;
+  streaming: boolean;
+  frame_age_seconds: number | null;
+  reason: "unknown" | "starting" | "live" | "stopped" | "frame_expired";
+  session_id: string | null;
+};
+
+export function useLive(request: Transport["request"], pairs: Pair[], revision: number, automatic = false, withQuest = true) {
   const [frames, setFrames] = useState<Sample[]>([]);
   const [missing, setMissing] = useState<string[]>([]);
+  const [questStatus, setQuestStatus] = useState<QuestStatus>();
+  const questState = useRef<QuestStatus | undefined>(undefined);
+  const updateQuest = useCallback((state: QuestStatus) => {
+    if (state?.source_id !== "quest" || state.version !== 1 || typeof state.streaming !== "boolean") return;
+    questState.current = state;
+    setQuestStatus(state);
+    setFrames(rows => rows.some(row => row.id === "operator-quest" && (!state.streaming || row.frame.session_id !== state.session_id))
+      ? rows.filter(row => row.id !== "operator-quest" || (state.streaming && row.frame.session_id === state.session_id)) : rows);
+  }, []);
+  const legacyQuest = useCallback(() => {
+    if (!questState.current) return;
+    questState.current = undefined;
+    setQuestStatus(undefined);
+  }, []);
+  useCameraStatus(request, api + "/quest/ws", api + "/quest/status", updateQuest, automatic && withQuest, legacyQuest);
   // Keep the cursor even after the corresponding image has expired.
   const cursors = useRef(
     new Map<string, { session: string; sequence: number; received: number }>(),
@@ -152,10 +179,11 @@ export function useLive(request: Transport["request"], pairs: Pair[], revision: 
       }
     }
     pairs.forEach((pair) => void read(pair));
-    const passiveSources = ["quest", "rgbd"];
+    const passiveSources = withQuest ? ["quest", "rgbd"] : ["rgbd"];
     async function readActive() {
       let delay = 2000;
       try {
+        if (document.visibilityState !== "visible") return;
         const result = await request<{ frames: Frame[] }>(api + "/camera-previews", {
           cache: "no-store", redirect: "error",
           signal: AbortSignal.any([abort.signal, AbortSignal.timeout(3500)]),
@@ -166,6 +194,9 @@ export function useLive(request: Transport["request"], pairs: Pair[], revision: 
           const id = "operator-" + source;
           const frame = result.frames.find(item => validFrame(item) && item.source_id === source);
           if (frame) {
+            // A STOP/session change may arrive while the cached GET is in flight.
+            const status = questState.current;
+            if (source === "quest" && status && (!status.streaming || frame.session_id !== status.session_id)) continue;
             delay = 500;
             const last = cursors.current.get(id);
             if (last?.session !== frame.session_id || last.sequence < frame.sequence) {
@@ -197,11 +228,11 @@ export function useLive(request: Transport["request"], pairs: Pair[], revision: 
       clearInterval(expiry);
       channel?.close();
     };
-  }, [pairs, request, revision, automatic]);
+  }, [pairs, request, revision, automatic, withQuest]);
   function disconnect(id: string) {
     cursors.current.delete(id);
     setFrames((rows) => rows.filter((row) => row.id !== id));
     setMissing((ids) => ids.filter((item) => item !== id));
   }
-  return { frames, missing, disconnect };
+  return { frames, missing, disconnect, questStatus };
 }

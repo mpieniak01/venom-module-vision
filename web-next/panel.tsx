@@ -101,6 +101,8 @@ function depthLabel(frame: Pick<Frame, "depth_kind">, t: Translate) {
 
 type LivePreview = {
   nativeImage?: React.ReactNode;
+  nativeReady?: boolean;
+  preferNativeRgb?: boolean;
   standby?: React.ReactNode;
   enlarge: React.ReactNode;
   details: React.ReactNode;
@@ -114,6 +116,7 @@ function Viewer({
   const [layer, setLayer] = useState<Layer>("rgb");
   const [boxes, setBoxes] = useState(true);
   const active = frame?.images[layer] ? layer : "rgb";
+  const showNative = live?.nativeReady && (!frame || (live.preferNativeRgb && active === "rgb" && frame.profile === "raw"));
   const controls = frame && (
     <div role="group" aria-label={t("layers")} className={styles.layers}>
       {layers
@@ -170,8 +173,8 @@ function Viewer({
     return (
       <>
         <div className={`${styles.scene} ${styles.liveScene}`} data-preview-viewport>
-          {live.nativeImage}
-          {picture}
+          {live.nativeImage && <div className={styles.nativeImage} hidden={!showNative}>{live.nativeImage}</div>}
+          {!showNative && picture}
           {live.standby}
         </div>
         <div className={styles.liveDetails}>
@@ -508,8 +511,10 @@ function LiveViews({
   const [revision, setRevision] = useState(0);
   const [previews, setPreviews] = useState<Record<string, PreviewState>>({});
   const [seenShared, setSeenShared] = useState<string[]>([]);
+  const [powerBusy, setPowerBusy] = useState("");
+  const [powerError, setPowerError] = useState("");
   const discovery = useNativeCameras(request, revision);
-  const { frames, missing, disconnect } = useLive(request, pairs, 0, true);
+  const { frames, missing, disconnect, questStatus } = useLive(request, pairs, 0, true);
   const usb = useUsbPreview(request, revision);
   useEffect(() => {
     const shared = frames.filter(item => item.id.startsWith("operator-")).map(item => item.id);
@@ -523,8 +528,8 @@ function LiveViews({
     });
   }, []);
   useEffect(() => {
-    const active = new Set(discovery.cameras.map(camera => camera.id));
-    setPreviews(previous => Object.fromEntries(Object.entries(previous).filter(([id]) => active.has(id))));
+    const active = new Set([...discovery.cameras.map(camera => camera.id), "operator-rgbd"]);
+    setPreviews(previous => Object.keys(previous).every(id => active.has(id)) ? previous : Object.fromEntries(Object.entries(previous).filter(([id]) => active.has(id))));
   }, [discovery.cameras]);
   const sources = catalog.sources.filter((source) => source.id !== "recording");
   const recent = new Set(catalog.recent_sources ?? []);
@@ -538,20 +543,31 @@ function LiveViews({
   });
   type Slot = { source: Source; frame?: Frame; id: string; native?: NativeCamera; shared?: boolean; ready?: boolean };
   const consumed = new Set<string>();
-  const nativeSlots: Slot[] = discovery.cameras.flatMap(native => {
+  const nativeCameras: NativeCamera[] = [...discovery.cameras.filter(camera => !onlyLive || camera.available === true || camera.streaming)];
+  if (usb.available === true || usb.streaming || (!onlyLive && usb.available === false && !feeds.some(feed => feed.source.id === "rgbd" && feed.id !== "operator-rgbd"))) {
+    nativeCameras.push({ id: "operator-rgbd", source: "rgbd", name: "USB RGB / IR", url: api + "/usb-rgb-ir/preview.mjpg",
+      available: usb.available, enabled: usb.enabled, streaming: usb.streaming });
+  }
+  const nativeSlots: Slot[] = nativeCameras.flatMap(native => {
     const source = sources.find(item => item.id === native.source);
     if (!source) return [];
     const preview = previews[native.id];
     const single = discovery.cameras.filter(camera => camera.source === native.source).length === 1;
-    const shared = single ? feeds.find(feed => feed.source.id === native.source && feed.id.startsWith("tab-")) : undefined;
+    const shared = native.source === "rgbd" ? feeds.find(feed => feed.id === "operator-rgbd")
+      : single ? feeds.find(feed => feed.source.id === native.source && feed.id.startsWith("tab-")) : undefined;
     if (shared) consumed.add(shared.id);
-    if (preview?.ready || shared) recent.add(source.id);
-    return [{ source, id: native.id, native, ready: preview?.ready, frame: shared?.frame ?? preview?.frame, shared: !!shared }];
+    const ready = native.streaming && preview?.ready;
+    if (ready || shared) recent.add(source.id);
+    return [{ source, id: native.id, native, ready, frame: shared?.frame ?? (native.streaming ? preview?.frame : undefined), shared: !!shared }];
   });
   const displayedFeeds: Slot[] = [...nativeSlots, ...feeds.filter(feed => !consumed.has(feed.id))];
+  const questSource = sources.find(item => item.id === "quest");
+  if (questSource && questStatus && (questStatus.available === true || (!onlyLive && !displayedFeeds.some(row => row.source.id === "quest"))) && !displayedFeeds.some(row => row.id === "operator-quest")) {
+    displayedFeeds.push({ source: questSource, id: "operator-quest" });
+  }
   const knownShared = seenShared.flatMap(id => {
     const source = sources.find(item => id === "operator-" + item.id);
-    return source && !displayedFeeds.some(row => row.source.id === source.id) ? [{ source, id }] : [];
+    return source && !(source.id === "quest" && questStatus && questStatus.available !== true && onlyLive) && !displayedFeeds.some(row => row.source.id === source.id) ? [{ source, id }] : [];
   });
 
   const models = catalog.models.filter(
@@ -618,19 +634,16 @@ function LiveViews({
       </label>
     );
   }
-  const localUsb = sources.find(item => item.id === "rgbd" && usb.connected === true);
   const sharedSlots: Slot[] = [
-    ...displayedFeeds.filter(row => row.id.startsWith("operator-")),
+    ...displayedFeeds.filter(row => !row.native && row.id.startsWith("operator-")),
     ...knownShared,
-    ...(localUsb && ![...displayedFeeds, ...knownShared].some(row => row.id === "operator-rgbd") ? [{ source: localUsb, id: "operator-rgbd" }] : []),
   ].sort((a, b) => a.id.localeCompare(b.id));
   const allSlots: Slot[] = [
     ...nativeSlots,
     ...sharedSlots,
     ...displayedFeeds.filter(row => !row.native && !row.id.startsWith("operator-")),
     ...sources
-      .filter((item) => !onlyLive || recent.has(item.id))
-      .filter((item) => item !== localUsb)
+      .filter((item) => !onlyLive || (item.id !== "quest" || questStatus === undefined || questStatus.available === true) && recent.has(item.id))
       .filter((item) => ![...displayedFeeds, ...knownShared].some((row) => row.source.id === item.id))
       .map((source) => ({
         source,
@@ -644,6 +657,16 @@ function LiveViews({
       ...previous,
       [id]: { view, open: !(previous[id]?.open && previous[id].view === view) },
     }));
+  }
+
+  async function togglePower(camera: NativeCamera) {
+    setPowerBusy(camera.id);
+    setPowerError("");
+    try {
+      if (camera.source === "rgbd") await usb.setEnabled(!camera.enabled);
+      else await discovery.setEnabled(camera, !camera.enabled);
+    } catch { setPowerError(camera.id); }
+    finally { setPowerBusy(""); }
   }
 
   function refreshCameras() {
@@ -756,32 +779,38 @@ function LiveViews({
           const href = routes[source.id];
           const same = allSlots.filter((feed) => feed.source.id === source.id);
           const cameraName = id === "operator-rgbd"
-            ? "USB RGB / IR" : source.name;
+            ? "USB RGB / IR" : native?.name ?? source.name;
           const name = cameraName + (same.length > 1 ? " · " + (same.findIndex(feed => feed.id === id) + 1) : "");
           const live = !!frame || !!ready;
           const hidden = !!selected && selected.id !== id;
           const detail = cameraDetails[id];
           const detailId = `vision-details-${id}`;
           const state = discovery.states[source.id as keyof typeof discovery.states];
-          const nativeImage = native && (
-            <div className={styles.nativeImage} style={frame || !ready ? { display: "none" } : undefined}>
-              <NativeImage
-                key={id}
-                revision={revision}
-                camera={native}
-                startCamera={startCamera}
-                analyze={!shared}
-                report={report}
-                name={source.name}
-                hidden={!!frame}
-              />
-            </div>
+          const quest = id === "operator-quest" || id === "idle-quest" ? questStatus : undefined;
+          const nativeImage = native?.streaming && (
+            <NativeImage
+              key={id}
+              revision={revision}
+              camera={native}
+              startCamera={startCamera}
+              analyze={!shared && native.source !== "rgbd"}
+              report={report}
+              name={name}
+              hidden={false}
+            />
           );
+          const powerControl = native && (native.source === "rgbd" || native.powerEntity) && native.enabled !== null;
+          const powerLabel = t(native?.enabled ? "disableCamera" : "enableCamera");
           const standby = !live && (
             <div className={styles.standby}>
               <Icon size={29} strokeWidth={1.5} />
-              {id === "operator-rgbd" ? (
-                <strong>{t(usb.connected === true ? "cameraConnected" : usb.connected === false ? "cameraDisconnected" : "sourceUnavailable")}</strong>
+              {native ? (
+                <strong>{t(native.available !== true ? (native.available === false ? "cameraDisconnected" : "sourceUnavailable")
+                  : native.enabled === false ? "cameraDisabled" : native.streaming ? "noSignal" : "cameraEnabledNoFrame")}</strong>
+              ) : quest ? (
+                <strong>{t(quest.reason === "frame_expired" ? "cameraFrameExpired" : quest.available === null ? "cameraUnknown" : quest.available === false ? "sourceUnavailable" : quest.enabled === false ? "cameraDisabled" : "cameraEnabledNoFrame")}</strong>
+              ) : id === "operator-rgbd" ? (
+                <strong>{t(usb.available === true ? "cameraConnected" : usb.available === false ? "cameraDisconnected" : "sourceUnavailable")}</strong>
               ) : recent.has(source.id) ? (
                 <>
                   <strong className={styles.received}>{t("received")}</strong>
@@ -790,6 +819,7 @@ function LiveViews({
               ) : (
                 <strong>{t(native ? (previews[id] ? "noSignal" : "loading") : state === "unavailable" ? "sourceUnavailable" : "idle")}</strong>
               )}
+              {powerError === id && <small role="alert">{t("cameraPowerError")}</small>}
               {source.id === "quest" && <small>{t("headset")}</small>}
               {["usb", "rgbd", "rtsp"].includes(source.id) && id !== "operator-rgbd" && (
                 <small>{t("provider")}</small>
@@ -826,6 +856,8 @@ function LiveViews({
                 data-slot={hidden ? undefined : source.id}
                 data-device={frame?.frame_ref?.device_id}
                 data-effective={frame?.profile}
+                data-available={native?.available ?? quest?.available ?? undefined}
+                data-enabled={native?.enabled ?? quest?.enabled ?? undefined}
                 data-live={!hidden && live ? source.id : undefined}
               >
                 <header>
@@ -833,15 +865,17 @@ function LiveViews({
                     <Icon size={18} />
                     <span title={name}>{name}</span>
                   </h2>
-                  <span
-                    className={styles.onAir}
-                    style={live ? undefined : { visibility: "hidden" }}
-                    aria-hidden={!live}
-                  >
-                    {t("live")}
-                  </span>
+                  <div className={styles.cameraState}>
+                    <span className={styles.onAir} style={live ? undefined : { visibility: "hidden" }} aria-hidden={!live}>
+                      {t("live")}
+                    </span>
+                    {powerControl && <button type="button" data-camera-power aria-label={`${powerLabel} · ${name}`}
+                      disabled={!!powerBusy || (!native.enabled && native.available !== true)}
+                      title={powerError === id ? t("cameraPowerError") : undefined}
+                      onClick={() => void togglePower(native)}>{powerLabel}</button>}
+                  </div>
                 </header>
-                <Viewer frame={frame} t={t} live={{ nativeImage, standby, details, enlarge: (
+                <Viewer frame={frame} t={t} live={{ nativeImage, nativeReady: !!ready, preferNativeRgb: native?.source === "rgbd", standby, details, enlarge: (
                   <button type="button" disabled={!live && selected?.id !== id} onClick={() => setFocus(selected ? "" : id)}>
                     {t(selected ? "restore" : "enlarge")}
                   </button>

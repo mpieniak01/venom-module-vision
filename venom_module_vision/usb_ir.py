@@ -31,6 +31,7 @@ CaptureStatus = Literal[
 ]
 GRID = (7, 6)
 SIZE = (640, 480)
+RGB_PREVIEW_SIZE = (1600, 1200)
 POSES = 10
 
 
@@ -54,7 +55,7 @@ def read_report(stream: BinaryIO) -> dict:
     return data
 
 
-def _frame(stream: BinaryIO, color: bool):
+def _read_frame(stream: BinaryIO, color: bool):
     w, h, t, length = FRAME.unpack(_read(stream, FRAME.size))
     expected = w * h * 3 // 2 if color else w * h
     if not (
@@ -69,6 +70,11 @@ def _frame(stream: BinaryIO, color: bool):
     image = np.frombuffer(_read(stream, length), np.uint8).reshape(-1, w)
     if color:
         image = cv2.cvtColor(image, cv2.COLOR_YUV2RGB_NV12)
+    return t, image, (w, h)
+
+
+def _fit_pair_frame(image):
+    h, w = image.shape[:2]
     factor = min(SIZE[0] / w, SIZE[1] / h)
     width, height = round(w * factor), round(h * factor)
     dx, dy = (SIZE[0] - width) // 2, (SIZE[1] - height) // 2
@@ -81,7 +87,39 @@ def _frame(stream: BinaryIO, color: bool):
         SIZE[0] - width - dx,
         cv2.BORDER_CONSTANT,
     )
-    return t, canvas, (w, h)
+    return canvas
+
+
+@dataclass(frozen=True)
+class ColorFrame:
+    timestamp_ms: float
+    image: np.ndarray
+
+    @property
+    def size(self):
+        height, width = self.image.shape[:2]
+        return width, height
+
+    @classmethod
+    def read(cls, stream: BinaryIO):
+        stamp, image, _ = _read_frame(stream, True)
+        return cls(stamp, image)
+
+    def preview_jpeg(self):
+        width, height = self.size
+        scale = min(1.0, RGB_PREVIEW_SIZE[0] / width, RGB_PREVIEW_SIZE[1] / height)
+        image = self.image
+        if scale < 1:
+            width, height = round(width * scale), round(height * scale)
+            image = cv2.resize(image, (width, height), interpolation=cv2.INTER_AREA)
+        encoded, jpeg = cv2.imencode(
+            ".jpg",
+            cv2.cvtColor(image, cv2.COLOR_RGB2BGR),
+            [cv2.IMWRITE_JPEG_QUALITY, 90],
+        )
+        if not encoded:
+            raise ValueError("invalid_usb_preview")
+        return jpeg.tobytes(), (width, height)
 
 
 @dataclass(frozen=True)
@@ -96,12 +134,26 @@ class Pair:
 
     @classmethod
     def read(cls, stream: BinaryIO, fingerprint: str):
-        ts, color, rgb_size = _frame(stream, True)
-        ir_ts, infrared, ir_size = _frame(stream, False)
-        if abs(ts - ir_ts) > MAX_SKEW_MS:
+        pair, _ = cls.read_with_color(stream, fingerprint)
+        return pair
+
+    @classmethod
+    def read_with_color(cls, stream: BinaryIO, fingerprint: str):
+        color = ColorFrame.read(stream)
+        ir_ts, infrared, ir_size = _read_frame(stream, False)
+        if abs(color.timestamp_ms - ir_ts) > MAX_SKEW_MS:
             raise ValueError("unsynchronized_streams")
-        key = f"{fingerprint}:{rgb_size}:{ir_size}"
-        return cls(color, infrared, ts, ir_ts, key, rgb_size, ir_size)
+        key = f"{fingerprint}:{color.size}:{ir_size}"
+        pair = cls(
+            _fit_pair_frame(color.image),
+            _fit_pair_frame(infrared),
+            color.timestamp_ms,
+            ir_ts,
+            key,
+            color.size,
+            ir_size,
+        )
+        return pair, color
 
     def packet(self, session, sequence, profile, alignment=None):
         cal = None
@@ -132,9 +184,12 @@ class Pair:
 class BridgeReport(Contract):
     status: CaptureStatus
     skew_ms: float | None = Field(default=None, ge=0, le=60_000)
+    rgb_preview: bool = False
 
     @model_validator(mode="after")
     def check_skew(self):
+        if self.rgb_preview and self.status not in ("rgb_only", "pair_skew"):
+            raise ValueError("invalid_usb_preview")
         if self.status == "pair_valid":
             if self.skew_ms is None or self.skew_ms > MAX_SKEW_MS:
                 raise ValueError("invalid_usb_skew")
@@ -150,17 +205,19 @@ class BridgeReport(Contract):
 class Sample:
     report: BridgeReport
     pair: Pair | None = None
+    rgb: ColorFrame | None = None
 
     @classmethod
     def read(cls, stream: BinaryIO, fingerprint: str):
         report = BridgeReport.model_validate(read_report(stream))
         if report.status != "pair_valid":
-            return cls(report)
-        pair = Pair.read(stream, fingerprint)
+            color = ColorFrame.read(stream) if report.rgb_preview else None
+            return cls(report, rgb=color)
+        pair, color = Pair.read_with_color(stream, fingerprint)
         skew = abs(pair.color_ms - pair.ir_ms)
         if report.skew_ms is None or abs(report.skew_ms - skew) > 0.01:
             raise ValueError("invalid_usb_skew")
-        return cls(report, pair)
+        return cls(report, pair, color)
 
 
 class Alignment(Contract):

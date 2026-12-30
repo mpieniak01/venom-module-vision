@@ -389,6 +389,11 @@ const messages = {
   idle: ["Brak danych w Vision", "No data in Vision", "Keine Daten in Vision"],
   usbWaitingPreview: ["Oczekiwanie na klatki RGB/IR", "Waiting for RGB/IR frames", "Warte auf RGB/IR-Bilder"],
   cameraConnected: ["Podłączona · brak obrazu", "Connected · no image", "Verbunden · kein Bild"],
+  cameraDisabled: ["Dostępna · wyłączona", "Available · switched off", "Verfügbar · ausgeschaltet"],
+  cameraEnabledNoFrame: ["Włączona · brak obrazu", "Enabled · no image", "Eingeschaltet · kein Bild"],
+  enableCamera: ["Włącz", "Enable", "Einschalten"],
+  disableCamera: ["Wyłącz", "Disable", "Ausschalten"],
+  cameraPowerError: ["Nie można zmienić stanu kamery", "Could not change camera state", "Kamerazustand konnte nicht geändert werden"],
   cameraDisconnected: ["Kamera odłączona", "Camera disconnected", "Kamera getrennt"],
   recent: [
     "Źródła z klatkami przy sprawdzeniu",
@@ -397,6 +402,8 @@ const messages = {
   ],
   refresh: ["Odśwież kamery", "Refresh cameras", "Kameras aktualisieren"],
   cameraSettings: ["Ustawienia kamer i połączenia prywatne", "Camera settings and private connections", "Kameraeinstellungen und private Verbindungen"],
+  cameraUnknown: ["Stan źródła nieznany", "Source state unknown", "Quellenstatus unbekannt"],
+  cameraFrameExpired: ["Brak świeżych klatek", "No recent frames", "Keine aktuellen Bilder"],
   sourceUnavailable: ["Źródło niedostępne", "Source unavailable", "Quelle nicht verfügbar"],
   noSignal: ["Brak obrazu z kamery", "No camera image", "Kein Kamerabild"],
   received: [
@@ -410,9 +417,9 @@ const messages = {
     "Vorschau in diesem Tab nicht freigegeben",
   ],
   passive: [
-    "Kamery wykrywane po wejściu i ręcznym odświeżeniu. Podglądy udostępniają dostawcy kamer wszystkim otwartym ekranom.",
-    "Cameras are detected on entry and manual refresh. Camera providers share previews with all open screens.",
-    "Kameras werden beim Öffnen und manuellen Aktualisieren erkannt. Kameradienste teilen Vorschauen mit allen geöffneten Ansichten.",
+    "Dostawcy kamer udostępniają stan i podgląd wszystkim otwartym ekranom. Ręczne odświeżenie ponownie sprawdza urządzenia.",
+    "Camera providers share their state and previews with all open screens. Manual refresh checks the devices again.",
+    "Kameradienste teilen ihren Zustand und ihre Vorschau mit allen geöffneten Ansichten. Manuelles Aktualisieren prüft die Geräte erneut.",
   ],
   open: ["Otwórz panel", "Open panel", "Panel öffnen"],
   provider: [
@@ -421,9 +428,9 @@ const messages = {
     "Code vom USB- oder RTSP-Anbieter",
   ],
   headset: [
-    "W goglach wybierz „Udostępnij w Vision”",
-    "Select “Share with Vision” in the headset",
-    "Im Headset „In Vision teilen“ wählen",
+    "Uruchom kamery w goglach i wybierz udostępnianie operatorowi",
+    "Start the headset cameras and choose operator sharing",
+    "Headset-Kameras starten und mit dem Operator teilen",
   ],
   paired: ["Połączenie", "Connection", "Verbindung"],
   invalidKey: [

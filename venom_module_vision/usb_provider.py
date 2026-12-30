@@ -29,6 +29,8 @@ Profile = Literal["preview", "native"]
 _logger = logging.getLogger(__name__)
 _COLD_POST_TIMEOUT = 10
 _POST_TIMEOUT = 3
+_RGB_PREVIEW_MAX_AGE = 2.5
+_RGB_CAPTURE_TIMEOUT = 10.0
 
 
 class StartUsb(Contract):
@@ -201,17 +203,20 @@ def open_bridge(config: StartUsb, stop: Event):
             proc.stdin.write(b"\x01")
             proc.stdin.flush()
             item = Sample.read(reader, info.fingerprint)
+            rgb, ir = info.streams
+            if item.rgb is not None:
+                if item.rgb.size != (rgb.width, rgb.height):
+                    raise BridgeError("profile_mismatch")
+                if item.rgb.timestamp_ms <= prior[0]:
+                    raise BridgeError("disconnected")
+                prior = item.rgb.timestamp_ms, prior[1]
             if item.pair is not None:
                 pair = item.pair
-                rgb, ir = info.streams
-                if pair.rgb_size != (rgb.width, rgb.height) or pair.ir_size != (
-                    ir.width,
-                    ir.height,
-                ):
+                if pair.ir_size != (ir.width, ir.height):
                     raise BridgeError("profile_mismatch")
-                if pair.color_ms <= prior[0] or pair.ir_ms <= prior[1]:
+                if pair.ir_ms <= prior[1]:
                     raise BridgeError("disconnected")
-                prior = pair.color_ms, pair.ir_ms
+                prior = prior[0], pair.ir_ms
             return item
 
         yield info, sample
@@ -279,6 +284,22 @@ class UsbProvider:
         self.latest = None
         self.alignment = None
         self._view_key = None
+        self._rgb_preview = None
+
+    def preview_sample(self):
+        """Return the latest shared RGB JPEG, identity and monotonic receive time."""
+        with self.lock:
+            if (
+                self.stop.is_set()
+                or self.state["state"] != "running"
+                or self._rgb_preview is None
+            ):
+                return None
+            return self._rgb_preview[:3]
+
+    def preview_info(self):
+        with self.lock:
+            return self._preview_info()
 
     def preview_key(self):
         with self.lock:
@@ -293,7 +314,25 @@ class UsbProvider:
     def _snapshot(self):
         data = dict(self.state)
         data["statistics"] = self.stats.snapshot() if self.stats else None
+        data["preview_rgb"] = self._preview_info()
         return data
+
+    def _preview_info(self):
+        if (
+            self.stop.is_set()
+            or self.state["state"] != "running"
+            or self._rgb_preview is None
+        ):
+            return None
+        _, (_, sequence), received, (width, height) = self._rgb_preview
+        age = monotonic() - received
+        return {
+            "width": width,
+            "height": height,
+            "sequence": sequence,
+            "age_seconds": round(age, 3),
+            "fresh": age <= _RGB_PREVIEW_MAX_AGE,
+        }
 
     def start(self, config: StartUsb):
         with self.lock:
@@ -312,6 +351,7 @@ class UsbProvider:
             self.stop = Event()
             self.stats = Stats()
             self.latest = None
+            self._rgb_preview = None
             self.alignment = None
             self.state = {
                 "state": "starting",
@@ -342,6 +382,7 @@ class UsbProvider:
                 self.state["state"] = "stopping"
                 self.stop.set()
                 self.latest = None
+                self._rgb_preview = None
             return self._snapshot()
 
     def latest_pair(self, session_id):
@@ -379,6 +420,7 @@ class UsbProvider:
         terminal = None
         end = monotonic() + config.ttl_seconds
         sequence = 0
+        rgb_sequence = 0
         empty = 0
         try:
             with open_bridge(config, self.stop) as (info, sample):
@@ -386,19 +428,36 @@ class UsbProvider:
                     if not self.stop.is_set():
                         self.state["state"] = "running"
                     self.state["streams"] = [s.preview() for s in info.streams]
+                last_rgb = monotonic()
                 while not self.stop.is_set() and monotonic() < end:
                     started = monotonic()
                     item = sample()
+                    received = monotonic()
+                    preview = None
+                    if item.rgb is not None:
+                        preview = item.rgb.preview_jpeg()
+                        last_rgb = received
                     with self.lock:
                         self.state["capture_status"] = item.report.status
                         self.stats.add(item)
                         self.latest = (
-                            (monotonic(), item.pair) if item.pair is not None else None
+                            (received, item.pair) if item.pair is not None else None
                         )
+                        if preview is not None and not self.stop.is_set():
+                            jpeg, size = preview
+                            rgb_sequence += 1
+                            self._rgb_preview = (
+                                jpeg,
+                                (session_id, rgb_sequence),
+                                received,
+                                size,
+                            )
                         alignment = self.alignment
                     empty = empty + 1 if item.report.status == "waiting" else 0
                     if empty >= 5:
                         raise BridgeError("disconnected")
+                    if received - last_rgb > _RGB_CAPTURE_TIMEOUT:
+                        raise BridgeError("rgb_timeout")
                     if item.pair is not None and not self.stop.is_set():
                         sequence += 1
                         packet = item.pair.packet(
@@ -448,6 +507,7 @@ class UsbProvider:
             with self.lock:
                 self.stats.ended = monotonic()
                 self.latest = None
+                self._rgb_preview = None
                 self.alignment = None
                 self.state["state"] = final
                 self._view_key = None
@@ -465,34 +525,179 @@ provider = UsbProvider()
 
 
 class UsbPreviewSupervisor:
-    """Maintain one shared source regardless of the number of viewers."""
+    """Own one capture and a cached physical-presence state for every viewer."""
 
-    def __init__(self, source):
+    def __init__(self, source, enabled=True):
         self.source = source
+        self.enabled = enabled
+        self.available = None
+        self.lock = Lock()
+        self.scan_lock = Lock()
         self.closed = Event()
+        self.wake = Event()
+        self.retry_after = 0.0
         self.thread = Thread(target=self.run, name="vision-usb-preview", daemon=True)
+        self.watcher = Thread(
+            target=self.watch_presence, name="vision-usb-presence", daemon=True
+        )
+
+    def _active(self):
+        with self.source.lock:
+            state = self.source.state
+            running = self.source.thread is not None and self.source.thread.is_alive()
+            return (
+                running,
+                state.get("managed", False),
+                state.get("session_id"),
+                state["state"],
+            )
+
+    def snapshot(self):
+        with self.lock:
+            active, managed, _, capture = self._active()
+            available = True if capture == "running" else self.available
+            preview = self.source.preview_info() if capture == "running" else None
+            age = preview["age_seconds"] if preview else None
+            enabled = self.enabled or (active and not managed and capture != "stopping")
+        return {
+            "connected": available,  # Legacy field for older clients.
+            "available": available,
+            "enabled": enabled,
+            "streaming": bool(preview and preview["fresh"]),
+            "frame_age_seconds": age,
+            "preview_rgb": preview,
+        }
+
+    def _stop_active(self):
+        active, _, session, _ = self._active()
+        if active and session:
+            try:
+                self.source.stop_session(session)
+            except BridgeError:
+                pass  # The session ended in the meantime.
+
+    def refresh(self):
+        # Only startup, local device-change notifications and explicit refresh
+        # enumerate PnP devices. A viewer's read is always an in-memory operation.
+        with self.scan_lock:
+            available = connected_rgb_ir()
+            with self.lock:
+                if self.closed.is_set():
+                    return
+                self.available = available
+                if available is False:
+                    self._stop_active()
+                if available is True:
+                    self.retry_after = 0.0
+            self.wake.set()
+
+    def set_enabled(self, enabled):
+        with self.lock:
+            if self.closed.is_set():
+                raise BridgeError("unavailable")
+            _, _, _, capture = self._active()
+            if enabled and self.available is not True and capture != "running":
+                raise BridgeError("unavailable")
+            self.enabled = enabled
+            self.retry_after = 0.0
+            if not enabled:
+                self._stop_active()
+        self.wake.set()
 
     def run(self):
+        self.refresh()
         while not self.closed.is_set():
-            with self.source.lock:
-                active = (
-                    self.source.thread is not None and self.source.thread.is_alive()
-                )
-            if not active and connected_rgb_ir() is True and not self.closed.is_set():
-                try:
-                    self.source.start(ManagedUsb())
-                    if self.closed.is_set():
-                        self.source.stop.set()
-                except BridgeError:
-                    # A calibration command acquired the source in the meantime.
-                    pass
-            self.closed.wait(10)
+            with self.lock:
+                active, _, _, _ = self._active()
+                if (
+                    self.enabled
+                    and self.available is True
+                    and not active
+                    and monotonic() >= self.retry_after
+                    and not self.closed.is_set()
+                ):
+                    self.retry_after = monotonic() + 10
+                    try:
+                        self.source.start(ManagedUsb())
+                    except BridgeError:
+                        # A calibration command acquired the source in the meantime.
+                        pass
+            self.wake.wait(1)
+            self.wake.clear()
+
+    def watch_presence(self):
+        """Subscribe to Windows device-arrival/removal events without a LAN scan."""
+        if not bridge_available():
+            return
+        command = (
+            "$ErrorActionPreference = 'Stop'; "
+            "Register-WmiEvent -Query 'SELECT * FROM Win32_DeviceChangeEvent WHERE "
+            "EventType = 2 OR EventType = 3' -SourceIdentifier VisionDevice | Out-Null; "
+            "$pipe = [Console]::OpenStandardInput(); $byte = New-Object byte[] 1; "
+            "$closing = $pipe.ReadAsync($byte, 0, 1); "
+            "'ready'; try { while (!$closing.IsCompleted) { "
+            "$event = Wait-Event -SourceIdentifier VisionDevice -Timeout 1; "
+            "if ($null -ne $event) { Remove-Event -EventIdentifier $event.EventIdentifier; 'changed' } "
+            "} } finally { Unregister-Event -SourceIdentifier VisionDevice; $pipe.Dispose() }"
+        )
+        try:
+            proc = subprocess.Popen(
+                [
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    command,
+                ],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                env={
+                    k: v
+                    for k, v in os.environ.items()
+                    if k != "VISION_AUTOMATION_TOKEN"
+                },
+                bufsize=0,
+            )
+        except OSError:
+            _logger.warning(
+                "USB device change events are unavailable; use manual discovery"
+            )
+            return
+        try:
+            while not self.closed.is_set():
+                if not select.select([proc.stdout], [], [], 0.5)[0]:
+                    continue
+                event = proc.stdout.readline()
+                if not event:
+                    if not self.closed.is_set():
+                        _logger.warning(
+                            "USB device change events ended; use manual discovery"
+                        )
+                    break
+                if event.strip() in (b"ready", b"changed"):
+                    self.refresh()
+        finally:
+            # Windows receives EOF through its standard-input pipe even when
+            # launched through WSL. Let PowerShell unregister the subscription.
+            proc.stdin.close()
+            proc.stdout.close()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=3)
 
     def start(self):
         self.thread.start()
+        self.watcher.start()
 
     def close(self):
         self.closed.set()
-        with self.source.lock:
-            if self.source.state.get("managed"):
-                self.source.stop.set()
+        self.wake.set()
+        with self.lock:
+            self._stop_active()
+        if self.thread.is_alive():
+            self.thread.join(8)
+        if self.watcher.is_alive():
+            self.watcher.join(10)

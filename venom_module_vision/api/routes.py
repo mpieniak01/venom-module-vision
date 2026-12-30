@@ -1,15 +1,26 @@
 """HTTP boundary for local analysis. Never accept device paths or URLs."""
 
+import asyncio
 import os
+from base64 import b64decode
 from contextlib import asynccontextmanager
 from pathlib import Path
 from re import fullmatch
 from threading import BoundedSemaphore
 from time import monotonic
+from typing import Literal
 
 import cv2
 from anyio import move_on_after, to_thread
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import (
+    APIRouter,
+    HTTPException,
+    Request,
+    Response,
+    WebSocket,
+    WebSocketDisconnect,
+)
+from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
@@ -22,7 +33,7 @@ from ..object_taxonomy import (
 )
 from ..pipeline import Pipeline, StaleFrame
 from ..profiles import LiveProfiles, Selection
-from ..sources import MAX_BODY, Packet
+from ..sources import MAX_BODY, Contract, Id, Packet
 from ..usb_provider import UsbPreviewSupervisor
 from ..usb_provider import provider as usb_provider
 from .maps import _operator_view
@@ -30,6 +41,7 @@ from .maps import router as maps_router
 from .objects import router as objects_router
 from .observations import decorate
 from .observations import router as observations_router
+from .scans import _read_json
 from .scans import router as scans_router
 from .spaces import router as spaces_router
 from .usb import router as usb_router
@@ -38,15 +50,19 @@ from .usb_calibration import router as usb_calibration_router
 
 @asynccontextmanager
 async def vision_lifespan(app):
-    supervisor = None
-    if os.getenv("VISION_USB_AUTO_PREVIEW", "").lower() in {"1", "true", "yes", "on"}:
-        supervisor = UsbPreviewSupervisor(usb_provider)
-        supervisor.start()
+    enabled = os.getenv("VISION_USB_AUTO_PREVIEW", "").lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    supervisor = UsbPreviewSupervisor(usb_provider, enabled=enabled)
+    app.state.vision_usb_preview = supervisor
+    supervisor.start()
     try:
         yield
     finally:
-        if supervisor is not None:
-            supervisor.close()
+        supervisor.close()
 
 
 router = APIRouter(prefix="/api/vision/v1", tags=["Vision"], lifespan=vision_lifespan)
@@ -61,6 +77,7 @@ pipeline = Pipeline(object_memory=True, memory_readback=True)
 profiles = LiveProfiles(Path.home() / ".config/venom/vision-live.json")
 _slots = BoundedSemaphore(4)
 _memory_slots = BoundedSemaphore(4)
+_quest_slots = BoundedSemaphore(1)
 _last_frame: dict[str, float] = {}
 
 
@@ -82,7 +99,7 @@ def taxonomy():
 
 
 @router.get("/status")
-def status(request: Request, response: Response):
+async def status(request: Request, response: Response):
     response.headers["Cache-Control"] = "no-store"
     seen = _last_frame.copy()
     now = monotonic()
@@ -90,7 +107,12 @@ def status(request: Request, response: Response):
         **pipeline.status(),
         "live_profiles": profiles.snapshot(),
         "rider_owner": rider_owner(request),
-        "recent_sources": [key for key, stamp in seen.items() if now - stamp < 15],
+        "recent_sources": [
+            key
+            for key, stamp in seen.items()
+            if now - stamp < 15
+            and (key != "quest" or live.operator_quest() is not None)
+        ],
         "live": True,
         "automation": bool(live.automation_sources()),
     }
@@ -150,6 +172,137 @@ async def ingest(request: Request, response: Response):
     return await _analyze(request, response, True)
 
 
+@router.get("/quest/capabilities")
+async def quest_capabilities(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return {
+        "version": 1,
+        "scopes": list(live.QUEST_SCOPES),
+        "profiles": list(live.QUEST_PROFILES),
+        "max_body_bytes": MAX_BODY,
+        "frame_ttl_seconds": live.VIEW_TTL,
+    }
+
+
+@router.get("/quest/status")
+async def quest_status(request: Request, response: Response):
+    _operator_view(request, response)
+    return live.quest_status()
+
+
+@router.websocket("/quest/ws")
+async def quest_websocket(websocket: WebSocket):
+    if len(websocket.headers.getlist("origin")) != 1 or not websocket.headers.get(
+        "origin"
+    ):
+        await websocket.close(code=1008)
+        return
+    try:
+        _operator_view(websocket, Response())
+    except HTTPException as exc:
+        await websocket.close(code=1013 if exc.status_code == 503 else 1008)
+        return
+    await websocket.accept()
+    previous = None
+    try:
+        while True:
+            state = live.quest_status()
+            changed = tuple(
+                state[k]
+                for k in ("available", "enabled", "streaming", "reason", "session_id")
+            )
+            if changed != previous:
+                previous = changed
+                await websocket.send_json(state)
+            try:
+                message = await asyncio.wait_for(websocket.receive(), timeout=0.5)
+            except TimeoutError:
+                continue
+            if message["type"] != "websocket.disconnect":
+                await websocket.close(code=1008)
+            return
+    except WebSocketDisconnect:
+        return
+
+
+def _quest_jpeg(frame):
+    raw = frame.get("images", {}).get("rgb", "")
+    if not raw.startswith("data:image/jpeg;base64,"):
+        return None
+    return b64decode(raw.split(",", 1)[1])
+
+
+async def _quest_preview(session):
+    previous = None
+    while True:
+        frame = live.operator_quest()
+        if frame is None or frame["session_id"] != session:
+            return
+        if frame["sequence"] != previous:
+            jpeg = _quest_jpeg(frame)
+            if jpeg is None:
+                return
+            previous = frame["sequence"]
+            yield (
+                b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                + str(len(jpeg)).encode()
+                + b"\r\n\r\n"
+                + jpeg
+                + b"\r\n"
+            )
+        await asyncio.sleep(0.1)
+
+
+@router.get("/quest/preview.mjpg")
+async def quest_preview(request: Request, response: Response):
+    _operator_view(request, response)
+    frame = live.operator_quest()
+    if frame is None:
+        raise HTTPException(
+            404, "quest_preview_inactive", headers={"Cache-Control": "no-store"}
+        )
+    return StreamingResponse(
+        _quest_preview(frame["session_id"]),
+        media_type="multipart/x-mixed-replace; boundary=frame",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
+
+
+def _quest_authorize(request, response, scope, key):
+    if request.headers.get("x-vision-automation") is not None:
+        raise HTTPException(403, "quest_automation_denied")
+    if scope == "private":
+        live.valid_key(key)
+    elif key is not None:
+        raise HTTPException(422, "quest_scope_key_conflict")
+    if scope == "operator":
+        _operator_view(request, response)
+
+
+class QuestStop(Contract):
+    scope: Literal["local", "private", "operator"]
+    session_id: Id
+
+
+@router.post("/quest/stop")
+async def quest_stop(request: Request, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    data = await _read_json(request, 4096)
+    try:
+        item = QuestStop.model_validate_json(data)
+    except ValidationError:
+        raise HTTPException(422, "invalid_quest_stop") from None
+    key = request.headers.get("x-vision-view")
+    _quest_authorize(request, response, item.scope, key)
+    live.stop_quest(item.session_id, item.scope, key)
+    return {"stopped": True}
+
+
+@router.post("/quest/live")
+async def quest_ingest(request: Request, response: Response):
+    return await _analyze(request, response, True, quest_required=True)
+
+
 @router.post("/object-states")
 def object_states(request: Request, response: Response):
     """Age one analysis session even while no new frame arrives."""
@@ -205,17 +358,49 @@ def _operator_stream(request: Request, response: Response):
     return True
 
 
-async def _analyze(request: Request, response: Response, stream: bool):
+async def _analyze(
+    request: Request, response: Response, stream: bool, *, quest_required=False
+):
     started = monotonic()
     if not _slots.acquire(blocking=False):
         raise HTTPException(429, "analysis_busy", headers={"Retry-After": "1"})
+    quest_session = None
+    quest_slot = False
     try:
+        scope = request.headers.get("x-vision-quest-scope")
+        quest_profile = request.headers.get("x-vision-quest-profile")
+        explicit = quest_required or scope is not None or quest_profile is not None
+        if explicit and (
+            not stream
+            or scope not in live.QUEST_SCOPES
+            or quest_profile not in live.QUEST_PROFILES
+        ):
+            raise HTTPException(422, "invalid_quest_scope_or_profile")
         key = request.headers.get("x-vision-view") if stream else None
         token = request.headers.get("x-vision-automation") if stream else None
         live.authorize(token)
         if key is not None:
             live.valid_key(key)
+        if explicit:
+            _quest_authorize(request, response, scope, key)
+            quest_slot = _quest_slots.acquire(blocking=False)
+            if not quest_slot:
+                raise HTTPException(
+                    429, "quest_frame_busy", headers={"Retry-After": "1"}
+                )
         packet = await _packet(request)
+        if explicit and packet.source_id != "quest":
+            raise HTTPException(422, "quest_source_required")
+        if (
+            not explicit
+            and packet.source_id == "quest"
+            and live.quest_session_registered(packet.session_id)
+        ):
+            raise HTTPException(409, "quest_scope_required")
+        if explicit and scope != "operator":
+            packet = packet.model_copy(
+                update={"device_id": None, "transport_epoch": None}
+            )
         owner = None
         if stream:
             packet = live.live_packet(packet, pipeline.engine.catalog())
@@ -232,10 +417,31 @@ async def _analyze(request: Request, response: Response, stream: bool):
                     packet = packet.model_copy(update={"profile": profile})
         response.headers["Cache-Control"] = "no-store"
         channel = "trusted" if token is not None else "panel" if stream else "offline"
-        result = await run_in_threadpool(pipeline.analyze, packet, channel)
+        if explicit:
+            quest_session = live.begin_quest(packet, scope, quest_profile, key)
+            if scope != "operator":
+                channel = "quest-" + scope
+            result = await run_in_threadpool(
+                pipeline.analyze, packet, channel, quest_profile
+            )
+            result.update(quest_scope=scope, quest_profile=quest_profile)
+        else:
+            result = await run_in_threadpool(pipeline.analyze, packet, channel)
+        if explicit and quest_session.stopped:
+            raise HTTPException(409, "quest_session_closed")
+        if (
+            not explicit
+            and packet.source_id == "quest"
+            and live.quest_session_registered(packet.session_id)
+        ):
+            raise HTTPException(409, "quest_scope_required")
         epoch = result.pop("_observation_epoch", None)
         operator_stream = (
-            stream and token is None and _operator_stream(request, response)
+            stream
+            and token is None
+            and (
+                scope == "operator" if explicit else _operator_stream(request, response)
+            )
         )
         if operator_stream:
             # Give best-effort catalogue presentation a bounded budget. A late
@@ -244,16 +450,33 @@ async def _analyze(request: Request, response: Response, stream: bool):
                 **result,
                 "objects": [item.copy() for item in result["objects"]],
             }
-            with move_on_after(0.1) as scope:
+            with move_on_after(0.1) as budget:
                 await to_thread.run_sync(
                     decorate, packet, decorated, epoch, abandon_on_cancel=True
                 )
-            if not scope.cancel_called:
+            if not budget.cancel_called:
                 result = decorated
+        if explicit and quest_session.stopped:
+            raise HTTPException(409, "quest_session_closed")
+        if (
+            not explicit
+            and packet.source_id == "quest"
+            and live.quest_session_registered(packet.session_id)
+        ):
+            raise HTTPException(409, "quest_scope_required")
         if stream:
             if owner is not None:
                 result["analysis_location"] = owner
-            _last_frame[packet.source_id] = monotonic()
+            if packet.source_id != "quest" or (operator_stream and key is None):
+                _last_frame[packet.source_id] = monotonic()
+        if explicit:
+            diagnostics = result["diagnostics"].copy()
+            diagnostics.pop("object_memory_key", None)
+            diagnostics.pop("object_states", None)
+            published = {**result, "diagnostics": diagnostics}
+            if monotonic() - started < live.VIEW_TTL:
+                live.finish_quest(quest_session, published)
+            return result
         if monotonic() - started < 1.2:
             if key is not None:
                 # Paired previews do not grant the sender's W1 read capability.
@@ -283,4 +506,8 @@ async def _analyze(request: Request, response: Response, stream: bool):
     except (cv2.error, RuntimeError, ImportError, OSError):
         raise HTTPException(503, "analysis_unavailable") from None
     finally:
+        if quest_session is not None:
+            live.finish_quest(quest_session, None)
+        if quest_slot:
+            _quest_slots.release()
         _slots.release()

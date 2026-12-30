@@ -102,7 +102,13 @@ function Write-VisionPair {
             }
         }
         $status = if ($buffers[0].Count -and $buffers[1].Count) {'pair_skew'} elseif ($buffers[0].Count) {'rgb_only'} elseif ($buffers[1].Count) {'ir_only'} else {'waiting'}
-        Write-Report @{status=$status; skew_ms=$skew}
+        $report = @{status=$status; skew_ms=$skew}
+        if ($buffers[0].Count) { $report['rgb_preview'] = $true }
+        Write-Report $report
+        if ($buffers[0].Count) {
+            Write-VisionFrame $buffers[0][$buffers[0].Count - 1] 'Color'
+            $out.Flush()
+        }
     } finally {
         foreach ($buffer in $buffers) { foreach ($fr in $buffer) { $fr.Dispose() } }
     }

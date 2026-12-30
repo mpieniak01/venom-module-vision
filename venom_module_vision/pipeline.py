@@ -194,7 +194,11 @@ class Pipeline:
 
     def _commit(self, key, session, packet, result, tracks):
         with self._state_lock:
-            memory = self._remember(session, packet, result, tracks)
+            memory = (
+                {}
+                if key[4] in ("quest-local", "quest-private")
+                else self._remember(session, packet, result, tracks)
+            )
             if self._object_memory:
                 self._reset_other_profiles(key)
             session.sequence, session.captured_ms, session.used = (
@@ -208,7 +212,9 @@ class Pipeline:
             self._sessions[key] = session
             return memory
 
-    def analyze(self, packet: Packet, channel: str = "offline") -> dict:
+    def analyze(
+        self, packet: Packet, channel: str = "offline", quest_profile: str | None = None
+    ) -> dict:
         start = perf_counter()
         source = packet.validate_source(self.sources)
         key = self._key(packet, channel)
@@ -218,7 +224,12 @@ class Pipeline:
                 session = self._session(key, packet)
             frame = unpack(packet, source)
             h, w = frame.rgb.shape[:2]
-            raw = channel == "panel" and packet.profile == "raw"
+            if quest_profile is not None:
+                camera2.validate_profile(packet, frame, quest_profile)
+            raw = (
+                channel in ("panel", "quest-local", "quest-private")
+                and packet.profile == "raw"
+            )
             if raw:
                 result = {"segmentation": None}
                 tracks = {
