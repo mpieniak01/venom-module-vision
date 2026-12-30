@@ -24,7 +24,12 @@ from ..object_snapshot import (
     restore_snapshot,
 )
 from ..object_suggestions import suggestions
-from ..object_taxonomy import CATEGORIES, LABEL_MAPPINGS, MAPPING_VERSION
+from ..object_taxonomy import (
+    CATEGORIES,
+    LABEL_MAPPINGS,
+    MAPPING_VERSION,
+    ade20k_classes,
+)
 from ..shared_space import SpaceError
 from .maps import _NO_STORE, _allow_mutation, _catalog
 from .scans import _operator_only
@@ -160,6 +165,7 @@ def categories(request: Request, response: Response):
         "schema_version": 1,
         "mapping_version": MAPPING_VERSION,
         "categories": CATEGORIES,
+        "model_classes": {"ade20k": ade20k_classes()},
     }
 
 

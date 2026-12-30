@@ -17,6 +17,8 @@ Paste the temporary view key into **Vision → Na żywo**. Stop with Ctrl+C. For
 
 Windows supplies SystemRelativeTime timestamps on one clock. Up to three recent distinct frames per channel are considered for each pair. A measured skew above 35 ms, missing source or missing timestamp cannot produce a pair. This is a transport threshold; exposure synchronization and a stereo-specific threshold require independent measurements. The cameras retain their own exposure timing. Each frame is scaled to fit 640 × 480 with padding, preserving aspect ratio. Without calibration the views are synchronized in time only. Neither images nor sensor identifiers are written to disk by the provider. A saved profile contains a hash of the source IDs and the two native dimensions to reject mismatched profiles. A USB port change may require recalibration.
 
+On a trusted local installation, enable `VISION_USB_AUTO_PREVIEW=true` in the API environment to maintain one shared native RGB/IR capture while the supported hardware is present. The provider discovers and retries disconnected hardware independently of web viewers, renews its daily capture, and releases it on API shutdown. The wall discovers devices on entry or **Refresh cameras**; all viewers read the same provider frames. Calibration can use the managed session. When automatic preview is disabled, explicit calibration capture remains bounded to five minutes. Robot previews read the existing source sessions. Smart Life can enable its own powered camera preview with `SMART_LIFE_CAMERA_AUTO_PREVIEW=true`.
+
 ## Capture diagnostics and operator API
 
 Run `Start-VenomUsbVision probe --frames 10` to enumerate the negotiated native RGB and IR streams, frame rates and measured pair statuses without sending frames. Use `--capture-profile native` to require the known 2592 × 1944 NV12 and 640 × 360 L8 profiles. The preview still uses the 640 × 480 padded canvas.
@@ -25,7 +27,7 @@ The Vision operator endpoints under `/api/vision/v1/usb-rgb-ir` expose:
 
 - `GET /status` returns the lifecycle state, capture status, negotiated stream size/conversion, sample counts, observed valid-pair rate and rolling skew percentiles. The percentiles include measured rejected skew. A missing metric is null.
 - `POST /start` with `{"mode":"shared","profile":"preview","fps":10,"ttl_seconds":120}` requests a new capture. The TTL is 1–300 seconds. A successful response includes the session ID and temporary view key. Poll status while starting. Use the existing `/view` endpoint with that key.
-- `POST /stop` with `{"session_id":"..."}` requests release of the readers. The state is `stopping` until the process has terminated. A competing start receives HTTP 409, including during termination. No automatic retry or promotion to exclusive mode occurs.
+- `POST /stop` with `{"session_id":"..."}` requests release of the readers. The state is `stopping` until the process has terminated. A competing start receives HTTP 409, including during termination. Explicit capture does not retry or promote to exclusive mode. The managed shared preview may resume after a manual session ends.
 
 Only an operator can control this source. With no trusted local Windows bridge the capture state is unavailable. The bridge also terminates on stdin EOF, idle timeout or its own session deadline. The live preview is ephemeral. This provider never writes or activates a spatial map.
 
@@ -43,7 +45,7 @@ Rectification aligns corresponding epipolar lines. Parallax remains, so an RGB p
 
 ## Guided calibration in Vision
 
-Open **USB RGB–IR · camera and calibration** in Live or in a scan session that includes USB. The camera controls use the same local operator API and request the known native profile. The capture expires after five minutes. Prepare the printed target before starting. Closing the workspace hides the preview; use Stop to release the readers immediately. Camera capture and a spatial scan session have independent lifecycles.
+Open **USB RGB–IR · camera and calibration** in Live or in a scan session that includes USB. The camera controls use the same local operator API and request the known native profile. For a manually started capture, the session expires after five minutes and Stop releases the readers immediately. The automatic shared preview uses a managed daily capture with renewal; the calibration controls cannot stop it. To release the managed readers and use manual capture, set VISION_USB_AUTO_PREVIEW=false in the API environment and restart the API. Prepare the printed target before starting. Closing the workspace hides the preview. Camera capture and a spatial scan session have independent lifecycles.
 
 1. Print the 8 × 7 square board (7 × 6 inner corners) from the PDF control. Enter its measured square size in integer millimetres, 10–23 mm. Keep the sensors fixed throughout the trial.
 2. Begin a guided trial and add fresh, complete paired observations. The sharpness indicator is Laplacian variance in the board region (minimum 20, provisional DEV threshold). Duplicate poses are rejected. The fit requires at least ten unique poses, a centre cell and both horizontal and vertical edges in a 3 × 3 grid for each channel. The grid excludes resize padding. Move and tilt the board; vary its distance. Up to 30 poses are retained in memory until fitting or capture termination.

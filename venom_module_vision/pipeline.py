@@ -11,7 +11,21 @@ from .frames import preview, unpack
 from .inference import Engine
 from .motion import Tracker
 from .object_memory import EXPIRE_MS, FRESH_MS, MAX_OBJECTS, ObjectMemory
+from .object_taxonomy import annotate_detection, resolve_label
 from .sources import SOURCES, Packet, Source
+
+
+def _state_categories(profile: str, states: list[dict]) -> list[dict]:
+    return [
+        {
+            **state,
+            "category_id": mapping.category_id
+            if (mapping := resolve_label("vision", profile, state["label"]))
+            else "unknown",
+        }
+        for state in states
+    ]
+
 
 MAX_SESSIONS = 24
 IDLE_SECONDS = 60
@@ -109,7 +123,9 @@ class Pipeline:
                 or monotonic() - session.used >= IDLE_SECONDS
             ):
                 return []
-            return session.memory.snapshot(at_ms=at_ms)
+            return _state_categories(
+                packet.profile, session.memory.snapshot(at_ms=at_ms)
+            )
 
     def memory_snapshot(self, memory_key: str, *, trusted: bool = False) -> dict | None:
         """Read one live capability without renewing a session or running inference."""
@@ -135,7 +151,9 @@ class Pipeline:
                         "sequence": session.sequence,
                         "captured_ms": session.captured_ms,
                         "elapsed_since_frame_ms": elapsed,
-                        "object_states": session.memory.snapshot_after(elapsed),
+                        "object_states": _state_categories(
+                            profile, session.memory.snapshot_after(elapsed)
+                        ),
                     }
             return None
 
@@ -167,7 +185,7 @@ class Pipeline:
             quality="limited_view" if quality.get("limited_view") else state,
             camera_state=tracks["camera"]["state"],
         )
-        memory = {"object_states": states}
+        memory = {"object_states": _state_categories(packet.profile, states)}
         if self._memory_readback:
             if session.memory_key is None:
                 session.memory_key = token_hex(16)
@@ -247,7 +265,10 @@ class Pipeline:
                 "depth_kind": kind,
                 "pose": frame.pose,
                 "camera": tracks["camera"],
-                "objects": tracks["objects"],
+                "objects": [
+                    annotate_detection(packet.profile, item)
+                    for item in tracks["objects"]
+                ],
                 "diagnostics": {
                     "elapsed_ms": round((perf_counter() - start) * 1000, 3),
                     "inference_ms": round(inference_ms, 3),

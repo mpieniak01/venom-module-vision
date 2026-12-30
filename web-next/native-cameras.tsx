@@ -10,12 +10,11 @@ export type NativeCamera = {
   snapshot?: boolean;
 };
 type DiscoveryState = "checking" | "inactive" | "unavailable";
-type Discovery = { cameras: NativeCamera[]; states: Record<NativeCamera["source"], DiscoveryState>; usbConnected: boolean | null; revision: number };
-
+type SourceId = NativeCamera["source"];
+const sourceOrder: SourceId[] = ["xiaomi", "rider", "loona"];
+type Discovery = { cameras: NativeCamera[]; states: Record<SourceId, DiscoveryState> };
 const empty: Discovery = {
   cameras: [],
-  revision: 0,
-  usbConnected: null,
   states: { xiaomi: "checking", rider: "checking", loona: "checking" },
 };
 
@@ -24,89 +23,72 @@ export function useNativeCameras(request: Transport["request"], revision: number
   const [checking, setChecking] = useState(true);
   useEffect(() => {
     const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    let usbTimer: ReturnType<typeof setTimeout>;
-    async function read() {
-      setChecking(true);
-      const options = { cache: "no-store" as const, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(4500)]) };
-      const results = await Promise.allSettled([
-        request<{ entity_id: string; active: boolean }[]>("/api/v1/smart-home/camera-previews", options),
-        request<{ supported?: boolean; state?: string; camera_session?: string }>("/api/v1/rider/camera/pipeline", options),
-        request<{ phase?: string; media?: { id: string; phase: string; frame_age_seconds: number | null } }>("/api/loona/v1/status", options),
-      ]);
-      if (controller.signal.aborted) return;
-      const [wifi, rider, loona] = results;
-      setDiscovery(previous => {
-        const cameras: NativeCamera[] = [];
-        if (wifi.status === "fulfilled" && Array.isArray(wifi.value)) {
-          for (const device of wifi.value) {
-            if (!/^(camera|switch)\.[a-z0-9_]{1,100}$/.test(device?.entity_id)) continue;
-            const id = "wifi-" + device.entity_id;
-            if (device.active === true) {
-              const url = "/api/v1/smart-home/devices/" + device.entity_id + "/camera-analysis/live";
-              cameras.push({ id, source: "xiaomi", url: url + "?existing_only=true" });
-            }
-          }
-        }
-        if (rider.status === "fulfilled" && rider.value?.supported === true && rider.value.state === "active" && rider.value.camera_session) {
-          cameras.push({ id: "native-rider-" + rider.value.camera_session, source: "rider", url: "/api/v1/rider/camera/vision-preview", snapshot: true });
-        }
-        const media = loona.status === "fulfilled" ? loona.value?.media : undefined;
-        if (media?.phase === "connected" && /^[a-f0-9-]{36}$/.test(media.id) && typeof media.frame_age_seconds === "number" && media.frame_age_seconds >= 0 && media.frame_age_seconds < 2.5) {
-          cameras.push({ id: "native-loona-" + media.id, source: "loona", url: "/api/loona/v1/media/" + encodeURIComponent(media.id) + "/stream.mjpg" });
-        }
-        return {
-          cameras,
-          usbConnected: previous.usbConnected,
-          revision,
-          states: {
-            xiaomi: wifi.status === "fulfilled" ? "inactive" : "unavailable",
-            rider: rider.status === "fulfilled" ? "inactive" : "unavailable",
-            loona: loona.status === "fulfilled" ? "inactive" : "unavailable",
-          },
-        };
-      });
-      setChecking(false);
-      timer = setTimeout(() => void read(), 10000);
-    }
-    async function readUsb() {
-      let connected: boolean | null = null;
+    const options = (timeout = 4500) => ({ cache: "no-store" as const, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(timeout)]) });
+    async function readSource(source: SourceId, read: () => Promise<NativeCamera[]>) {
       try {
-        const result = await request<{ connected: boolean | null }>("/api/vision/v1/usb-rgb-ir/devices", {
-          cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]),
-        });
-        if (typeof result?.connected === "boolean") connected = result.connected;
+        const found = await read();
+        if (controller.signal.aborted) return;
+        setDiscovery(previous => ({ ...previous,
+          cameras: [...previous.cameras.filter(camera => camera.source !== source), ...found].sort((a, b) => sourceOrder.indexOf(a.source) - sourceOrder.indexOf(b.source)),
+          states: { ...previous.states, [source]: "inactive" },
+        }));
       } catch {
-        // USB availability is unknown until the next successful discovery.
+        if (!controller.signal.aborted) setDiscovery(previous => ({ ...previous, states: { ...previous.states, [source]: "unavailable" } }));
       }
-      if (controller.signal.aborted) return;
-      setDiscovery(previous => ({ ...previous, usbConnected: connected }));
-      usbTimer = setTimeout(() => void readUsb(), 10000);
     }
-    void read();
-    void readUsb();
-    return () => { controller.abort(); clearTimeout(timer); clearTimeout(usbTimer); };
+    setChecking(true);
+    const jobs = [
+      readSource("xiaomi", async () => {
+        const devices = await request<{ entity_id: string; active: boolean }[]>("/api/v1/smart-home/camera-previews", options());
+        if (!Array.isArray(devices)) throw Error("devices");
+        return devices.filter(device => /^(camera|switch)\.[a-z0-9_]{1,100}$/.test(device?.entity_id) && device.active === true).map(device => ({
+          id: "wifi-" + device.entity_id, source: "xiaomi", url: "/api/v1/smart-home/devices/" + device.entity_id + "/camera-analysis/live?existing_only=true",
+        }));
+      }),
+      readSource("rider", async () => {
+        const rider = await request<{ supported?: boolean; state?: string; camera_session?: string }>("/api/v1/rider/camera/pipeline", options());
+        return rider?.supported === true && rider.state === "active" && rider.camera_session ? [{ id: "native-rider", source: "rider", url: "/api/v1/rider/camera/vision-preview", snapshot: true }] : [];
+      }),
+      readSource("loona", async () => {
+        const loona = await request<{ media?: { id: string; phase: string; frame_age_seconds: number | null } }>("/api/loona/v1/status", options());
+        const media = loona?.media;
+        return media?.phase === "connected" && /^[a-f0-9-]{36}$/.test(media.id) && typeof media.frame_age_seconds === "number" && media.frame_age_seconds >= 0 && media.frame_age_seconds < 2.5 ? [{ id: "native-loona", source: "loona", url: "/api/loona/v1/media/" + encodeURIComponent(media.id) + "/stream.mjpg" }] : [];
+      }),
+    ];
+    void Promise.allSettled(jobs).then(() => { if (!controller.signal.aborted) setChecking(false); });
+    return () => controller.abort();
   }, [request, revision]);
   return { ...discovery, checking };
 }
 
 export type PreviewState = { ready: boolean; frame?: Frame; session?: string };
 
-export function NativeImage({ camera, startCamera, analyze, report, hidden, name }: Readonly<{
+export function NativeImage({ camera, startCamera, analyze, report, hidden, name, revision }: Readonly<{
   camera: NativeCamera;
   startCamera?: typeof startVisionStream;
   analyze: boolean;
   report: (id: string, patch: Partial<PreviewState>) => void;
   hidden: boolean;
   name: string;
+  revision: number;
 }>) {
   const image = useRef<HTMLImageElement>(null);
   const { id, url, snapshot, source } = camera;
+  useEffect(() => {
+    const element = image.current;
+    if (!snapshot && element) {
+      // Manual discovery refresh must also reopen a stream that ended without an error.
+      const address = new URL(url, globalThis.location.href);
+      address.searchParams.set("vision_refresh", String(revision));
+      element.src = address.href;
+    }
+  }, [revision, snapshot, url]);
   useEffect(() => {
     if (!snapshot) return;
     const controller = new AbortController();
     let currentUrl: string | undefined;
     let timer: ReturnType<typeof setTimeout>;
+    let lastImage = 0;
     async function read() {
       try {
         const response = await fetch(url, { cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(3500)]) });
@@ -117,8 +99,9 @@ export function NativeImage({ camera, startCamera, analyze, report, hidden, name
         image.current.src = next;
         if (currentUrl) URL.revokeObjectURL(currentUrl);
         currentUrl = next;
+        lastImage = performance.now();
       } catch {
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && performance.now() - lastImage > 2500) {
           image.current?.removeAttribute("src");
           report(id, { ready: false, frame: undefined });
         }
@@ -142,20 +125,25 @@ export function NativeImage({ camera, startCamera, analyze, report, hidden, name
 
   useEffect(() => {
     if (!startCamera || !analyze) return;
-    return startCamera({
+    let expiry: ReturnType<typeof setTimeout>;
+    const stop = startCamera({
       source,
       getFrame: () => image.current,
       onResult: result => {
         const frame = result as unknown as Frame | null;
-        if (frame && validFrame(frame)) report(id, { frame, session: frame.session_id });
-        else report(id, { frame: undefined });
+        if (frame && validFrame(frame)) {
+          clearTimeout(expiry);
+          report(id, { frame, session: frame.session_id });
+          expiry = setTimeout(() => report(id, { frame: undefined }), 2500);
+        }
       },
     });
+    return () => { clearTimeout(expiry); stop(); report(id, { frame: undefined, session: undefined }); };
   }, [id, source, startCamera, analyze, report]);
 
   return (
     // eslint-disable-next-line @next/next/no-img-element -- same-origin live camera or bounded snapshot
-    <img ref={image} src={snapshot ? undefined : url} alt={name} style={hidden ? { display: "none" } : undefined}
+    <img ref={image} alt={name} style={hidden ? { display: "none" } : undefined}
       onLoad={() => report(id, { ready: true })}
       onError={() => { image.current?.removeAttribute("src"); report(id, { ready: false, frame: undefined }); }} />
   );

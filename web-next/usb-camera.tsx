@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ManualObjectLink, ObjectName } from "./object-presentation";
 import { useLive } from "./live";
 import { type Translate } from "./messages";
@@ -10,11 +10,11 @@ import styles from "./vision.module.css";
 const path = api + "/usb-rgb-ir";
 const calibration = path + "/calibration";
 type Request = Transport["request"];
-type Status = {
+export type UsbStatus = {
   state: string;
   session_id: string | null;
   capture_status?: string;
-  view_key?: string;
+  managed?: boolean;
   streams?: { kind: string; width: number; height: number; subtype: string }[];
   statistics?: {
     fps: number; valid_pairs: number; rejected_pairs: number;
@@ -37,7 +37,7 @@ type Optical = {
 };
 type Profile = { profile_id: string; fit_poses: number; rms_px: number };
 type Station = { qualification: string; candidate_id?: string; fit_rms_px: number; check_rms_px: number; position_error_m: number; angle_error_deg: number };
-let localView: { session: string; key: string } | undefined;
+const noPairs: import("./live").Pair[] = [];
 
 function post(body: unknown): RequestInit {
   return {
@@ -46,6 +46,28 @@ function post(body: unknown): RequestInit {
     signal: AbortSignal.timeout(20000),
   };
 }
+export async function startUsbCapture(request: Request, mode = "shared", profile = "preview") {
+  return request<UsbStatus>(path + "/start", post({ mode, profile, fps: 10, ttl_seconds: 300 }));
+}
+
+export function useUsbPreview(request: Request, revision: number) {
+  const [connected, setConnected] = useState<boolean | null>(null);
+  const [checking, setChecking] = useState(true);
+  useEffect(() => {
+    const controller = new AbortController();
+    setChecking(true);
+    void request<{ connected: boolean | null }>(path + "/devices", {
+      cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(9000)]),
+    }).then(value => {
+      if (!controller.signal.aborted) setConnected(value.connected);
+    }).catch(() => { /* Keep the last confirmed discovery result. */ }).finally(() => {
+      if (!controller.signal.aborted) setChecking(false);
+    });
+    return () => controller.abort();
+  }, [request, revision]);
+  return { connected, checking };
+}
+
 function download(name: string, blob: Blob) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -69,7 +91,7 @@ export function UsbCamera({ request, t }: Readonly<{ request: Request; t: Transl
   </details>;
 }
 function CameraControls({ request, t }: Readonly<{ request: Request; t: Translate }>) {
-  const [status, setStatus] = useState<Status>();
+  const [status, setStatus] = useState<UsbStatus>();
   const [optical, setOptical] = useState<Optical>();
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [mode, setMode] = useState("shared");
@@ -84,10 +106,8 @@ function CameraControls({ request, t }: Readonly<{ request: Request; t: Translat
   const session = status?.session_id;
   const running = status?.state === "running";
   const active = running || status?.state === "starting" || status?.state === "stopping";
-  const code = active && session === localView?.session ? localView?.key : undefined;
-  const pairs = useMemo(() => code ? [{ id: "usb-rgb-ir", code }] : [], [code]);
-  const { frames } = useLive(request, pairs, 0);
-  const frame = running && code ? frames.find(item => item.id === "usb-rgb-ir" && item.frame.session_id === session)?.frame : undefined;
+  const { frames } = useLive(request, noPairs, 0, true);
+  const frame = running ? frames.find(item => item.id === "operator-rgbd" && item.frame.session_id === session)?.frame : undefined;
   const aligned = !!(frame && status?.alignment_id && status.alignment_from_sequence != null && frame.sequence >= status.alignment_from_sequence);
   const board = optical?.session_id === session ? optical : undefined;
 
@@ -97,12 +117,11 @@ function CameraControls({ request, t }: Readonly<{ request: Request; t: Translat
     async function read() {
       if (!operation.current) {
         try {
-          const value = await request<Status>(path + "/status", { cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(3500)]) });
+          const value = await request<UsbStatus>(path + "/status", { cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(3500)]) });
           if (!controller.signal.aborted && !operation.current) {
             setStatus(value);
-            if (value.state !== "running" && value.state !== "starting" && localView?.session === value.session_id) localView = undefined;
           }
-        } catch { if (!controller.signal.aborted) setStatus(undefined); }
+        } catch { /* Preserve the last confirmed status. */ }
       }
       if (!controller.signal.aborted) timer = setTimeout(() => void read(), 1000);
     }
@@ -127,7 +146,7 @@ function CameraControls({ request, t }: Readonly<{ request: Request; t: Translat
     finally { operation.current = false; setBusy(false); }
   }
   async function command(name: string, body: unknown) {
-    setStatus(await request<Status>(path + "/" + name, post(body)));
+    setStatus(await request<UsbStatus>(path + "/" + name, post(body)));
   }
   function boardAction(name: string, extra = {}) {
     if (!session) return;
@@ -139,15 +158,14 @@ function CameraControls({ request, t }: Readonly<{ request: Request; t: Translat
   }
   const stationTemplate = { profile_id: selected, station_id: "", frame_id: "", frame_revision: "", fit: [], check: [], reference_pose: { frame: "", position_m: [0, 0, 0], orientation: [0, 0, 0, 1] } };
   return <div className={styles.usbControls}>
-    <p>{t("usbHelp")}</p>
+    <p>{t(status?.managed ? "usbManaged" : "usbHelp")}</p>
     <div className={styles.scanActions}>
       <label>{t("usbAccess")} <select value={mode} disabled={busy || active} onChange={event => setMode(event.target.value)}><option value="shared">SharedReadOnly</option><option value="exclusive">ExclusiveControl</option></select></label>
       <button disabled={busy || active || !status} onClick={() => void act(async () => {
-        const value = await request<Status>(path + "/start", post({ mode, profile: "native", fps: 10, ttl_seconds: 300 }));
-        if (value.session_id && value.view_key) localView = { session: value.session_id, key: value.view_key };
+        const value = await startUsbCapture(request, mode, "native");
         setStatus(value);
       })}>{t("usbStart")}</button>
-      <button disabled={busy || !active || !session} onClick={() => void act(async () => { await command("stop", { session_id: session }); localView = undefined; })}>{t("usbStop")}</button>
+      <button disabled={busy || !active || !session || status?.managed} onClick={() => void act(async () => { await command("stop", { session_id: session }); })}>{t("usbStop")}</button>
       <span role="status">{status?.state ?? t("usbUnavailable")} · {status?.capture_status ?? "—"}</span>
     </div>
     {error && <p role="alert">{t("usbError")}</p>}
@@ -167,7 +185,7 @@ function CameraControls({ request, t }: Readonly<{ request: Request; t: Translat
     <ManualObjectLink frame={frame} t={t} request={request} />
     <p>{t("usbSync")} · {status?.statistics?.valid_pairs ?? 0} / {status?.statistics?.rejected_pairs ?? 0} · {format(status?.statistics?.fps)} FPS · P50 {format(status?.statistics?.skew_p50_ms)} ms · P95 {format(status?.statistics?.skew_p95_ms)} ms · {frame?.quality?.state ?? "—"}</p>
     <p>{aligned ? t("usbAligned") : status?.alignment_id ? t("waiting") : t("usbRaw")}{aligned && status?.common_support && " · " + format(status.common_support.fraction * 100) + "%"} · {t("usbIrHelp")}</p>
-    {active && !code && <p>{t("usbNoView")}</p>}
+    {active && !frame && <p>{t("usbWaitingPreview")}</p>}
     <section className={styles.scanSource}>
       <h3>{t("usbOptical")}</h3>
       <p>{t("usbBoardHelp")}</p>
@@ -199,8 +217,8 @@ function CameraControls({ request, t }: Readonly<{ request: Request; t: Translat
       <h3>{t("usbProfiles")}</h3>
       <div className={styles.scanActions}>
         <select aria-label={t("usbProfiles")} value={selected} onChange={event => setSelected(event.target.value)}><option value="">—</option>{profiles.map(profile => <option key={profile.profile_id} value={profile.profile_id}>{profile.profile_id.slice(0, 12)} · RMS {format(profile.rms_px)} px</option>)}</select>
-        <button disabled={busy || !running || !selected} onClick={() => void act(async () => setStatus(await request<Status>(calibration + "/align", post({ session_id: session, profile_id: selected }))))}>{t("usbAligned")}</button>
-        <button disabled={busy || !running} onClick={() => void act(async () => setStatus(await request<Status>(calibration + "/align", post({ session_id: session, profile_id: null }))))}>{t("usbRaw")}</button>
+        <button disabled={busy || !running || !selected} onClick={() => void act(async () => setStatus(await request<UsbStatus>(calibration + "/align", post({ session_id: session, profile_id: selected }))))}>{t("usbAligned")}</button>
+        <button disabled={busy || !running} onClick={() => void act(async () => setStatus(await request<UsbStatus>(calibration + "/align", post({ session_id: session, profile_id: null }))))}>{t("usbRaw")}</button>
         <button disabled={busy || !selected} onClick={() => void act(async () => {
           await request(calibration + "/invalidate", post({ profile_id: selected }));
           setSelected(""); await refreshProfiles();

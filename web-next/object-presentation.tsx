@@ -7,7 +7,7 @@ import { type Language, type Translate } from "./messages";
 import styles from "./vision.module.css";
 
 type Item = Frame["objects"][number];
-const Names = createContext<{label:(id:string)=>string|undefined;load:()=>void}>({label:()=>undefined,load:()=>{}});
+const Names = createContext<{label:(item:Item)=>string;load:()=>void}>({label:item=>item.label,load:()=>{}});
 export function CatalogNames({children,request,language}:Readonly<{children:ReactNode;request:Transport["request"];language:Language}>) {
   const [categories,setCategories]=useState<Category[]>([]);
   const checked=useRef(false);
@@ -16,19 +16,20 @@ export function CatalogNames({children,request,language}:Readonly<{children:Reac
     checked.current=true;
     void request<{categories:Category[]}>(endpoint+"/categories",readOptions()).then(value=>setCategories(value.categories)).catch(()=>{});
   },[request]);
-  return <Names.Provider value={{label:id=>categories.find(category=>category.category_id===id)?.labels[language],load}}>{children}</Names.Provider>;
+  return <Names.Provider value={{label:item=>item.category_labels?.[language]??(item.category_id!=="unknown"?categories.find(category=>category.category_id===item.category_id)?.labels[language]:undefined)??item.label,load}}>{children}</Names.Provider>;
 }
 
 export function ObjectName({item,link}:Readonly<{item:Item;link?:string}>) {
   const names=useContext(Names);
-  useEffect(()=>{if(item.category_id)names.load();},[item.category_id,names.load]);
+  useEffect(()=>{if(item.category_id&&!item.category_labels)names.load();},[item.category_id,item.category_labels,names.load]);
   const confirmed=item.association_status==="confirmed"&&item.catalog_object_id&&item.object_display_name&&Number.isInteger(item.catalog_revision);
-  const label=confirmed?item.object_display_name:item.category_id&&item.category_id!=="unknown"?names.label(item.category_id)??item.label:item.label;
+  const label=confirmed?item.object_display_name:names.label(item);
   return confirmed&&link?<a href={"/vision?object="+encodeURIComponent(item.catalog_object_id!)} title={link}>{label}</a>:<>{label}</>;
 }
 
 type BoundingBox=[number,number,number,number];
 export function ManualObjectLink({frame,t,request}:Readonly<{frame?:Frame;t:Translate;request:Transport["request"]}>) {
+  const names=useContext(Names);
   const [frozen,setFrozen]=useState<Frame>();
   const [rows,setRows]=useState<ObjectRecord[]>([]);
   const [cursor,setCursor]=useState<string|null>(null);
@@ -108,7 +109,7 @@ export function ManualObjectLink({frame,t,request}:Readonly<{frame?:Frame;t:Tran
       {box&&ref&&<span className={styles.objectFrozenBox} style={{left:box[0]/ref.width*100+"%",top:box[1]/ref.height*100+"%",width:(box[2]-box[0])/ref.width*100+"%",height:(box[3]-box[1])/ref.height*100+"%"}}/>}
     </div>
     <label>{t("objectDetection")} <select value={track??""} onChange={event=>{setTrack(event.target.value===""?null:Number(event.target.value));setRoi(null);}} disabled={busy}>
-      <option value="">{t("objectManualRoi")}</option>{frozen.objects.map(item=><option key={item.track_id} value={item.track_id}>#{item.track_id} {item.object_display_name&&item.association_status==="confirmed"?item.object_display_name:item.label}</option>)}
+      <option value="">{t("objectManualRoi")}</option>{frozen.objects.map(item=><option key={item.track_id} value={item.track_id}>#{item.track_id} {item.object_display_name&&item.association_status==="confirmed"?item.object_display_name:names.label(item)}</option>)}
     </select></label>
     {track===null&&ref&&<fieldset className={styles.objectVector}><legend>{t("objectManualRoi")}</legend>
       {(["x1","y1","x2","y2"] as const).map((axis,i)=><label key={axis}>{axis}<input type="number" step={1} min={0} max={i%2===0?ref.width:ref.height} value={roi?.[i]??0} disabled={busy} onChange={event=>{

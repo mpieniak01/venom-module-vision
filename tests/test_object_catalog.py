@@ -27,8 +27,11 @@ from venom_module_vision.object_contracts import (
     SplitObject,
 )
 from venom_module_vision.object_taxonomy import (
+    ADE20K_RAW_LABELS,
     CATEGORIES,
     LABEL_MAPPINGS,
+    ade20k_classes,
+    annotate_detection,
     resolve_label,
 )
 from venom_module_vision.spatial_map import MapDocument
@@ -149,6 +152,40 @@ def test_taxonomy():
     assert resolve_label("vision", "demo", "chair") is None
     assert resolve_label("vision", "unverified", "chair") is None
     assert resolve_label("quest", "webxr-scene", "vendor-special") is None
+
+
+def test_complete_model_taxonomy_keeps_legacy_labels():
+    assert len(ADE20K_RAW_LABELS) == len(set(ADE20K_RAW_LABELS)) == 150
+    assert {
+        mapping.raw_label
+        for mapping in LABEL_MAPPINGS
+        if mapping.provider == "vision"
+        and mapping.profile == "segformer"
+        and mapping.runtime.startswith("nvidia/")
+    } == set(ADE20K_RAW_LABELS)
+    classes = ade20k_classes()
+    assert classes[3] == {"class_id": 3, "raw_label": "floor", "category_id": "floor"}
+    assert classes[28]["category_id"] == "rug"
+    assert classes[89]["category_id"] == "television"
+    for profile in ("scene", "segformer"):
+        assert all(
+            resolve_label("vision", profile, label) for label in ADE20K_RAW_LABELS
+        )
+        assert resolve_label("vision", profile, "armchair").category_id == "chair"
+        assert resolve_label("vision", profile, "windowpane").relation == "broader"
+        assert (
+            resolve_label("vision", profile, "television").category_id == "television"
+        )
+    original = {"label": "refrigerator", "track_id": 1}
+    item = annotate_detection("scene", original)
+    assert item["label"] == original["label"] and item["category_id"] == "refrigerator"
+    assert item["category_labels"]["pl"] == "Lodówka"
+    assert "category_id" not in original
+    assert annotate_detection("scene", {"label": "future-class"}) == {
+        "label": "future-class",
+        "category_id": "unknown",
+    }
+    assert annotate_detection("hog", {"label": "rider-pi"})["category_id"] == "rider_pi"
 
 
 def test_revisions_idempotency_history_and_filters(catalog):

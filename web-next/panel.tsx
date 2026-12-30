@@ -1,6 +1,6 @@
 "use client";
 
-import { UsbCamera } from "./usb-camera";
+import { UsbCamera, useUsbPreview } from "./usb-camera";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
@@ -507,8 +507,14 @@ function LiveViews({
   const [cameraDetails, setCameraDetails] = useState<Record<string, CameraDetails>>({});
   const [revision, setRevision] = useState(0);
   const [previews, setPreviews] = useState<Record<string, PreviewState>>({});
+  const [seenShared, setSeenShared] = useState<string[]>([]);
   const discovery = useNativeCameras(request, revision);
-  const { frames, missing, disconnect } = useLive(request, pairs, revision, true);
+  const { frames, missing, disconnect } = useLive(request, pairs, 0, true);
+  const usb = useUsbPreview(request, revision);
+  useEffect(() => {
+    const shared = frames.filter(item => item.id.startsWith("operator-")).map(item => item.id);
+    setSeenShared(old => shared.every(id => old.includes(id)) ? old : [...new Set([...old, ...shared])]);
+  }, [frames]);
   const report = useCallback((id: string, patch: Partial<PreviewState>) => {
     setPreviews(previous => {
       const current = previous[id] ?? { ready: false };
@@ -521,22 +527,8 @@ function LiveViews({
     setPreviews(previous => Object.fromEntries(Object.entries(previous).filter(([id]) => active.has(id))));
   }, [discovery.cameras]);
   const sources = catalog.sources.filter((source) => source.id !== "recording");
-  const recent = new Set(catalog.recent_sources);
+  const recent = new Set(catalog.recent_sources ?? []);
   for (const { frame } of frames) recent.add(frame.source_id);
-  useEffect(() => {
-    const update = () => {
-      if (!document.hidden) refresh();
-    };
-    const timer = window.setInterval(update, 15000);
-    document.addEventListener("visibilitychange", update);
-    const changed=(e:StorageEvent)=>{if(e.key==="vision-mode")update()};
-    window.addEventListener("storage",changed);
-    return () => {
-      window.removeEventListener("storage",changed);
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", update);
-    };
-  }, [refresh]);
   const owned = new Set(Object.values(previews).map(preview => preview.session));
   const passiveSessions = new Set(frames.filter(item => item.id.startsWith("operator-")).map(item => item.frame.session_id));
   const feeds = frames.flatMap(({ frame, id }) => {
@@ -557,6 +549,10 @@ function LiveViews({
     return [{ source, id: native.id, native, ready: preview?.ready, frame: shared?.frame ?? preview?.frame, shared: !!shared }];
   });
   const displayedFeeds: Slot[] = [...nativeSlots, ...feeds.filter(feed => !consumed.has(feed.id))];
+  const knownShared = seenShared.flatMap(id => {
+    const source = sources.find(item => id === "operator-" + item.id);
+    return source && !displayedFeeds.some(row => row.source.id === source.id) ? [{ source, id }] : [];
+  });
 
   const models = catalog.models.filter(
     (model) =>
@@ -622,11 +618,20 @@ function LiveViews({
       </label>
     );
   }
+  const localUsb = sources.find(item => item.id === "rgbd" && usb.connected === true);
+  const sharedSlots: Slot[] = [
+    ...displayedFeeds.filter(row => row.id.startsWith("operator-")),
+    ...knownShared,
+    ...(localUsb && ![...displayedFeeds, ...knownShared].some(row => row.id === "operator-rgbd") ? [{ source: localUsb, id: "operator-rgbd" }] : []),
+  ].sort((a, b) => a.id.localeCompare(b.id));
   const allSlots: Slot[] = [
-    ...displayedFeeds,
+    ...nativeSlots,
+    ...sharedSlots,
+    ...displayedFeeds.filter(row => !row.native && !row.id.startsWith("operator-")),
     ...sources
-      .filter((item) => !onlyLive || recent.has(item.id) || (item.id === "rgbd" && discovery.usbConnected === true))
-      .filter((item) => !displayedFeeds.some((row) => row.source.id === item.id))
+      .filter((item) => !onlyLive || recent.has(item.id))
+      .filter((item) => item !== localUsb)
+      .filter((item) => ![...displayedFeeds, ...knownShared].some((row) => row.source.id === item.id))
       .map((source) => ({
         source,
         id: "idle-" + source.id,
@@ -642,6 +647,7 @@ function LiveViews({
   }
 
   function refreshCameras() {
+    setSeenShared(frames.filter(item => item.id.startsWith("operator-")).map(item => item.id));
     setRevision(value => value + 1);
     refresh();
   }
@@ -658,7 +664,7 @@ function LiveViews({
           <span>
             {t("recent")} · {catalog.recent_sources ? recent.size : "—"}
           </span>
-          <button type="button" className={styles.refreshCameras} onClick={refreshCameras} disabled={refreshing || discovery.checking} aria-busy={discovery.checking}>
+          <button type="button" className={styles.refreshCameras} onClick={refreshCameras} disabled={refreshing || discovery.checking} aria-busy={discovery.checking || usb.checking}>
             <RotateCcw size={16} /> {t("refresh")}
           </button>
           <label>
@@ -667,6 +673,7 @@ function LiveViews({
               checked={onlyLive}
               onChange={(event) => {
                 setFocus("");
+                setSeenShared(frames.filter(item => item.id.startsWith("operator-")).map(item => item.id));
                 setOnlyLive(event.target.checked);
               }}
             />
@@ -674,7 +681,7 @@ function LiveViews({
           </label>
         </header>
         <small aria-live="polite">
-          {checked} · {t("passive")}
+          {checked} · {usb.checking && `USB RGB/IR · ${t("loading")} · `}{t("passive")}
         </small>
         <details>
           <summary>{t("cameraSettings")} <ChevronDown size={16} /></summary>
@@ -747,8 +754,8 @@ function LiveViews({
         {allSlots.map(({ source, frame, id, native, ready, shared }) => {
           const Icon = icons[source.id as keyof typeof icons] ?? Camera;
           const href = routes[source.id];
-          const same = displayedFeeds.filter((feed) => feed.source.id === source.id);
-          const cameraName = source.id === "rgbd" && (id.startsWith("operator-") || (!frame && discovery.usbConnected === true))
+          const same = allSlots.filter((feed) => feed.source.id === source.id);
+          const cameraName = id === "operator-rgbd"
             ? "USB RGB / IR" : source.name;
           const name = cameraName + (same.length > 1 ? " · " + (same.findIndex(feed => feed.id === id) + 1) : "");
           const live = !!frame || !!ready;
@@ -759,7 +766,8 @@ function LiveViews({
           const nativeImage = native && (
             <div className={styles.nativeImage} style={frame || !ready ? { display: "none" } : undefined}>
               <NativeImage
-                key={id + "-" + discovery.revision}
+                key={id}
+                revision={revision}
                 camera={native}
                 startCamera={startCamera}
                 analyze={!shared}
@@ -772,8 +780,8 @@ function LiveViews({
           const standby = !live && (
             <div className={styles.standby}>
               <Icon size={29} strokeWidth={1.5} />
-              {source.id === "rgbd" && discovery.usbConnected === true && !recent.has(source.id) ? (
-                <strong>{t("cameraConnected")}</strong>
+              {id === "operator-rgbd" ? (
+                <strong>{t(usb.connected === true ? "cameraConnected" : usb.connected === false ? "cameraDisconnected" : "sourceUnavailable")}</strong>
               ) : recent.has(source.id) ? (
                 <>
                   <strong className={styles.received}>{t("received")}</strong>
@@ -783,7 +791,7 @@ function LiveViews({
                 <strong>{t(native ? (previews[id] ? "noSignal" : "loading") : state === "unavailable" ? "sourceUnavailable" : "idle")}</strong>
               )}
               {source.id === "quest" && <small>{t("headset")}</small>}
-              {["usb", "rgbd", "rtsp"].includes(source.id) && !(source.id === "rgbd" && discovery.usbConnected === true) && (
+              {["usb", "rgbd", "rtsp"].includes(source.id) && id !== "operator-rgbd" && (
                 <small>{t("provider")}</small>
               )}
             </div>
@@ -1072,7 +1080,6 @@ export default function VisionPanel(props: Readonly<PanelProps>) {
       .catch(() => {
         if (!signal.aborted) {
           setFailed(true);
-          setCatalog((old) => old && { ...old, recent_sources: undefined });
         }
       })
       .finally(() => {

@@ -1,5 +1,7 @@
 """HTTP boundary for local analysis. Never accept device paths or URLs."""
 
+import os
+from contextlib import asynccontextmanager
 from pathlib import Path
 from re import fullmatch
 from threading import BoundedSemaphore
@@ -12,9 +14,16 @@ from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from .. import live
+from ..object_taxonomy import (
+    CATEGORIES,
+    LABEL_MAPPINGS,
+    MAPPING_VERSION,
+    ade20k_classes,
+)
 from ..pipeline import Pipeline, StaleFrame
 from ..profiles import LiveProfiles, Selection
 from ..sources import MAX_BODY, Packet
+from ..usb_provider import UsbPreviewSupervisor
 from ..usb_provider import provider as usb_provider
 from .maps import _operator_view
 from .maps import router as maps_router
@@ -26,7 +35,21 @@ from .spaces import router as spaces_router
 from .usb import router as usb_router
 from .usb_calibration import router as usb_calibration_router
 
-router = APIRouter(prefix="/api/vision/v1", tags=["Vision"])
+
+@asynccontextmanager
+async def vision_lifespan(app):
+    supervisor = None
+    if os.getenv("VISION_USB_AUTO_PREVIEW", "").lower() in {"1", "true", "yes", "on"}:
+        supervisor = UsbPreviewSupervisor(usb_provider)
+        supervisor.start()
+    try:
+        yield
+    finally:
+        if supervisor is not None:
+            supervisor.close()
+
+
+router = APIRouter(prefix="/api/vision/v1", tags=["Vision"], lifespan=vision_lifespan)
 router.include_router(maps_router)
 router.include_router(objects_router)
 router.include_router(observations_router)
@@ -44,6 +67,18 @@ _last_frame: dict[str, float] = {}
 def rider_owner(request: Request):
     read = getattr(getattr(request.app.state, "rider", None), "preview_owner", None)
     return read() if read else "unknown"
+
+
+@router.get("/taxonomy")
+def taxonomy():
+    """Static model vocabulary, independent of any camera or catalogue records."""
+    return {
+        "schema_version": 1,
+        "mapping_version": MAPPING_VERSION,
+        "categories": CATEGORIES,
+        "mappings": LABEL_MAPPINGS,
+        "model_classes": {"ade20k": ade20k_classes()},
+    }
 
 
 @router.get("/status")

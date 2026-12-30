@@ -10,26 +10,15 @@ from time import monotonic
 
 from fastapi import HTTPException
 
+from .object_taxonomy import CATEGORIES_BY_ID, detectable_categories, resolve_label
 from .sources import SOURCES, Packet
 
 VIEW_TTL = 2.5
 MAX_VIEWS = 4
-LABELS = [
-    "chair",
-    "door",
-    "table",
-    "bottle",
-    "plant",
-    "sofa",
-    "car",
-    "bicycle",
-    "monitor",
-    "television",
-    "cabinet",
-    "curtain",
-    "lamp",
-    "animal",
-]
+_PROFILE_CATEGORIES = {
+    profile: detectable_categories(profile) for profile in ("hog", "segformer", "scene")
+}
+LABELS = sorted(set().union(*_PROFILE_CATEGORIES.values()) - {"person"})
 SIGNALS = (
     "vision.person",
     "vision.motion",
@@ -142,17 +131,22 @@ def observe(result: dict):
         _readings[key] = Samples(session, seq, now, {}, {})
         return
     objects = [item for item in result["objects"] if item["score"] >= 0.6]
+    profile = result.get("profile", "")
+    supported = _PROFILE_CATEGORIES.get(profile, frozenset())
+    seen = {
+        mapping.category_id
+        for obj in objects
+        if (mapping := resolve_label("vision", profile, obj["label"]))
+        and mapping.relation == "exact"
+    }
     values = {
         "vision.person": any(item["label"] == "person" for item in objects),
         "vision.objects": len(objects),
         "vision.motion": any(item["motion"] == "moving" for item in objects),
     }
-    if result.get("profile") in ("segformer", "scene"):
-        seen = {
-            ("television" if obj["label"] == "television receiver" else obj["label"])
-            for obj in objects
-        }
-        values.update({f"vision.{label}": label in seen for label in LABELS})
+    values.update(
+        {f"vision.{label}": label in seen for label in supported - {"person"}}
+    )
     if (
         any(item.get("motion") in ("unknown", "new") for item in objects)
         and not values["vision.motion"]
@@ -174,6 +168,12 @@ def observe(result: dict):
                 # baseline. Reuse the old sample without refreshing its TTL.
                 stable[signal] = prior.confirmed[signal]
     _readings[key] = Samples(session, seq, now, values, stable)
+
+
+def signal_labels() -> dict[str, dict[str, str]]:
+    return {
+        f"vision.{key}": CATEGORIES_BY_ID[key].labels for key in ["person", *LABELS]
+    }
 
 
 def reading(device_id: str, capability: str):

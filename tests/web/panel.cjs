@@ -151,11 +151,14 @@ async function run() {
     const errors = [],
       requests = [];
     page.on("pageerror", (error) => errors.push(error.message));
+    let catalogChecks = 0;
+    page.on("request", request => { if (new URL(request.url()).pathname === "/api/vision/v1/status") catalogChecks++; });
     const base = origin || "http://127.0.0.1:12345";
     let img;
     let img43;
     let fail = false;
     const usbSession = "c".repeat(32);
+    const usbStarts = [];
     let usbStatus = { state: "idle", session_id: null };
     let usbConnected = false;
     let usbDiscoveryGate = null;
@@ -220,6 +223,7 @@ async function run() {
         const body = req.postDataJSON();
         if (name === "start") {
           assert.deepEqual(body, { mode: "shared", profile: "native", fps: 10, ttl_seconds: 300 });
+          usbStarts.push(body.profile);
           usbStatus = { state: "running", session_id: usbSession, capture_status: "pair_valid", statistics: { valid_pairs: 1, rejected_pairs: 0, fps: 5, skew_p50_ms: 10, skew_p95_ms: 12 } };
           return route.fulfill({ json: { ...usbStatus, view_key: "c".repeat(32) } });
         }
@@ -363,9 +367,9 @@ async function run() {
         scans.push("loona");
         return route.fulfill({ json: { media: { id: loonaId, phase: robotsActive ? "connected" : "idle", frame_age_seconds: 0.1 } } });
       }
-      if (!origin && [base + "/api/v1/rider/camera/vision-preview", base + `/api/loona/v1/media/${loonaId}/stream.mjpg`].includes(req.url())) {
+      if (!origin && [base + "/api/v1/rider/camera/vision-preview", base + `/api/loona/v1/media/${loonaId}/stream.mjpg`].includes(new URL(req.url()).origin + new URL(req.url()).pathname)) {
         assert.equal(req.method(), "GET");
-        const rider = req.url().endsWith("/vision-preview");
+        const rider = new URL(req.url()).pathname.endsWith("/vision-preview");
         if (rider && failRiderSnapshot) return route.fulfill({ status: 503 });
         return route.fulfill({ contentType: "image/png", body: Buffer.from((rider ? img43 : img).split(",")[1], "base64") });
       }
@@ -389,6 +393,7 @@ async function run() {
         });
       if (!origin && req.url() === base + "/api/vision/v1/camera-previews") {
         assert.equal(req.method(), "GET");
+        if (usbStatus.state === "running") return route.fulfill({ json: { frames: [{ ...mock({ source_id:"rgbd", session_id: usbSession, sequence: ++seq, profile:"hog", rgb:"frame" }, img43), depth_kind: "none", images: { rgb: img43, ir: img43 } }] } });
         return route.fulfill({ json: { frames: (passivePreviews || duplicatePairedPreviews) ? ["quest", "rgbd"].map(source_id => mock(
           { source_id, session_id: (duplicatePairedPreviews ? "remote-" : "passive-") + source_id, sequence: ++seq, profile: "hog", rgb: "frame" }, img)) : [] } });
       }
@@ -479,6 +484,7 @@ async function run() {
       await usb.getByRole("button", { name: "Zatrzymaj RGB/IR" }).click();
       await usb.getByText("stopped", { exact: false }).waitFor();
       await usb.locator("summary").click();
+      await page.locator("[data-live=rgbd]").waitFor({ state: "detached" });
       console.log("USB RGB/IR workspace OK: scoped view, paired images, guided progress and stop");
     }
     await page.getByLabel("Tylko dostępne").uncheck();
@@ -523,7 +529,21 @@ async function run() {
       assert.deepEqual([...new Set(scans)].sort(), ["loona", "rider", "xiaomi"]);
       assert.equal(await page.locator("[data-live] img:visible").count(), 3);
       assert.equal(previewRequests.length, 1);
-      assert(previewRequests[0].endsWith("?existing_only=true"));
+      const discoveryCount = scans.length;
+      const statusCount = catalogChecks;
+      await page.waitForTimeout(16000);
+      assert.equal(scans.length, discoveryCount, "no periodic device discovery");
+      assert.equal(catalogChecks, statusCount, "no periodic catalog refresh");
+      assert.equal(previewRequests.length, 1, "camera image stays attached");
+      assert.equal(new URL(previewRequests[0]).searchParams.get("existing_only"), "true");
+      await click("Odśwież kamery");
+      await page.waitForFunction(previous => {
+        const src = document.querySelector("[data-slot=xiaomi] img")?.src;
+        return !!src && src !== previous;
+      }, previewRequests[0]);
+      await page.getByRole("heading", { name: "Aktywne podglądy · 3" }).waitFor();
+      assert.equal(previewRequests.length, 2, "manual refresh reopens a completed native stream");
+      assert.notEqual(previewRequests[1], previewRequests[0]);
       // Different source aspect ratios, raw/analysis changes and signal loss
       // must preserve even the second row's position.
       await page.setViewportSize({ width: 1080, height: 960 });
@@ -653,6 +673,22 @@ async function run() {
       await assertGeometry();
       await page.evaluate(() => window.cameraResults.xiaomi(null));
       await viewport("xiaomi").locator("[data-frame-image]").waitFor({ state: "detached" });
+      // A shared analysis temporarily takes ownership from local analysis. If
+      // its feed ends, the previous local frame must not reappear indefinitely.
+      await page.evaluate(frame => window.cameraResults.xiaomi(frame), xiaomiFrame);
+      await viewport("xiaomi").locator("[data-frame-image]").waitFor();
+      await page.evaluate(frame => {
+        const channel = new BroadcastChannel("venom-vision-live-v1");
+        window.sharedAnalysis = channel;
+        channel.postMessage({ ...frame, session_id: "shared-wifi", sequence: 2 });
+      }, xiaomiFrame);
+      await page.waitForFunction(() => !window.cameraResults.xiaomi);
+      await page.evaluate(() => {
+        window.sharedAnalysis.postMessage({ session_id: "shared-wifi", ended: true });
+        window.sharedAnalysis.close();
+      });
+      await page.waitForFunction(() => !!window.cameraResults.xiaomi);
+      await viewport("xiaomi").locator("[data-frame-image]").waitFor({ state: "detached" });
       await page.setViewportSize({ width: 390, height: 960 });
       const [mobileXiaomi, mobileRider] = await Promise.all([viewport("xiaomi").boundingBox(), viewport("rider").boundingBox()]);
       near(mobileXiaomi.x, mobileRider.x, "mobile cameras stack vertically");
@@ -666,14 +702,24 @@ async function run() {
       await click("Odśwież kamery");
       await page.getByRole("heading", { name: "Aktywne podglądy · 2" }).waitFor();
       await page.getByText("USB RGB / IR", { exact: true }).first().waitFor();
+      assert.equal(await page.locator("[data-slot=rgbd]").getByRole("button", { name: "Uruchom RGB/IR" }).count(), 0);
+      await click("Odśwież kamery");
+      await page.waitForTimeout(300);
+      assert.equal(usbStarts.filter(profile => profile === "preview").length, 0, "discovery never starts hardware");
       assert.equal(await page.getByLabel("Tylko dostępne").isChecked(), false);
-      assert(previewRequests.every(url => url.endsWith("?existing_only=true")));
+      assert(previewRequests.every(url => new URL(url).searchParams.get("existing_only") === "true"));
       passivePreviews = true;
       await page.getByRole("heading", { name: "Aktywne podglądy · 4" }).waitFor();
       await page.locator("[data-live=quest]").waitFor();
       await page.locator("[data-live=rgbd]").waitFor();
-      passivePreviews = false;
       usbConnected = false;
+      await click("Odśwież kamery");
+      await page.waitForFunction(() => [...document.querySelectorAll("button")].some(button => button.textContent.includes("Odśwież kamery") && button.getAttribute("aria-busy") === "false"));
+      passivePreviews = false;
+      await page.locator("[data-live=rgbd]").waitFor({ state: "detached" });
+      assert.equal(await page.locator("[data-camera-column=operator-rgbd]").count(), 1, "shared slot survives a temporary gap without local USB fallback");
+      assert.equal(await page.locator("[data-camera-column=operator-quest]").count(), 1, "remote shared slot survives a temporary gap");
+      await page.locator("[data-camera-column=operator-rgbd]").getByText("Kamera odłączona").waitFor();
       await page.getByLabel("Tylko dostępne").check();
       wifiConfigured = false;
       robotsActive = false;

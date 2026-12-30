@@ -437,3 +437,33 @@ def test_manager_failed_capture_retry_and_ttl(monkeypatch):
     manager.thread.join()
     assert result["statistics"]["rejected_pairs"] > 0
     assert result["statistics"]["valid_pairs"] == 0
+
+
+def test_managed_usb_preview_is_independent_of_web_viewers(monkeypatch):
+    source = usb.UsbProvider()
+    started = Event()
+    monkeypatch.setattr(usb, "connected_rgb_ir", lambda: True)
+    monkeypatch.setattr(usb, "bridge_available", lambda: True)
+
+    def run(config, session, key):
+        assert config.mode == "shared" and config.profile == "native"
+        assert config.ttl_seconds > 300
+        with source.lock:
+            source.state["state"] = "running"
+        started.set()
+        source.stop.wait(2)
+
+    monkeypatch.setattr(source, "_run", run)
+    supervisor = usb.UsbPreviewSupervisor(source)
+    supervisor.start()
+    try:
+        assert started.wait(1)
+        assert source.status()["managed"] is True
+        assert source.preview_key() == source.preview_key() is not None
+        with pytest.raises(usb.BridgeError, match="camera_busy"):
+            source.start(usb.StartUsb())
+    finally:
+        supervisor.close()
+        supervisor.thread.join(1)
+        source.thread.join(1)
+    assert not source.thread.is_alive()

@@ -60,6 +60,7 @@ export type Frame = {
   objects: {
     label: string;
     category_id?: string;
+    category_labels?: Partial<Record<"pl" | "en" | "de", string>>;
     catalog_object_id?: string;
     object_display_name?: string;
     association_status?: string;
