@@ -27,6 +27,13 @@ def test_all_sources_two_frames_concurrent():
     def process(key):
         first, second = [engine.analyze(sample(key, i)) for i in [1, 2]]
         json.dumps(second, allow_nan=False)
+        assert all(
+            obj["category_id"] == "demo_" + obj["label"] for obj in second["objects"]
+        )
+        assert all(
+            set(obj["category_labels"]) == {"pl", "en", "de"}
+            for obj in second["objects"]
+        )
         assert [x["track_id"] for x in first["objects"]] == [
             x["track_id"] for x in second["objects"]
         ]

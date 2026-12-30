@@ -173,10 +173,11 @@ export function useLive(request: Transport["request"], pairs: Pair[], revision: 
               add(id, frame);
             }
           }
-          else drop(id);
+          // A slow source may briefly have no new frame. The freshness timer
+          // expires it without clearing another source or flashing on a failed poll.
         }
       } catch {
-        if (!abort.signal.aborted) passiveSources.forEach(source => drop("operator-" + source));
+        // Keep independently received frames until their freshness deadline.
       } finally {
         if (!abort.signal.aborted) timers.set("operator", setTimeout(() => void readActive(), delay));
       }

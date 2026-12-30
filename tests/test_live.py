@@ -309,3 +309,34 @@ def test_rider_preview_has_one_owner(client, monkeypatch, owner):
     frame = client.post(URL, json=BODY | {"source_id": "rider"}).json()
     assert frame["profile"] == ("hog" if owner == "venom" else "raw")
     assert frame["analysis_location"] == owner
+
+
+def test_extended_signals_keep_legacy_exact_match(client, monkeypatch):
+    monkeypatch.setenv("VISION_AUTOMATION_TOKEN", "b" * 32)
+    result = {
+        "source_id": "usb",
+        "session_id": "taxonomy-test",
+        "sequence": 1,
+        "profile": "segformer",
+        "objects": [
+            {"label": "armchair", "motion": "static", "score": 0.9},
+            {"label": "microwave", "motion": "static", "score": 0.9},
+            {"label": "seat", "motion": "static", "score": 0.9},
+        ],
+    }
+    live.observe(result)
+    live.observe({**result, "sequence": 2})
+    assert live.reading("vision.usb", "vision.chair")[0] is False
+    assert live.reading("vision.usb", "vision.microwave")[0] is True
+    assert live.reading("vision.usb", "vision.furniture") is None
+    assert live.reading("vision.usb", "vision.floor") is None
+    assert live.signal_labels()["vision.microwave"]["pl"] == "Kuchenka mikrofalowa"
+
+
+def test_public_taxonomy(client):
+    data = client.get("/api/vision/v1/taxonomy").json()
+    classes = data["model_classes"]["ade20k"]
+    assert [item["class_id"] for item in classes] == list(range(150))
+    assert {item["category_id"] for item in classes} <= {
+        item["category_id"] for item in data["categories"]
+    }

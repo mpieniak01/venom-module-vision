@@ -38,6 +38,15 @@ class StartUsb(Contract):
     ttl_seconds: int = Field(default=120, ge=1, le=300)
 
 
+class ManagedUsb(StartUsb):
+    """Provider-owned shared capture with a daily renewal boundary."""
+
+    mode: Literal["shared"] = "shared"
+    profile: Literal["native"] = "native"
+    fps: float = Field(default=5, ge=0.1, le=10)
+    ttl_seconds: int = Field(default=86400, ge=1, le=86400)
+
+
 class StopUsb(Contract):
     session_id: str = Field(pattern=r"^[a-f0-9]{32}$")
 
@@ -308,6 +317,7 @@ class UsbProvider:
                 "state": "starting",
                 "session_id": session_id,
                 "capture_status": "waiting",
+                "managed": isinstance(config, ManagedUsb),
                 **config.model_dump(),
                 "streams": None,
                 "output_size": list(SIZE),
@@ -452,3 +462,35 @@ class UsbProvider:
 
 
 provider = UsbProvider()
+
+
+class UsbPreviewSupervisor:
+    """Maintain one shared source regardless of the number of viewers."""
+
+    def __init__(self, source):
+        self.source = source
+        self.closed = Event()
+        self.thread = Thread(target=self.run, name="vision-usb-preview", daemon=True)
+
+    def run(self):
+        while not self.closed.is_set():
+            with self.source.lock:
+                active = self.source.thread is not None and self.source.thread.is_alive()
+            if not active and connected_rgb_ir() is True and not self.closed.is_set():
+                try:
+                    self.source.start(ManagedUsb())
+                    if self.closed.is_set():
+                        self.source.stop.set()
+                except BridgeError:
+                    # A calibration command acquired the source in the meantime.
+                    pass
+            self.closed.wait(10)
+
+    def start(self):
+        self.thread.start()
+
+    def close(self):
+        self.closed.set()
+        with self.source.lock:
+            if self.source.state.get("managed"):
+                self.source.stop.set()

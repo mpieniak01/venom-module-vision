@@ -9,6 +9,7 @@ from typing import Any
 import cv2
 import numpy as np
 
+from .object_taxonomy import ADE20K_BACKGROUND
 from . import quality, robot_identity
 
 _MODELS = {
@@ -32,19 +33,7 @@ _PROFILES = {
         ("segformer", "depth"),
     ),
 }
-_BACKGROUND = {
-    "wall",
-    "sky",
-    "floor",
-    "ceiling",
-    "road",
-    "grass",
-    "sidewalk",
-    "earth",
-    "water",
-    "sea",
-    "sand",
-}
+_BACKGROUND = ADE20K_BACKGROUND
 _MAX_BOXES = 64
 
 
