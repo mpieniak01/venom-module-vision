@@ -92,13 +92,12 @@ def begin_quest(packet: Packet, scope: str, profile: str, key: str | None):
         packet.captured_ms,
         monotonic(),
     )
-    if scope == "operator":
-        if _quest_public is None or _quest_public[0] != session:
-            if _quest_public and (previous := _quest_sessions.get(_quest_public[0])):
-                previous.stopped = True
-                previous.updated = monotonic()
-            _operator_quest = None
-            _quest_public = (session, monotonic(), "starting")
+    if scope == "operator" and (_quest_public is None or _quest_public[0] != session):
+        if _quest_public and (previous := _quest_sessions.get(_quest_public[0])):
+            previous.stopped = True
+            previous.updated = monotonic()
+        _operator_quest = None
+        _quest_public = (session, monotonic(), "starting")
     return value
 
 
@@ -179,9 +178,9 @@ def quest_status():
         fresh_state = age <= VIEW_TTL
         available = True if fresh_state else None
         enabled = (reason != "stopped") if fresh_state else None
-        if reason == "live" and frame is None:
-            reason = "frame_expired"
-        elif reason == "starting" and not fresh_state:
+        if (reason == "live" and frame is None) or (
+            reason == "starting" and not fresh_state
+        ):
             reason = "frame_expired"
         if _quest_public[2] != "live":
             age = None

@@ -1,6 +1,6 @@
 import asyncio
-from contextlib import aclosing
 import time
+from contextlib import aclosing
 
 import numpy as np
 import pytest
@@ -380,9 +380,8 @@ def test_quest_local_and_private_scope(client, quest, monkeypatch):
     assert client.get(QUEST + "/status").status_code == 403
     from starlette.websockets import WebSocketDisconnect
 
-    with pytest.raises(WebSocketDisconnect):
-        with client.websocket_connect(QUEST + "/ws"):
-            pass
+    with pytest.raises(WebSocketDisconnect), client.websocket_connect(QUEST + "/ws"):
+        pass
     monkeypatch.setattr(
         routes, "decorate", lambda *a: pytest.fail("private decoration")
     )

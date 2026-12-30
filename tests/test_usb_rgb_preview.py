@@ -68,9 +68,11 @@ def test_partial_rgb_size_is_checked_by_bridge(tmp_path, monkeypatch):
         INFO,
         wire({"status": "rgb_only", "rgb_preview": True}, color_frame(1280, 720)),
     )
-    with usb.open_bridge(usb.StartUsb(), Event()) as (_, sample):
-        with pytest.raises(usb.BridgeError, match="profile_mismatch"):
-            sample()
+    with (
+        usb.open_bridge(usb.StartUsb(), Event()) as (_, sample),
+        pytest.raises(usb.BridgeError, match="profile_mismatch"),
+    ):
+        sample()
 
 
 def test_color_timestamp_checked_across_partial_and_paired_frames(

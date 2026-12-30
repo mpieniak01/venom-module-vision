@@ -13,9 +13,9 @@ from threading import Event
 from types import SimpleNamespace
 
 import pytest
-from httpx import Headers
 from fastapi import FastAPI, HTTPException, WebSocketDisconnect
 from fastapi.testclient import TestClient
+from httpx import Headers
 from test_usb_ir import raw
 
 from venom_module_vision import live_transport
@@ -598,8 +598,9 @@ def test_device_websocket_operator_and_transitions(monkeypatch):
 
     transport = SimpleNamespace(
         is_localhost_request=lambda request: request.client.host == "127.0.0.1",
-        is_same_origin_request=lambda request: request.headers.get("origin")
-        == "http://localhost",
+        is_same_origin_request=lambda request: (
+            request.headers.get("origin") == "http://localhost"
+        ),
         require_operator_request=require_operator,
     )
     monkeypatch.setitem(sys.modules, "venom_core.api.transport_access", transport)
