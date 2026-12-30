@@ -10,11 +10,12 @@ export type NativeCamera = {
   snapshot?: boolean;
 };
 type DiscoveryState = "checking" | "inactive" | "unavailable";
-type Discovery = { cameras: NativeCamera[]; states: Record<NativeCamera["source"], DiscoveryState>; revision: number };
+type Discovery = { cameras: NativeCamera[]; states: Record<NativeCamera["source"], DiscoveryState>; usbConnected: boolean | null; revision: number };
 
 const empty: Discovery = {
   cameras: [],
   revision: 0,
+  usbConnected: null,
   states: { xiaomi: "checking", rider: "checking", loona: "checking" },
 };
 
@@ -24,26 +25,28 @@ export function useNativeCameras(request: Transport["request"], revision: number
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
-    async function read(explicit: boolean) {
+    async function read() {
       setChecking(true);
       const options = { cache: "no-store" as const, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(4500)]) };
       const results = await Promise.allSettled([
         request<{ entity_id: string; active: boolean }[]>("/api/v1/smart-home/camera-previews", options),
         request<{ supported?: boolean; state?: string; camera_session?: string }>("/api/v1/rider/camera/pipeline", options),
         request<{ phase?: string; media?: { id: string; phase: string; frame_age_seconds: number | null } }>("/api/loona/v1/status", options),
+        request<{ connected: boolean | null }>("/api/vision/v1/usb-rgb-ir/devices", {
+          ...options, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]),
+        }),
       ]);
       if (controller.signal.aborted) return;
-      const [wifi, rider, loona] = results;
-      setDiscovery(previous => {
+      const [wifi, rider, loona, usb] = results;
+      setDiscovery(() => {
         const cameras: NativeCamera[] = [];
         if (wifi.status === "fulfilled" && Array.isArray(wifi.value)) {
           for (const device of wifi.value) {
             if (!/^(camera|switch)\.[a-z0-9_]{1,100}$/.test(device?.entity_id)) continue;
             const id = "wifi-" + device.entity_id;
-            const existing = previous.cameras.find(camera => camera.id === id);
-            if (device.active === true || explicit) {
+            if (device.active === true) {
               const url = "/api/v1/smart-home/devices/" + device.entity_id + "/camera-analysis/live";
-              cameras.push({ id, source: "xiaomi", url: device.active === true ? existing?.url ?? url + "?existing_only=true" : url });
+              cameras.push({ id, source: "xiaomi", url: url + "?existing_only=true" });
             }
           }
         }
@@ -56,6 +59,7 @@ export function useNativeCameras(request: Transport["request"], revision: number
         }
         return {
           cameras,
+          usbConnected: usb.status === "fulfilled" && typeof usb.value?.connected === "boolean" ? usb.value.connected : null,
           revision,
           states: {
             xiaomi: wifi.status === "fulfilled" ? "inactive" : "unavailable",
@@ -65,9 +69,9 @@ export function useNativeCameras(request: Transport["request"], revision: number
         };
       });
       setChecking(false);
-      timer = setTimeout(() => void read(false), 10000);
+      timer = setTimeout(() => void read(), 10000);
     }
-    void read(revision > 0);
+    void read();
     return () => { controller.abort(); clearTimeout(timer); };
   }, [request, revision]);
   return { ...discovery, checking };

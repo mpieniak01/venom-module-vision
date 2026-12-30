@@ -35,6 +35,21 @@ def wire(report, data=b""):
     return MESSAGE.pack(len(body)) + body + data
 
 
+def test_connected_camera_is_enumerated_without_capture(monkeypatch):
+    monkeypatch.setattr(usb, "bridge_available", lambda: True)
+    results = iter([b"present\r\n", b"absent\r\n", b"unexpected"])
+
+    def run(command, **kwargs):
+        assert "Get-PnpDevice -PresentOnly" in command[-1]
+        assert "-like 'USB\\VID_0C45&PID_6375&*'" in command[-1]
+        return subprocess.CompletedProcess(command, 0, stdout=next(results))
+
+    monkeypatch.setattr(usb.subprocess, "run", run)
+    assert usb.connected_rgb_ir() is True
+    assert usb.connected_rgb_ir() is False
+    assert usb.connected_rgb_ir() is None
+
+
 def fixture_process(tmp_path, monkeypatch, header, response=b""):
     fixture = tmp_path / "bridge.bin"
     fixture.write_bytes(wire(header) + response)

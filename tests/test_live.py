@@ -29,6 +29,7 @@ def client(monkeypatch, tmp_path):
     app = FastAPI()
     monkeypatch.setattr(routes, "pipeline", routes.Pipeline(device="cpu"))
     monkeypatch.setattr(live, "_views", {})
+    monkeypatch.setattr(live, "_operator_quest", None)
     monkeypatch.setattr(routes, "_last_frame", {})
     monkeypatch.setattr(live, "_readings", {})
     monkeypatch.delenv("VISION_AUTOMATION_TOKEN", raising=False)
@@ -75,6 +76,41 @@ def test_passive_sources(client, monkeypatch):
     assert KEY["X-Vision-View"] not in response.text
     monkeypatch.setattr(routes, "monotonic", lambda: routes._last_frame["usb"] + 16)
     assert client.get(status).json()["recent_sources"] == []
+
+
+def test_operator_camera_previews(client, monkeypatch):
+    from fastapi import HTTPException
+
+    url = "/api/vision/v1/camera-previews"
+    monkeypatch.setattr(routes, "_operator_view", lambda *_: None)
+    monkeypatch.setattr(routes.usb_provider, "preview_key", lambda: None)
+    assert client.get(url).json() == {"frames": []}
+    quest = BODY | {"source_id": "quest"}
+    assert client.post(URL, json=quest, headers=KEY).is_success
+    assert client.get(url).json() == {"frames": []}
+    assert client.post(URL, json=quest | {"sequence": 2, "captured_ms": 2}).is_success
+    assert client.get(url).json()["frames"][0]["source_id"] == "quest"
+    monkeypatch.setattr(
+        routes.usb_provider, "preview_key", lambda: KEY["X-Vision-View"]
+    )
+    assert client.post(
+        URL, json=BODY | {"source_id": "rgbd", "session_id": "camera"}, headers=KEY
+    ).is_success
+    assert {frame["source_id"] for frame in client.get(url).json()["frames"]} == {
+        "rgbd",
+        "quest",
+    }
+    monkeypatch.setattr(routes.usb_provider, "preview_key", lambda: None)
+    monkeypatch.setattr(
+        live, "monotonic", lambda: live._operator_quest[1] + live.VIEW_TTL + 1
+    )
+    assert client.get(url).json() == {"frames": []}
+
+    def deny(*_):
+        raise HTTPException(403)
+
+    monkeypatch.setattr(routes, "_operator_view", deny)
+    assert client.get(url).status_code == 403
 
 
 def test_live_contract(client, monkeypatch):

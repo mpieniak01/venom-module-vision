@@ -121,6 +121,29 @@ def bridge_available():
     return shutil.which("powershell.exe") is not None
 
 
+def connected_rgb_ir():
+    """Enumerate the supported USB camera without opening either sensor."""
+    if not bridge_available():
+        return None
+    command = (
+        "$ErrorActionPreference = 'Stop'; "
+        "$devices = @(Get-PnpDevice -PresentOnly -Class Camera,Image | "
+        "Where-Object { $_.InstanceId -like 'USB\\VID_0C45&PID_6375&*' }); "
+        "if ($devices.Count -gt 0) { 'present' } else { 'absent' }"
+    )
+    try:
+        result = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+            capture_output=True,
+            timeout=7,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    answer = result.stdout.strip()
+    return answer == b"present" if answer in (b"present", b"absent") else None
+
+
 def _command(config):
     # Only an enum and a bounded integer, never arbitrary shell arguments.
     prelude = (
@@ -246,6 +269,13 @@ class UsbProvider:
         self.stats = None
         self.latest = None
         self.alignment = None
+        self._view_key = None
+
+    def preview_key(self):
+        with self.lock:
+            if self.state["state"] == "running":
+                return self._view_key
+            return None
 
     def status(self):
         with self.lock:
@@ -269,6 +299,7 @@ class UsbProvider:
                 return self._snapshot()
             session_id = secrets.token_hex(16)
             key = secrets.token_hex(16)
+            self._view_key = key
             self.stop = Event()
             self.stats = Stats()
             self.latest = None
@@ -409,6 +440,7 @@ class UsbProvider:
                 self.latest = None
                 self.alignment = None
                 self.state["state"] = final
+                self._view_key = None
                 self.state["alignment_id"] = None
                 self.state["common_support"] = None
                 if terminal:

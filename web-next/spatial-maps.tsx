@@ -16,6 +16,7 @@ export type Frame = {
   handedness: "left" | "right" | "unknown";
   axes: [string, string, string];
 };
+type MapSource = { source_id: string; producer?: unknown; metadata?: { producer?: unknown } };
 export type Summary = {
   map_id: string;
   revision: string;
@@ -23,6 +24,8 @@ export type Summary = {
   status: Status;
   frame: Frame;
   layer_count: number;
+  created_ms?: number;
+  sources?: MapSource[];
 };
 export type Layer = {
   layer_id: string;
@@ -39,8 +42,8 @@ export type Layer = {
 );
 type MapRecord = {
   sha256: string;
-  document: Omit<Summary, "sha256" | "layer_count"> & {
-    schema_version: 1; layers: Layer[]; sources: { source_id: string; revision: string }[];
+  document: Omit<Summary, "sha256" | "layer_count" | "sources"> & {
+    schema_version: 1; layers: Layer[]; sources: (MapSource & { revision: string })[];
   };
 };
 type Bounds = [number, number, number, number];
@@ -54,6 +57,31 @@ const PREVIEW_LIMIT = 20_000;
 const mapPath = api + "/maps";
 const statusValues = ["pending", "validated", "invalid"];
 const identifier = /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/;
+
+function displayId(id: string) {
+  return id.length > 28 ? id.slice(0, 12) + "…" + id.slice(-8) : id;
+}
+
+function mapSourceLabel(source: MapSource, t: Translate) {
+  const id = source.source_id.toLowerCase();
+  const producer = source.metadata?.producer ?? source.producer;
+  if (id === "h40" || id.startsWith("h40-")) return t("mapSourceVacuum");
+  if (id === "quest" || id.startsWith("quest-")) {
+    if (producer === "native-scene-poc" || id.includes("native")) return "Meta Quest 3 · " + t("mapSourceNative");
+    if (producer === "webxr-scene" || producer === "quest-webxr-dev-cdp" || id.includes("webxr")) return "Meta Quest 3 · WebXR";
+    return "Meta Quest 3";
+  }
+  if (["usb", "rgbd"].includes(id) || id.startsWith("usb-")) return "USB";
+  return source.source_id;
+}
+
+function sourcesLabel(item: Pick<Summary, "map_id" | "sources">, t: Translate) {
+  if (!item.sources?.length) {
+    const inferred = mapSourceLabel({ source_id: item.map_id }, t);
+    return inferred === item.map_id ? t("mapSourceUnknown") : inferred;
+  }
+  return [...new Set(item.sources.map(source => mapSourceLabel(source, t)))].join(" / ");
+}
 
 function mapKey(item: Pick<Summary, "map_id" | "revision">) {
   return JSON.stringify([item.map_id, item.revision]);
@@ -83,7 +111,9 @@ function validFrame(frame: Frame) {
 export function validSummary(item: Summary) {
   return validIdentifier(item.map_id) && validIdentifier(item.revision) &&
     typeof item.sha256 === "string" && /^[a-f0-9]{64}$/.test(item.sha256) && statusValues.includes(item.status) &&
-    validFrame(item.frame) && Number.isInteger(item.layer_count) && item.layer_count >= 1 && item.layer_count <= 512;
+    validFrame(item.frame) && Number.isInteger(item.layer_count) && item.layer_count >= 1 && item.layer_count <= 512 &&
+    (item.sources === undefined || (Array.isArray(item.sources) && item.sources.length > 0 && item.sources.length <= 64 &&
+      item.sources.every(source => source && validIdentifier(source.source_id))));
 }
 
 function rawCells(layer: Extract<Layer, {kind: "grid"}>): Uint8Array | undefined {
@@ -270,13 +300,16 @@ function LayerPreview({ layer, frame, t }: Readonly<{ layer: Layer; frame: Frame
   const sampled = layer.kind !== "grid" && count > PREVIEW_LIMIT;
   return (
     <div className={styles.mapPreview}>
-      <div className={styles.mapDetails}>
-        <span>{t("mapSource")} <b>{layer.source_id} / {layer.source_revision}</b></span>
-        <span>{t("mapQualification")} <b>{qualification(t, layer.status)}</b></span>
-        {layer.semantic && <span>{t("mapSemantic")} <b>{layer.semantic}</b></span>}
-        <span>{layer.kind === "grid" ? layer.width + " × " + layer.height :
-          count.toLocaleString() + " " + t(layer.kind === "mesh" ? "mapTriangles" : "mapVertices")}</span>
-      </div>
+      <details className={styles.sources}>
+        <summary>{t("mapTechnical")} · {t("mapLayer")}</summary>
+        <div className={styles.mapDetails}>
+          <span>{t("mapSource")} <b>{layer.source_id} / {layer.source_revision}</b></span>
+          <span>{t("mapQualification")} <b>{qualification(t, layer.status)}</b></span>
+          {layer.semantic && <span>{t("mapSemantic")} <b>{layer.semantic}</b></span>}
+          <span>{layer.kind === "grid" ? layer.width + " × " + layer.height :
+            count.toLocaleString() + " " + t(layer.kind === "mesh" ? "mapTriangles" : "mapVertices")}</span>
+        </div>
+      </details>
       {layer.kind !== "grid" && (
         <label>{t("mapProjection")}
           <select aria-label={t("mapProjection")} value={projection} onChange={event => setProjection(Number(event.target.value))}>
@@ -309,15 +342,15 @@ function LayerPreview({ layer, frame, t }: Readonly<{ layer: Layer; frame: Frame
   );
 }
 
-function RevisionView({ summary, staged, request, t, pose }: Readonly<{
-  summary?: Summary; staged?: { url: string; ref: MapRef }; pose?: ScanPose; request: Transport["request"]; t: Translate;
+function RevisionView({ summary, staged, request, t, pose, overview = false }: Readonly<{
+  summary?: Summary; staged?: { url: string; ref: MapRef }; pose?: ScanPose; request: Transport["request"]; t: Translate; overview?: boolean;
 }>) {
   const [result, setResult] = useState<ReadResult<MapRecord>>();
   const [attempt, setAttempt] = useState(0);
   const current = result?.request === request && result.attempt === attempt ? result : undefined;
   const record = current?.failed === false ? current.value : undefined;
   const [selectedLayer, setSelectedLayer] = useState("");
-  const [view3D, setView3D] = useState(false);
+  const [selectedView, setView3D] = useState<boolean>();
   const geometry = useMemo(() => record?.document.layers.filter(layer => layer.kind !== "grid") ?? [], [record]);
   useEffect(() => {
     const controller = new AbortController();
@@ -341,28 +374,37 @@ function RevisionView({ summary, staged, request, t, pose }: Readonly<{
   if (!record) return <p role="status">{t("loading")}</p>;
   const { document: doc } = record;
   const layer = doc.layers.find(item => item.layer_id === selectedLayer) ?? doc.layers[0];
+  const view3D = selectedView ?? (overview && geometry.length === doc.layers.length);
   return (
     <div className={styles.mapPreview}>
       <div className={styles.mapDetails}>
-        <span>{t("mapRevision")} <b>{doc.map_id} / {doc.revision}</b></span>
-        <span>{t("mapQualification")} <b>{qualification(t, doc.status)}</b></span>
-        <span>{t("mapFrame")} <b>{doc.frame.id}</b></span>
-        <span>SHA-256 <b>{record.sha256}</b></span>
-        <span>{t("mapUnit")} <b>{doc.frame.unit}</b></span>
-        <span>{t("mapHandedness")} <b>{doc.frame.handedness}</b></span>
-        <span>{t("mapAxes")} <b>{doc.frame.axes.join(" / ")}</b></span>
+        {!overview && <><strong title={doc.map_id}>{displayId(doc.map_id)}</strong>
+          <span>{t("mapSource")} <b>{sourcesLabel(doc, t)}</b></span></>}
+        <span><b>{qualification(t, doc.status)}</b></span>
       </div>
+      <details className={styles.sources}>
+        <summary>{t("mapTechnical")}</summary>
+        <div className={styles.mapDetails}>
+          <span>{t("mapIdentifier")} <b>{doc.map_id}</b></span>
+          <span>{t("mapRevision")} <b>{doc.revision}</b></span>
+          <span>{t("mapFrame")} <b>{doc.frame.id}</b></span>
+          <span>SHA-256 <b>{record.sha256}</b></span>
+          <span>{t("mapUnit")} <b>{doc.frame.unit}</b></span>
+          <span>{t("mapHandedness")} <b>{doc.frame.handedness}</b></span>
+          <span>{t("mapAxes")} <b>{doc.frame.axes.join(" / ")}</b></span>
+        </div>
+      </details>
       <div className={styles.scanActions}>
         <button aria-pressed={!view3D} onClick={() => setView3D(false)}>{t("mapView2D")}</button>
         <button aria-pressed={view3D} disabled={!geometry.length} onClick={() => setView3D(true)}>{t("mapView3D")}</button>
       </div>
-      {geometry.length === 0 && <p>{t("mapNo3D")}</p>}
-      {view3D ? <OrbitPreview layers={geometry} frame={doc.frame} t={t} pose={pose} /> : <>
-      <label>{t("mapLayer")}
+      {!overview && geometry.length === 0 && <p>{t("mapNo3D")}</p>}
+      {view3D ? <OrbitPreview layers={geometry} frame={doc.frame} t={t} pose={pose} compact={overview} /> : <>
+      {doc.layers.length > 1 && <label>{t("mapLayer")}
         <select aria-label={t("mapLayer")} value={layer.layer_id} onChange={event => setSelectedLayer(event.target.value)}>
           {doc.layers.map(item => <option key={item.layer_id} value={item.layer_id}>{item.layer_id} · {item.kind}</option>)}
         </select>
-      </label>
+      </label>}
       <LayerPreview key={layer.layer_id} layer={layer} frame={doc.frame} t={t} />
       </>}
     </div>
@@ -403,21 +445,21 @@ function MapCatalog({ request, t, initialSelection }: Readonly<{ request: Transp
   return (
     <div className={styles.mapPreview}>
       <div className={styles.bar}>
-        <p>{t("mapLocalOnly")}</p>
         <button onClick={refresh} disabled={!failed && !maps}><RefreshCw size={16} />{t("mapRefresh")}</button>
       </div>
       {failed && <p role="alert">{t("mapReadFailed")}</p>}
       {!failed && !maps && <p role="status">{t("loading")}</p>}
       {maps?.length === 0 && <p role="status">{t("mapEmpty")}</p>}
       {current && <>
-        <label>{t("mapRevision")}
-          <select aria-label={t("mapRevision")} value={mapKey(current)} onChange={event => setSelected(event.target.value)}>
+        <label>{t("mapIdentifier")}
+          <select aria-label={t("mapIdentifier")} value={mapKey(current)} onChange={event => setSelected(event.target.value)}>
             {maps?.map(item => <option key={mapKey(item)} value={mapKey(item)}>
-              {item.map_id} / {item.revision} · {qualification(t, item.status)}
+              {sourcesLabel(item, t)} · {displayId(item.map_id)}{maps.filter(other => other.map_id === item.map_id).length > 1 ? " / " + item.revision : ""}
+              {item.created_ms ? " · " + new Date(item.created_ms).toLocaleDateString() : ""}
             </option>)}
           </select>
         </label>
-        <RevisionView key={JSON.stringify([mapKey(current), current.sha256])} summary={current} request={request} t={t} />
+        <RevisionView overview key={JSON.stringify([mapKey(current), current.sha256])} summary={current} request={request} t={t} />
       </>}
     </div>
   );

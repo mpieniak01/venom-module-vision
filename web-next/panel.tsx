@@ -504,7 +504,7 @@ function LiveViews({
   const [revision, setRevision] = useState(0);
   const [previews, setPreviews] = useState<Record<string, PreviewState>>({});
   const discovery = useNativeCameras(request, revision);
-  const { frames, missing, disconnect } = useLive(request, pairs, revision);
+  const { frames, missing, disconnect } = useLive(request, pairs, revision, true);
   const report = useCallback((id: string, patch: Partial<PreviewState>) => {
     setPreviews(previous => {
       const current = previous[id] ?? { ready: false };
@@ -534,9 +534,11 @@ function LiveViews({
     };
   }, [refresh]);
   const owned = new Set(Object.values(previews).map(preview => preview.session));
+  const passiveSessions = new Set(frames.filter(item => item.id.startsWith("operator-")).map(item => item.frame.session_id));
   const feeds = frames.flatMap(({ frame, id }) => {
     const source = sources.find((item) => item.id === frame.source_id);
-    return source && !owned.has(frame.session_id) ? [{ source, frame, id }] : [];
+    return source && !owned.has(frame.session_id) && (id.startsWith("operator-") || !passiveSessions.has(frame.session_id))
+      ? [{ source, frame, id }] : [];
   });
   type Slot = { source: Source; frame?: Frame; id: string; native?: NativeCamera; shared?: boolean; ready?: boolean };
   const consumed = new Set<string>();
@@ -619,7 +621,7 @@ function LiveViews({
   const allSlots: Slot[] = [
     ...displayedFeeds,
     ...sources
-      .filter((item) => !onlyLive || recent.has(item.id))
+      .filter((item) => !onlyLive || recent.has(item.id) || (item.id === "rgbd" && discovery.usbConnected === true))
       .filter((item) => !displayedFeeds.some((row) => row.source.id === item.id))
       .map((source) => ({
         source,
@@ -636,8 +638,6 @@ function LiveViews({
   }
 
   function refreshCameras() {
-    setFocus("");
-    setOnlyLive(true);
     setRevision(value => value + 1);
     refresh();
   }
@@ -743,7 +743,9 @@ function LiveViews({
           const Icon = icons[source.id as keyof typeof icons] ?? Camera;
           const href = routes[source.id];
           const same = displayedFeeds.filter((feed) => feed.source.id === source.id);
-          const name = source.name + (same.length > 1 ? " · " + (same.findIndex(feed => feed.id === id) + 1) : "");
+          const cameraName = source.id === "rgbd" && (id.startsWith("operator-") || (!frame && discovery.usbConnected === true))
+            ? "USB RGB / IR" : source.name;
+          const name = cameraName + (same.length > 1 ? " · " + (same.findIndex(feed => feed.id === id) + 1) : "");
           const live = !!frame || !!ready;
           const hidden = !!selected && selected.id !== id;
           const detail = cameraDetails[id];
@@ -765,7 +767,9 @@ function LiveViews({
           const standby = !live && (
             <div className={styles.standby}>
               <Icon size={29} strokeWidth={1.5} />
-              {recent.has(source.id) ? (
+              {source.id === "rgbd" && discovery.usbConnected === true && !recent.has(source.id) ? (
+                <strong>{t("cameraConnected")}</strong>
+              ) : recent.has(source.id) ? (
                 <>
                   <strong className={styles.received}>{t("received")}</strong>
                   <small>{t("hidden")}</small>
@@ -774,7 +778,7 @@ function LiveViews({
                 <strong>{t(native ? (previews[id] ? "noSignal" : "loading") : state === "unavailable" ? "sourceUnavailable" : "idle")}</strong>
               )}
               {source.id === "quest" && <small>{t("headset")}</small>}
-              {["usb", "rgbd", "rtsp"].includes(source.id) && (
+              {["usb", "rgbd", "rtsp"].includes(source.id) && !(source.id === "rgbd" && discovery.usbConnected === true) && (
                 <small>{t("provider")}</small>
               )}
             </div>
@@ -901,7 +905,7 @@ function Workspace(props: Readonly<WorkspaceProps>) {
           </button>
         </div>
       </div>
-      {live ? <><UsbCamera request={props.request} t={t} /><LiveViews {...props} /></> : <Library {...props} />}
+      {live ? <><LiveViews {...props} /><UsbCamera request={props.request} t={t} /></> : <Library {...props} />}
     </>
   );
 }

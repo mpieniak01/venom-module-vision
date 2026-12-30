@@ -157,6 +157,8 @@ async function run() {
     let fail = false;
     const usbSession = "c".repeat(32);
     let usbStatus = { state: "idle", session_id: null };
+    let usbConnected = false;
+    let passivePreviews = false;
     let opticalStatus = { session_id: null, fit_poses: 0, rgb_coverage: [], ir_coverage: [], coverage_ready: false, rms_px: null, checks: [], quality: {} };
     let disconnectQuest = false;
     let freezeDepth = false;
@@ -187,7 +189,7 @@ async function run() {
       { sha256: "a".repeat(64), document: { schema_version: 1, map_id: "vacuum", revision: "r1",
         status: "pending", frame: nativeFrame, sources: [{ source_id: "h40", revision: "s1" }], layers: [localGrid] } },
       { sha256: "b".repeat(64), document: { schema_version: 1, map_id: "room", revision: "r2",
-        status: "validated", frame: metricFrame, sources: [{ source_id: "quest", revision: "s2" }], layers: [
+        status: "validated", frame: metricFrame, sources: [{ source_id: "quest", revision: "s2", metadata: { producer: "quest-webxr-dev-cdp" } }], layers: [
           { ...baseLayer, kind: "polygon", layer_id: "surface", semantic: "floor", vertices: [[-1, 0, -2], [1, 0, -2], [1, 0, 2], [-1, 0, 2]] },
           { ...baseLayer, kind: "mesh", layer_id: "mesh", vertices: [[0, 0, 0], [1, 0, 0], [0, 1, 0]], triangles: [[0, 1, 2]] },
           { ...baseLayer, kind: "pointcloud", layer_id: "cloud", vertices: [[0, 0, 0], [1, 1, 1]] },
@@ -197,12 +199,13 @@ async function run() {
         ] } },
     ];
     const mapSummaries = mapRecords.map(({ sha256, document: { layers, schema_version, sources, ...doc } }) =>
-      ({ ...doc, sha256, layer_count: layers.length }));
+      ({ ...doc, sha256, sources, layer_count: layers.length }));
     await page.route("**/*", async (route) => {
       const req = route.request();
       if (!origin && req.url().startsWith(base + "/api/vision/v1/usb-rgb-ir/")) {
         const name = new URL(req.url()).pathname.split("/usb-rgb-ir/")[1];
         if (name === "status") return route.fulfill({ json: usbStatus });
+        if (name === "devices") return route.fulfill({ json: { connected: usbConnected } });
         if (name === "calibration/status") return route.fulfill({ json: opticalStatus });
         if (name === "calibration/profiles") return route.fulfill({ json: { profiles: [] } });
         const body = req.postDataJSON();
@@ -375,6 +378,11 @@ async function run() {
           contentType: "text/html",
           body: '<!doctype html><meta charset="utf-8"/><div id="app"></div>',
         });
+      if (!origin && req.url() === base + "/api/vision/v1/camera-previews") {
+        assert.equal(req.method(), "GET");
+        return route.fulfill({ json: { frames: passivePreviews ? ["quest", "rgbd"].map(source_id => mock(
+          { source_id, session_id: "passive-" + source_id, sequence: ++seq, profile: "hog", rgb: "frame" }, img)) : [] } });
+      }
       if (
         ![
           base + "/api/vision/v1/status",
@@ -464,7 +472,7 @@ async function run() {
       await usb.locator("summary").click();
       console.log("USB RGB/IR workspace OK: scoped view, paired images, guided progress and stop");
     }
-    await page.getByLabel("Tylko aktywne").uncheck();
+    await page.getByLabel("Tylko dostępne").uncheck();
     assert.equal(await page.locator("[data-slot]").count(), 7);
     await page.getByText("Ustawienia kamer i połączenia prywatne", { exact: true }).click();
     if (!origin) {
@@ -637,11 +645,19 @@ async function run() {
       console.log("Camera viewport OK: equal dimensions, fixed positions, full frame, overlays, raw/processed/lost/recovered");
       console.log("Object browser OK: stable order, fixed height, pagination, frozen results and no nested scrollbars");
       sharedPreviewActive = false;
-      const wifiRefresh = page.waitForResponse(response => response.url().endsWith("/camera-analysis/live"));
+      usbConnected = true;
       await click("Odśwież kamery");
-      await wifiRefresh;
-      await page.getByRole("heading", { name: "Aktywne podglądy · 3" }).waitFor();
-      assert(previewRequests.some(url => url.endsWith("/camera-analysis/live")));
+      await page.getByRole("heading", { name: "Aktywne podglądy · 2" }).waitFor();
+      await page.getByText("USB RGB / IR", { exact: true }).first().waitFor();
+      assert.equal(await page.getByLabel("Tylko dostępne").isChecked(), false);
+      assert(previewRequests.every(url => url.endsWith("?existing_only=true")));
+      passivePreviews = true;
+      await page.getByRole("heading", { name: "Aktywne podglądy · 4" }).waitFor();
+      await page.locator("[data-live=quest]").waitFor();
+      await page.locator("[data-live=rgbd]").waitFor();
+      passivePreviews = false;
+      usbConnected = false;
+      await page.getByLabel("Tylko dostępne").check();
       wifiConfigured = false;
       robotsActive = false;
       status.recent_sources = ["quest", "xiaomi"];
@@ -656,7 +672,7 @@ async function run() {
         .getByText("Vision odbiera obraz")
         .first()
         .waitFor({ state: "detached" });
-      await page.getByLabel("Tylko aktywne").uncheck();
+      await page.getByLabel("Tylko dostępne").uncheck();
     }
     assert.equal(
       await page.locator("[data-slot=recording], [data-slot] img").count(),
@@ -747,13 +763,17 @@ async function run() {
       mapMode = "ready";
       await click("Odśwież mapy");
       await page.locator("canvas[data-map-kind=grid]").waitFor();
+      assert.deepEqual(await page.getByLabel("Identyfikator").locator("option").allTextContents(), [
+        "Odkurzacz H40 · vacuum", "Meta Quest 3 · WebXR · room",
+      ]);
       await page.getByText("Brak kompletnego przeliczenia indeksów", { exact: false }).waitFor();
       assert.equal(await page.locator("[data-map-bounds]").textContent(), "kolumna [0 … 2] · wiersz [0 … 2]");
       await page.getByText("oczekuje na kwalifikację", { exact: true }).first().waitFor();
-      await page.getByLabel("Rewizja").selectOption({ label: "room / r2 · zweryfikowana" });
+      await page.getByLabel("Identyfikator").selectOption({ value: JSON.stringify(["room", "r2"]) });
       await page.locator("canvas[data-map-kind=polygon]").waitFor();
       await page.getByLabel("Rzut 2D").selectOption({ label: "right / back" });
       assert.equal(await page.locator("[data-map-bounds]").textContent(), "right [-1 … 1] · back [-2 … 2]");
+      await page.getByText("Szczegóły techniczne", { exact: true }).click();
       await page.getByText("quest-local", { exact: true }).waitFor();
       await page.getByText("b".repeat(64), { exact: true }).waitFor();
       await page.getByText("m", { exact: true }).first().waitFor();
@@ -777,6 +797,7 @@ async function run() {
       await page.waitForFunction(before => document.querySelector("canvas[data-map-orbit]").toDataURL() !== before, initialOrbit);
       await click("Dopasuj widok");
       await page.waitForFunction(before => document.querySelector("canvas[data-map-orbit]").toDataURL() === before, initialOrbit);
+      await page.getByText("Widoczne warstwy 3D", { exact: true }).first().click();
       await page.getByLabel("surface · 4 wierzchołków").uncheck();
       await page.waitForFunction(before => document.querySelector("canvas[data-map-orbit]").toDataURL() !== before, initialOrbit);
       await click("Widok 2D");
@@ -785,7 +806,7 @@ async function run() {
         document.querySelector("canvas[data-map-kind=grid]")
           .getContext("2d").getImageData(0, 0, 640, 400).data.some((value, i) => i % 4 === 3 && value > 0));
       failMapDetail = true;
-      await page.getByLabel("Rewizja").selectOption({ label: "vacuum / r1 · oczekuje na kwalifikację" });
+      await page.getByLabel("Identyfikator").selectOption({ value: JSON.stringify(["vacuum", "r1"]) });
       await page.getByText("Nie udało się odczytać mapy.", { exact: false }).waitFor();
       assert.equal(await page.locator("canvas[data-map-kind]").count(), 0);
       failMapDetail = false;
@@ -801,7 +822,7 @@ async function run() {
       await page.evaluate(() => window.changeTransport());
       await page.getByText("Nie udało się odczytać mapy.", { exact: false }).waitFor();
       assert.equal(await page.locator("canvas[data-map-kind]").count(), 0, "transport change must not retain old maps");
-      assert.equal(await page.getByLabel("Rewizja").count(), 0);
+      assert.equal(await page.getByLabel("Identyfikator").count(), 0);
       mapMode = "ready";
       await click("Odśwież mapy");
       await page.locator("canvas[data-map-kind=grid]").waitFor();
@@ -811,12 +832,12 @@ async function run() {
       await page.getByText("255 · vendor-code", {exact: true}).waitFor();
       await click("Mapa zajętości");
       await click("Kreator skanowania");
-      await page.getByText("Brak sesji skanowania.").waitFor();
-      await page.getByLabel("Nazwa sesji").fill("Test scan");
+      await page.getByText("Brak skanów.").waitFor();
+      await page.getByLabel("Nazwa skanu").fill("Test scan");
       await page.getByLabel("H40 · mapa odkurzacza").check();
       await page.getByLabel("Quest · geometria pomieszczenia").check();
       await page.getByLabel("USB RGB-D · rekonstrukcja głębi").check();
-      await click("Utwórz sesję");
+      await click("Rozpocznij skan");
       const session = page.locator("[data-scan-session=open]");
       await session.waitFor();
       assert(await page.getByRole("button", { name: "Zakończ i zapisz mapy" }).isDisabled());
@@ -843,6 +864,7 @@ async function run() {
       });
       await usb.getByRole("button", { name: "Prześlij dane" }).click();
       await usb.locator("[data-scan-stage=ready]").waitFor();
+      await usb.getByText("Szczegóły techniczne", { exact: true }).click();
       await usb.getByText("Próbki 2", { exact: true }).waitFor();
       await usb.getByText("Punkty 5", { exact: true }).waitFor();
       await usb.getByText("Pokrycie przestrzeni nieznane").waitFor();
@@ -854,16 +876,16 @@ async function run() {
       await h40.getByRole("button", { name: "Pokaż zapisaną mapę" }).click();
       await page.locator("canvas[data-map-kind=grid]").waitFor();
       await click("Kreator skanowania");
-      await page.getByLabel("Nazwa sesji").fill("Cancel me");
+      await page.getByLabel("Nazwa skanu").fill("Cancel me");
       await page.getByLabel("Quest · geometria pomieszczenia").check();
-      await click("Utwórz sesję");
+      await click("Rozpocznij skan");
       await page.locator("[data-scan-session=open]").waitFor();
-      await click("Anuluj sesję");
-      await click("Potwierdź anulowanie sesji");
+      await click("Anuluj skan");
+      await click("Potwierdź anulowanie skanu");
       await page.locator("[data-scan-session=cancelled]").waitFor();
-      await page.getByLabel("Nazwa sesji").fill("Revision conflict");
+      await page.getByLabel("Nazwa skanu").fill("Revision conflict");
       await page.getByLabel("Quest · geometria pomieszczenia").check();
-      await click("Utwórz sesję");
+      await click("Rozpocznij skan");
       await page.locator("[data-scan-session=open]").waitFor();
       await quest.locator("input[type=file]").setInputFiles({
         name: "quest.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(mapRecords[1].document)),
@@ -874,8 +896,8 @@ async function run() {
       await page.locator("[data-scan-session=finalizing]").waitFor();
       await page.getByText("Konflikt rewizji blokuje zapis.", { exact: false }).waitFor();
       assert.equal(await page.getByRole("button", { name: "Dokończ zapis map" }).count(), 0);
-      await click("Anuluj sesję");
-      await click("Potwierdź anulowanie sesji");
+      await click("Anuluj skan");
+      await click("Potwierdź anulowanie skanu");
       await page.locator("[data-scan-session=cancelled]").waitFor();
       scanSessions.set("usb-observation", {
         schema_version: 1, session_id: "usb-observation", label: "USB observations", status: "open", created_ms: 1, updated_ms: 1,
@@ -884,8 +906,8 @@ async function run() {
         { source: "h40", status: "waiting", error: null, map: null, input_map: null,
           layer_count: null, sample_count: null, point_count: null, input_kind: "evidence", contribution: "observation", capture_available: false }],
       });
-      await click("Odśwież sesje");
-      await page.getByLabel("Wybierz sesję").selectOption("usb-observation");
+      await click("Odśwież skany");
+      await page.getByLabel("Wybierz skan").selectOption("usb-observation");
       await usb.getByText("Tryb obserwacji RGB/IR zapisuje dowody bez wymagania mapy głębi.").waitFor();
       assert.equal(await usb.locator("input[type=file]").count(), 0);
       assert.equal(await usb.getByRole("button", { name: "Prześlij dane" }).count(), 0);
@@ -908,13 +930,13 @@ async function run() {
       await click("Zapisane mapy");
       await page.locator("canvas[data-map-kind=grid]").waitFor();
       await click("Kreator skanowania");
-      await page.getByLabel("Nazwa sesji").fill("Direct scan");
+      await page.getByLabel("Nazwa skanu").fill("Direct scan");
       await page.getByLabel("Budynek").fill("building-1");
       await page.getByLabel("Kondygnacja").fill("level-1");
       await page.getByLabel("Quest · geometria pomieszczenia").check();
       await page.getByLabel("USB RGB-D · rekonstrukcja głębi").check();
       await page.getByLabel("Rodzaj wkładu USB").selectOption("observation");
-      await click("Utwórz sesję");
+      await click("Rozpocznij skan");
       await quest.locator("[data-capture-status=waiting]").waitFor();
       assert.equal(await usb.locator("input[type=file]").count(), 0);
       assert.match(await quest.getByRole("link", {name: "Otwórz skaner XR"}).getAttribute("href"), /^\/xr\?session=[^&]+$/);
@@ -929,6 +951,7 @@ async function run() {
         transfer: {received_bytes: 4096, next_seq: 2},
       });
       direct.updated_ms += 1;
+      await quest.getByText("Szczegóły techniczne", {exact: true}).click();
       await quest.getByText("Przyjęte 7", {exact: true}).waitFor();
       await quest.getByRole("button", {name: "Podgląd pomiaru"}).click();
       await page.locator("canvas[data-map-kind=polygon]").waitFor();
@@ -969,7 +992,7 @@ async function run() {
       disconnectQuest = true;
       await page.locator("[data-live=quest]").waitFor({ state: "detached" });
       assert.equal(await page.locator("[data-live]").count(), 6);
-      await page.getByLabel("Tylko aktywne").check();
+      await page.getByLabel("Tylko dostępne").check();
       assert.equal(await page.locator("[data-slot]").count(), 6);
       freezeDepth = true;
       await page

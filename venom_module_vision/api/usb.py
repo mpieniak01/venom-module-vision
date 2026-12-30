@@ -3,7 +3,7 @@
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import ValidationError
 
-from ..usb_provider import BridgeError, StartUsb, StopUsb, provider
+from ..usb_provider import BridgeError, StartUsb, StopUsb, connected_rgb_ir, provider
 from .maps import _allow_mutation
 from .scans import _operator_only, _read_json
 
@@ -36,6 +36,13 @@ async def _parse(request, model):
 def status(request: Request, response: Response):
     _operator(request, response)
     return provider.status()
+
+
+@router.get("/devices")
+def devices(request: Request, response: Response):
+    _operator(request, response)
+    state = provider.status()["state"]
+    return {"connected": True if state == "running" else connected_rgb_ir()}
 
 
 @router.post("/start")

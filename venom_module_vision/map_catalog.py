@@ -52,6 +52,13 @@ class MapRecord(Contract):
             "previous_revision": self.document.previous_revision,
             "frame": self.document.frame.model_dump(mode="json"),
             "layer_count": len(self.document.layers),
+            "sources": [
+                {
+                    "source_id": source.source_id,
+                    "producer": source.metadata.get("producer"),
+                }
+                for source in self.document.sources
+            ],
         }
 
 

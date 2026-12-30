@@ -146,15 +146,18 @@ function SourceEditor({ session, source, request, mutate, busy, onOpenMap, onPre
     {source.contribution && <p>{t(source.contribution === "observation" ? "scanObservation" : "scanGeometry")}</p>}
     {source.capture_status && <p data-capture-status={source.capture_status}>{t("scanCaptureStatus")} <b>{source.capture_status}</b></p>}
     <div className={styles.mapDetails}>
-      {Number.isSafeInteger(source.progress?.accepted_count) && <span>{t("scanAccepted")} <b>{source.progress?.accepted_count}</b></span>}
-      {Number.isSafeInteger(source.progress?.rejected_count) && <span>{t("scanRejected")} <b>{source.progress?.rejected_count}</b></span>}
-      {Number.isSafeInteger(source.transfer?.received_bytes) && <span>{t("scanTransferBytes")} <b>{source.transfer?.received_bytes}</b></span>}
-      {Array.isArray(source.evidence?.observations) && <span>{t("scanObservation")} <b>{source.evidence.observations.length}</b></span>}
-      {source.layer_count !== null && <span>{t("scanInputLayers")} <b>{source.layer_count}</b></span>}
-      {source.sample_count !== null && <span>{t("scanSamples")} <b>{source.sample_count}</b></span>}
-      {source.point_count !== null && <span>{t("scanPoints")} <b>{source.point_count}</b></span>}
+      {(source.layer_count !== null || source.sample_count !== null || source.point_count !== null || source.input_map || source.progress || source.transfer || source.evidence) && <details>
+        <summary>{t("mapTechnical")}</summary>
+        {Number.isSafeInteger(source.progress?.accepted_count) && <p>{t("scanAccepted")} <b>{source.progress?.accepted_count}</b></p>}
+        {Number.isSafeInteger(source.progress?.rejected_count) && <p>{t("scanRejected")} <b>{source.progress?.rejected_count}</b></p>}
+        {Number.isSafeInteger(source.transfer?.received_bytes) && <p>{t("scanTransferBytes")} <b>{source.transfer?.received_bytes}</b></p>}
+        {Array.isArray(source.evidence?.observations) && <p>{t("scanObservation")} <b>{source.evidence.observations.length}</b></p>}
+        {source.layer_count !== null && <p>{t("scanInputLayers")} <b>{source.layer_count}</b></p>}
+        {source.sample_count !== null && <p>{t("scanSamples")} <b>{source.sample_count}</b></p>}
+        {source.point_count !== null && <p>{t("scanPoints")} <b>{source.point_count}</b></p>}
+        {source.input_map && <p>{t("mapRevision")} <b>{source.input_map.map_id} / {source.input_map.revision}</b></p>}
+      </details>}
       {(source.status === "ready" || source.status === "published") && <span>{t("scanCoverageUnknown")}</span>}
-      {source.input_map && <span>{t("mapRevision")} <b>{source.input_map.map_id} / {source.input_map.revision}</b></span>}
     </div>
     {source.progress?.reason && <p>{source.progress.reason}</p>}
     {source.progress?.pose?.tracking && <p>{t("scanTracking")} <b>{source.progress.pose.tracking}</b>
