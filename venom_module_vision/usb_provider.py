@@ -8,6 +8,7 @@ import select
 import shutil
 import subprocess
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http.client import HTTPException
 from pathlib import Path
@@ -415,6 +416,23 @@ class UsbProvider:
             self.state["common_support"] = support
             return self._snapshot()
 
+    def _deliver(self, pair, session_id, sequence, alignment, key, end):
+        packet = pair.packet(session_id, sequence, "auto", alignment)
+        remaining = end - monotonic()
+        if self.stop.is_set() or remaining <= 0:
+            return
+        with self.lock:
+            budget = _POST_TIMEOUT if self.stats.sent else _COLD_POST_TIMEOUT
+        if _post(packet, key, timeout=min(budget, remaining)):
+            with self.lock:
+                self.stats.sent += 1
+                if (
+                    alignment is not None
+                    and alignment is self.alignment
+                    and not self.state.get("alignment_from_sequence")
+                ):
+                    self.state["alignment_from_sequence"] = sequence
+
     def _run(self, config, session_id, key):
         final = "stopped"
         terminal = None
@@ -423,7 +441,11 @@ class UsbProvider:
         rgb_sequence = 0
         empty = 0
         try:
-            with open_bridge(config, self.stop) as (info, sample):
+            with (
+                ThreadPoolExecutor(max_workers=1) as deliveries,
+                open_bridge(config, self.stop) as (info, sample),
+            ):
+                pending = None
                 with self.lock:
                     if not self.stop.is_set():
                         self.state["state"] = "running"
@@ -458,29 +480,29 @@ class UsbProvider:
                         raise BridgeError("disconnected")
                     if received - last_rgb > _RGB_CAPTURE_TIMEOUT:
                         raise BridgeError("rgb_timeout")
-                    if item.pair is not None and not self.stop.is_set():
+                    if pending is not None and pending.done():
+                        pending.result()
+                        pending = None
+                    # Drop analysis frames while a delivery is in flight. RGB capture
+                    # and preview must never wait for the detector or HTTP transport.
+                    if (
+                        pending is None
+                        and item.pair is not None
+                        and not self.stop.is_set()
+                    ):
                         sequence += 1
-                        packet = item.pair.packet(
-                            session_id, sequence, "auto", alignment
+                        pending = deliveries.submit(
+                            self._deliver,
+                            item.pair,
+                            session_id,
+                            sequence,
+                            alignment,
+                            key,
+                            end,
                         )
-                        remaining = end - monotonic()
-                        if self.stop.is_set() or remaining <= 0:
-                            break
-                        # The first accepted frame can initialize the selected model.
-                        # Keep subsequent delivery bounded by the normal live timeout.
-                        budget = (
-                            _POST_TIMEOUT if self.stats.sent else _COLD_POST_TIMEOUT
-                        )
-                        if _post(packet, key, timeout=min(budget, remaining)):
-                            with self.lock:
-                                self.stats.sent += 1
-                                if (
-                                    alignment is not None
-                                    and alignment is self.alignment
-                                    and not self.state.get("alignment_from_sequence")
-                                ):
-                                    self.state["alignment_from_sequence"] = sequence
                     self.stop.wait(max(0, 1 / config.fps - (monotonic() - started)))
+                if pending is not None:
+                    pending.result()
         except BridgeError as exc:
             if not self.stop.is_set():
                 terminal = str(exc)

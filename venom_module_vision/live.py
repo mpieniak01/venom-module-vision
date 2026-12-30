@@ -55,7 +55,8 @@ def _new_quest_session(session: str, scope: str, profile: str | None, key: str |
     for ident, value in list(_quest_sessions.items()):
         if not value.in_flight and now - value.updated > QUEST_SESSION_TTL:
             del _quest_sessions[ident]
-    if len(_quest_sessions) >= MAX_QUEST_SESSIONS:
+    scope_limit = MAX_QUEST_SESSIONS // len(QUEST_SCOPES)
+    if sum(value.scope == scope for value in _quest_sessions.values()) >= scope_limit:
         raise HTTPException(429, "quest_sessions_busy")
     value = QuestSession(scope, profile, key, 0, -1, now)
     _quest_sessions[session] = value
@@ -73,7 +74,6 @@ def _clear_private(session: str, key: str | None):
 
 
 def begin_quest(packet: Packet, scope: str, profile: str, key: str | None):
-    global _quest_public, _operator_quest
     session = packet.session_id
     value = _quest_sessions.get(session)
     if value is None:
@@ -92,12 +92,6 @@ def begin_quest(packet: Packet, scope: str, profile: str, key: str | None):
         packet.captured_ms,
         monotonic(),
     )
-    if scope == "operator" and (_quest_public is None or _quest_public[0] != session):
-        if _quest_public and (previous := _quest_sessions.get(_quest_public[0])):
-            previous.stopped = True
-            previous.updated = monotonic()
-        _operator_quest = None
-        _quest_public = (session, monotonic(), "starting")
     return value
 
 
@@ -106,12 +100,23 @@ def quest_session_registered(session: str):
 
 
 def finish_quest(value: QuestSession, result: dict | None):
+    global _quest_public, _operator_quest
     value.in_flight = False
     if value.stopped or result is None:
         return
     if value.scope == "private":
         share(value.key, result, received=value.updated)
     elif value.scope == "operator":
+        now = monotonic()
+        session = result["session_id"]
+        if now - value.updated >= VIEW_TTL:
+            return
+        if _quest_public and _quest_public[0] != session:
+            if previous := _quest_sessions.get(_quest_public[0]):
+                previous.stopped = True
+                previous.updated = now
+            _operator_quest = None
+            _quest_public = None
         share_operator_quest(result, received=value.updated)
 
 

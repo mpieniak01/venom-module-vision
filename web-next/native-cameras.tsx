@@ -46,6 +46,7 @@ export function useNativeCameras(request: Transport["request"], revision: number
   const [discovery, setDiscovery] = useState(empty);
   const [checking, setChecking] = useState(true);
   const wifiEventVersion = useRef(0);
+  const wifiMutating = useRef(false);
   const update = useCallback((source: SourceId, found: NativeCamera[]) => {
     setDiscovery(previous => ({ ...previous,
       cameras: [...previous.cameras.filter(camera => camera.source !== source), ...found].sort((a, b) => sourceOrder.indexOf(a.source as SourceId) - sourceOrder.indexOf(b.source as SourceId)),
@@ -57,11 +58,12 @@ export function useNativeCameras(request: Transport["request"], revision: number
     const options = (timeout = 4500) => ({ cache: "no-store" as const, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(timeout)]) });
     async function readSource(source: SourceId, read: () => Promise<NativeCamera[]>) {
       const version = wifiEventVersion.current;
+      const current = () => !controller.signal.aborted && (source !== "xiaomi" || (!wifiMutating.current && version === wifiEventVersion.current));
       try {
         const found = await read();
-        if (!controller.signal.aborted && (source !== "xiaomi" || version === wifiEventVersion.current)) update(source, found);
+        if (current()) update(source, found);
       } catch {
-        if (!controller.signal.aborted) setDiscovery(previous => ({ ...previous, states: { ...previous.states, [source]: "unavailable" } }));
+        if (current()) setDiscovery(previous => ({ ...previous, states: { ...previous.states, [source]: "unavailable" } }));
       }
     }
     setChecking(true);
@@ -91,21 +93,29 @@ export function useNativeCameras(request: Transport["request"], revision: number
     void Promise.allSettled(jobs).then(() => { if (!controller.signal.aborted) setChecking(false); });
     return () => controller.abort();
   }, [request, revision, update]);
-  const updateWifi = useCallback((devices: WifiCamera[]) => {
+  const updateWifi = useCallback((devices: WifiCamera[], source: "event" | "cache") => {
+    if (source === "cache" && wifiMutating.current) return;
     const cameras = wifiCameras(devices);
     wifiEventVersion.current++;
     update("xiaomi", cameras);
   }, [update]);
-  useCameraStatus(request, wifiPath + "/ws", wifiPath, updateWifi);
+  useCameraStatus(request, wifiPath + "/ws", wifiPath, updateWifi, true, undefined, wifiEventVersion);
   async function setEnabled(camera: NativeCamera, enabled: boolean) {
     if (!camera.powerEntity) return;
-    await request("/api/v1/smart-home/devices/" + camera.powerEntity + "/power", {
-      method: "POST", cache: "no-store", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ state: enabled ? "on" : "off" }), signal: AbortSignal.timeout(20000),
-    });
-    const version = wifiEventVersion.current;
-    const found = wifiCameras(await request<WifiCamera[]>(wifiPath, { cache: "no-store", signal: AbortSignal.timeout(4500) }));
-    if (version === wifiEventVersion.current) update("xiaomi", found);
+    wifiEventVersion.current++;
+    wifiMutating.current = true;
+    try {
+      await request("/api/v1/smart-home/devices/" + camera.powerEntity + "/power", {
+        method: "POST", cache: "no-store", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ state: enabled ? "on" : "off" }), signal: AbortSignal.timeout(20000),
+      });
+      const version = ++wifiEventVersion.current;
+      const found = wifiCameras(await request<WifiCamera[]>(wifiPath, { cache: "no-store", signal: AbortSignal.timeout(4500) }));
+      if (version === wifiEventVersion.current) update("xiaomi", found);
+    } finally {
+      wifiEventVersion.current++;
+      wifiMutating.current = false;
+    }
   }
   return { ...discovery, checking, setEnabled };
 }

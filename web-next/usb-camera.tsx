@@ -59,6 +59,7 @@ export function useUsbPreview(request: Request, revision: number) {
   const [state, setState] = useState(initialPreview);
   const [checking, setChecking] = useState(true);
   const eventVersion = useRef(0);
+  const mutating = useRef(false);
   const update = useCallback((value: UsbPreviewState) => {
     if (!value || typeof value !== "object") return;
     const next: CameraState = {
@@ -76,21 +77,28 @@ export function useUsbPreview(request: Request, revision: number) {
     void request<UsbPreviewState>(path + "/devices" + (revision > 0 ? "?refresh=true" : ""), {
       cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(9000)]),
     }).then(value => {
-      if (!controller.signal.aborted && eventVersion.current === version) update(value);
+      if (!controller.signal.aborted && !mutating.current && eventVersion.current === version) update(value);
     }).catch(() => { /* Keep the last confirmed discovery result. */ }).finally(() => {
       if (!controller.signal.aborted) setChecking(false);
     });
     return () => controller.abort();
   }, [request, revision, update]);
-  const updateEvent = useCallback((value: UsbPreviewState) => {
+  const updateEvent = useCallback((value: UsbPreviewState, source: "event" | "cache") => {
+    if (source === "cache" && mutating.current) return;
     eventVersion.current++;
     update(value);
   }, [update]);
-  useCameraStatus(request, path + "/ws", path + "/devices", updateEvent);
+  useCameraStatus(request, path + "/ws", path + "/devices", updateEvent, true, undefined, eventVersion);
   async function setEnabled(enabled: boolean) {
-    const version = eventVersion.current;
-    const value = await request<UsbPreviewState>(path + "/preview", post({ enabled }));
-    if (eventVersion.current === version) update(value);
+    const version = ++eventVersion.current;
+    mutating.current = true;
+    try {
+      const value = await request<UsbPreviewState>(path + "/preview", post({ enabled }));
+      if (eventVersion.current === version) update(value);
+    } finally {
+      eventVersion.current++;
+      mutating.current = false;
+    }
   }
   return { ...state, checking, setEnabled };
 }

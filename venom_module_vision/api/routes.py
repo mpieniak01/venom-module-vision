@@ -383,11 +383,6 @@ async def _analyze(
             live.valid_key(key)
         if explicit:
             _quest_authorize(request, response, scope, key)
-            quest_slot = _quest_slots.acquire(blocking=False)
-            if not quest_slot:
-                raise HTTPException(
-                    429, "quest_frame_busy", headers={"Retry-After": "1"}
-                )
         packet = await _packet(request)
         if explicit and packet.source_id != "quest":
             raise HTTPException(422, "quest_source_required")
@@ -418,6 +413,11 @@ async def _analyze(
         response.headers["Cache-Control"] = "no-store"
         channel = "trusted" if token is not None else "panel" if stream else "offline"
         if explicit:
+            quest_slot = _quest_slots.acquire(blocking=False)
+            if not quest_slot:
+                raise HTTPException(
+                    429, "quest_frame_busy", headers={"Retry-After": "1"}
+                )
             quest_session = live.begin_quest(packet, scope, quest_profile, key)
             if scope != "operator":
                 channel = "quest-" + scope

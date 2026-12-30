@@ -3,7 +3,7 @@ import type { Transport } from "./stream";
 
 // Status upgrades do not occupy the HTTP/1.1 connections used by shared MJPEG.
 // A fallback reads only provider cache, and only while the panel is visible.
-export function useCameraStatus<T>(request: Transport["request"], socketPath: string, cachePath: string, update: (value: T) => void, enabled = true, missing?: () => void) {
+export function useCameraStatus<T>(request: Transport["request"], socketPath: string, cachePath: string, update: (value: T, source: "event" | "cache") => void, enabled = true, missing?: () => void, generation?: {current: number}) {
   useEffect(() => {
     if (!enabled) return;
     const controller = new AbortController();
@@ -31,12 +31,13 @@ export function useCameraStatus<T>(request: Transport["request"], socketPath: st
       reading = true;
       if (document.visibilityState === "visible") {
         const epoch = transportEpoch;
+        const version = generation?.current;
         try {
           const state = await request<T>(cachePath, { cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(4500)]) });
-          if (!controller.signal.aborted && failed && epoch === transportEpoch) update(state);
+          if (!controller.signal.aborted && failed && epoch === transportEpoch && version === generation?.current) update(state, "cache");
           delay = 3000;
         } catch (error) {
-          if (!controller.signal.aborted && failed && epoch === transportEpoch && [404, 405].includes((error as {status?: number} | null)?.status ?? 0)) {
+          if (!controller.signal.aborted && failed && epoch === transportEpoch && version === generation?.current && [404, 405].includes((error as {status?: number} | null)?.status ?? 0)) {
             missing?.();
           }
           delay = Math.min(delay * 2, 15000);
@@ -78,7 +79,7 @@ export function useCameraStatus<T>(request: Transport["request"], socketPath: st
         delay = 3000;
       };
       socket.onmessage = event => {
-        try { update(JSON.parse(event.data) as T); } catch { /* Wait for the next provider state. */ }
+        try { update(JSON.parse(event.data) as T, "event"); } catch { /* Wait for the next provider state. */ }
       };
       socket.onclose = unavailable;
       socket.onerror = unavailable;
@@ -99,5 +100,5 @@ export function useCameraStatus<T>(request: Transport["request"], socketPath: st
       clearTimeout(retry);
       closeSocket();
     };
-  }, [request, socketPath, cachePath, update, enabled, missing]);
+  }, [request, socketPath, cachePath, update, enabled, missing, generation]);
 }

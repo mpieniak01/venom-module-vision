@@ -228,6 +228,15 @@ def test_manager_status_stop_retry_and_api(monkeypatch):
             assert first_post.wait(2)
             assert manager.status()["statistics"]["sent_pairs"] == 0
             assert timeouts == [10]
+            initial = manager.preview_info()["sequence"]
+            end = time.monotonic() + 2
+            while (
+                manager.preview_info()["sequence"] <= initial and time.monotonic() < end
+            ):
+                time.sleep(0.01)
+            assert manager.preview_info()["sequence"] > initial
+            assert manager.preview_info()["fresh"]
+            assert manager.status()["statistics"]["sent_pairs"] == 0
         finally:
             complete_cold_post.set()
         end = time.monotonic() + 2

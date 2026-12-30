@@ -533,3 +533,111 @@ def test_quest_expired_and_rejected_legacy_result(client, quest, monkeypatch):
     live.share_operator_quest({"session_id": quest["session_id"], "sequence": 2})
     assert live.operator_quest() is None
     assert live.quest_status()["reason"] == "stopped"
+
+
+def test_quest_pending_upload_does_not_hold_analysis_slot(client, quest, monkeypatch):
+    import httpx
+
+    packet = routes._packet
+
+    async def run():
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def delayed(request):
+            if request.headers.get("x-vision-quest-scope") == "local":
+                entered.set()
+                await release.wait()
+            return await packet(request)
+
+        monkeypatch.setattr(routes, "_packet", delayed)
+        origin = {"Origin": "https://venom.test"}
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=client.app), base_url="http://test"
+        ) as requests:
+            upload = asyncio.create_task(
+                requests.post(
+                    QUEST + "/live", json=quest, headers=quest_headers("local")
+                )
+            )
+            try:
+                await asyncio.wait_for(entered.wait(), 2)
+                result = await requests.post(
+                    QUEST + "/live",
+                    json=quest | {"session_id": "operator"},
+                    headers=quest_headers("operator", **origin),
+                )
+                assert result.is_success, result.text[:200]
+            finally:
+                release.set()
+                assert (await upload).is_success
+
+    asyncio.run(run())
+
+
+def test_invalid_operator_quest_does_not_replace_valid_session(client, quest):
+    origin = {"Origin": "https://venom.test"}
+    headers = quest_headers("operator", **origin)
+    assert client.post(QUEST + "/live", json=quest, headers=headers).is_success
+    wrong = client.post(
+        QUEST + "/live",
+        json=quest | {"session_id": "invalid"},
+        headers=quest_headers("operator", "rgb_1280", **origin),
+    )
+    assert wrong.status_code == 422
+    assert live.operator_quest()["session_id"] == quest["session_id"]
+    assert client.post(
+        QUEST + "/live", json=quest | {"sequence": 2, "captured_ms": 2}, headers=headers
+    ).is_success
+    assert client.post(
+        QUEST + "/live", json=quest | {"session_id": "replacement"}, headers=headers
+    ).is_success
+    assert live.operator_quest()["session_id"] == "replacement"
+    assert (
+        client.post(
+            QUEST + "/live",
+            json=quest | {"sequence": 3, "captured_ms": 3},
+            headers=headers,
+        ).status_code
+        == 409
+    )
+
+
+def test_quest_stop_tombstones_have_separate_scope_budgets(client, quest, monkeypatch):
+    monkeypatch.setattr(live, "MAX_QUEST_SESSIONS", 6)
+    for scope, headers in (("local", {}), ("private", KEY)):
+        for i in range(2):
+            assert client.post(
+                QUEST + "/stop",
+                headers=headers,
+                json={"session_id": f"{scope}-{i}", "scope": scope},
+            ).is_success
+        assert (
+            client.post(
+                QUEST + "/stop",
+                headers=headers,
+                json={"session_id": f"{scope}-extra", "scope": scope},
+            ).status_code
+            == 429
+        )
+    assert (
+        client.post(
+            QUEST + "/live",
+            json=quest | {"session_id": "local-0"},
+            headers=quest_headers("local"),
+        ).status_code
+        == 409
+    )
+    origin = {"Origin": "https://venom.test"}
+    assert client.post(
+        QUEST + "/live", json=quest, headers=quest_headers("operator", **origin)
+    ).is_success
+    assert client.post(
+        QUEST + "/stop",
+        headers=origin,
+        json={"session_id": quest["session_id"], "scope": "operator"},
+    ).is_success
+    now = live.monotonic()
+    monkeypatch.setattr(live, "monotonic", lambda: now + live.QUEST_SESSION_TTL + 1)
+    assert client.post(
+        QUEST + "/stop", json={"session_id": "local-extra", "scope": "local"}
+    ).is_success

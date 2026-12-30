@@ -186,6 +186,15 @@ async function run() {
     let wifiInventoryChecks = 0;
     const usbState = () => ({ connected: usbConnected, available: usbConnected, enabled: usbEnabled, streaming: usbStreaming });
     let usbDiscoveryGate = null;
+    let staleUsbRead = null;
+    let staleWifiRead = null;
+    let failWifiPower = false;
+    function holdRead() {
+      let entered, finish;
+      const started = new Promise(resolve => { entered = resolve; });
+      const release = new Promise(resolve => { finish = resolve; });
+      return { started, entered, release, finish };
+    }
     let passivePreviews = false;
     let passivePreviewGate = null;
     let questProviderState = null;
@@ -248,6 +257,14 @@ async function run() {
         if (name === "devices") {
           usbInventoryReads.push(new URL(req.url()).search);
           if (usbDiscoveryGate) await usbDiscoveryGate;
+          if (staleUsbRead) {
+            const gate = staleUsbRead;
+            staleUsbRead = null;
+            const before = usbState();
+            gate.entered();
+            await gate.release;
+            return route.fulfill({ json: before });
+          }
           return route.fulfill({ json: usbState() });
         }
         if (name === "preview") {
@@ -366,6 +383,7 @@ async function run() {
       }
       if (!origin && req.url() === base + "/api/v1/smart-home/devices") {
         assert.equal(req.method(), "GET");
+        wifiInventoryChecks++;
         return route.fulfill({ json: [{ entity_id: "vacuum.h40", name: "H40" }, { entity_id: "light.test", name: "Lamp" }] });
       }
       if (!origin && req.url() === base + "/api/v1/smart-home/devices/vacuum.h40/map/spatial") {
@@ -397,15 +415,20 @@ async function run() {
       }
       if (!origin && req.url() === base + "/api/v1/smart-home/camera-previews") {
         scans.push("xiaomi");
+        if (staleWifiRead) {
+          const gate = staleWifiRead;
+          staleWifiRead = null;
+          const before = wifiState();
+          gate.entered();
+          await gate.release;
+          return route.fulfill({ json: before });
+        }
         return route.fulfill({
           json: wifiState(),
         });
       }
-      if (!origin && req.url() === base + "/api/v1/smart-home/devices") {
-        wifiInventoryChecks++;
-        return route.fulfill({ json: [] });
-      }
       if (!origin && req.url() === base + "/api/v1/smart-home/devices/switch.camera/power") {
+        if (failWifiPower) return route.fulfill({ status: 503 });
         wifiEnabled = req.postDataJSON().state === "on";
         if (!wifiEnabled) sharedPreviewActive = false;
         return route.fulfill({ json: { ok: true } });
@@ -775,8 +798,18 @@ async function run() {
       assert(previewRequests.every(url => new URL(url).searchParams.get("existing_only") === "true"));
       const usbCard = page.locator("[data-camera-column=operator-rgbd]");
       await usbCard.getByText("Dostępna · wyłączona").waitFor();
+      const usbOld = staleUsbRead = holdRead();
+      const wifiBeforeManual = wifiInventoryChecks;
+      await click("Odśwież kamery");
+      await usbOld.started;
       await usbCard.locator("[data-camera-power]").click();
       await usbCard.getByText("Włączona · brak obrazu").waitFor();
+      const usbOldResponse = page.waitForResponse(response => response.url() === base + "/api/vision/v1/usb-rgb-ir/devices?refresh=true");
+      usbOld.finish();
+      await usbOldResponse;
+      await page.waitForFunction(() => [...document.querySelectorAll("button")].some(button => button.textContent.includes("Odśwież kamery") && !button.disabled));
+      assert.equal(await usbCard.locator("article").getAttribute("data-enabled"), "true");
+      assert(wifiInventoryChecks > wifiBeforeManual, "manual refresh reloads HA inventory");
       assert.deepEqual(usbPower, [true]);
       usbStreaming = true;
       await page.evaluate(state => window.emitProviderState("/api/vision/v1/usb-rgb-ir/ws", state), usbState());
@@ -792,11 +825,24 @@ async function run() {
       const wifiCard = page.locator('[data-camera-column="wifi-switch.camera"]');
       await page.evaluate(state => window.emitProviderState("/api/v1/smart-home/camera-previews/ws", state), wifiState());
       await wifiCard.getByText("Dostępna · wyłączona").waitFor();
+      const wifiOld = staleWifiRead = holdRead();
+      await click("Odśwież kamery");
+      await wifiOld.started;
       await wifiCard.locator("[data-camera-power]").click();
       await wifiCard.getByText("Włączona · brak obrazu").waitFor();
+      const wifiOldResponse = page.waitForResponse(response => response.url() === base + "/api/v1/smart-home/camera-previews");
+      wifiOld.finish();
+      await wifiOldResponse;
+      await page.waitForFunction(() => [...document.querySelectorAll("button")].some(button => button.textContent.includes("Odśwież kamery") && !button.disabled));
+      assert.equal(await wifiCard.locator("article").getAttribute("data-enabled"), "true");
       sharedPreviewActive = true;
       await page.evaluate(state => window.emitProviderState("/api/v1/smart-home/camera-previews/ws", state), wifiState());
       await wifiCard.locator("[data-live=xiaomi] img:visible").waitFor();
+      failWifiPower = true;
+      await wifiCard.locator("[data-camera-power]").click();
+      await wifiCard.getByRole("alert").filter({hasText: "Nie można zmienić stanu kamery"}).waitFor();
+      assert.equal(await wifiCard.locator("[data-live=xiaomi] img:visible").count(), 1);
+      failWifiPower = false;
       await wifiCard.locator("[data-camera-power]").click();
       await wifiCard.getByText("Dostępna · wyłączona").waitFor();
       wifiManaged = false;

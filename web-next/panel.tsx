@@ -819,7 +819,6 @@ function LiveViews({
               ) : (
                 <strong>{t(native ? (previews[id] ? "noSignal" : "loading") : state === "unavailable" ? "sourceUnavailable" : "idle")}</strong>
               )}
-              {powerError === id && <small role="alert">{t("cameraPowerError")}</small>}
               {source.id === "quest" && <small>{t("headset")}</small>}
               {["usb", "rgbd", "rtsp"].includes(source.id) && id !== "operator-rgbd" && (
                 <small>{t("provider")}</small>
@@ -875,6 +874,7 @@ function LiveViews({
                       onClick={() => void togglePower(native)}>{powerLabel}</button>}
                   </div>
                 </header>
+                {powerError === id && <small role="alert">{t("cameraPowerError")}</small>}
                 <Viewer frame={frame} t={t} live={{ nativeImage, nativeReady: !!ready, preferNativeRgb: native?.source === "rgbd", standby, details, enlarge: (
                   <button type="button" disabled={!live && selected?.id !== id} onClick={() => setFocus(selected ? "" : id)}>
                     {t(selected ? "restore" : "enlarge")}
