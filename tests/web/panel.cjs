@@ -158,7 +158,9 @@ async function run() {
     const usbSession = "c".repeat(32);
     let usbStatus = { state: "idle", session_id: null };
     let usbConnected = false;
+    let usbDiscoveryGate = null;
     let passivePreviews = false;
+    let duplicatePairedPreviews = false;
     let opticalStatus = { session_id: null, fit_poses: 0, rgb_coverage: [], ir_coverage: [], coverage_ready: false, rms_px: null, checks: [], quality: {} };
     let disconnectQuest = false;
     let freezeDepth = false;
@@ -197,6 +199,10 @@ async function run() {
           { ...baseLayer, kind: "grid", layer_id: "registered-grid", width: 2, height: 2, origin: [-1, -2], step: 0.1, cells: [0, 1, -1, 0] },
           { ...baseLayer, kind: "grid", layer_id: "precision-grid", width: 2, height: 2, origin: [1e9, 1e9], step: 1e-12, cells: [0, 1, -1, 0] },
         ] } },
+      { sha256: "c".repeat(64), document: { schema_version: 1, map_id: "usb-room", revision: "r3",
+        status: "validated", frame: metricFrame, sources: [{ source_id: "vision-rgbd-reconstruction", revision: "s3" }], layers: [
+          { ...baseLayer, source_id: "vision-rgbd-reconstruction", source_revision: "s3", kind: "points", layer_id: "usb-points", vertices: [[0, 0, 0]] },
+        ] } },
     ];
     const mapSummaries = mapRecords.map(({ sha256, document: { layers, schema_version, sources, ...doc } }) =>
       ({ ...doc, sha256, sources, layer_count: layers.length }));
@@ -205,7 +211,10 @@ async function run() {
       if (!origin && req.url().startsWith(base + "/api/vision/v1/usb-rgb-ir/")) {
         const name = new URL(req.url()).pathname.split("/usb-rgb-ir/")[1];
         if (name === "status") return route.fulfill({ json: usbStatus });
-        if (name === "devices") return route.fulfill({ json: { connected: usbConnected } });
+        if (name === "devices") {
+          if (usbDiscoveryGate) await usbDiscoveryGate;
+          return route.fulfill({ json: { connected: usbConnected } });
+        }
         if (name === "calibration/status") return route.fulfill({ json: opticalStatus });
         if (name === "calibration/profiles") return route.fulfill({ json: { profiles: [] } });
         const body = req.postDataJSON();
@@ -380,8 +389,8 @@ async function run() {
         });
       if (!origin && req.url() === base + "/api/vision/v1/camera-previews") {
         assert.equal(req.method(), "GET");
-        return route.fulfill({ json: { frames: passivePreviews ? ["quest", "rgbd"].map(source_id => mock(
-          { source_id, session_id: "passive-" + source_id, sequence: ++seq, profile: "hog", rgb: "frame" }, img)) : [] } });
+        return route.fulfill({ json: { frames: (passivePreviews || duplicatePairedPreviews) ? ["quest", "rgbd"].map(source_id => mock(
+          { source_id, session_id: (duplicatePairedPreviews ? "remote-" : "passive-") + source_id, sequence: ++seq, profile: "hog", rgb: "frame" }, img)) : [] } });
       }
       if (
         ![
@@ -501,8 +510,16 @@ async function run() {
       scans.length = 0;
       sharedPreviewActive = true;
       robotsActive = true;
-      await click("Odśwież kamery");
-      await page.getByRole("heading", { name: "Aktywne podglądy · 3" }).waitFor();
+      let releaseUsbDiscovery;
+      usbDiscoveryGate = new Promise(resolve => { releaseUsbDiscovery = resolve; });
+      try {
+        await click("Odśwież kamery");
+        await page.getByRole("heading", { name: "Aktywne podglądy · 3" }).waitFor({ timeout: 5000 });
+        await page.waitForFunction(() => [...document.querySelectorAll("button")].some(button => button.textContent.includes("Odśwież kamery") && !button.disabled), undefined, { timeout: 5000 });
+      } finally {
+        releaseUsbDiscovery();
+        usbDiscoveryGate = null;
+      }
       assert.deepEqual([...new Set(scans)].sort(), ["loona", "rider", "xiaomi"]);
       assert.equal(await page.locator("[data-live] img:visible").count(), 3);
       assert.equal(previewRequests.length, 1);
@@ -743,6 +760,13 @@ async function run() {
       await pair("b".repeat(32));
       await page.locator("[data-live=rgbd] img").waitFor();
       assert.equal(await page.locator("[data-live] img").count(), 7);
+      duplicatePairedPreviews = true;
+      await page.locator("[data-live=rgbd]").getByText("USB RGB / IR", { exact: true }).waitFor();
+      await page.getByText("Połączenie 1 · quest", { exact: true }).waitFor();
+      await page.getByText("Połączenie 2 · USB RGB-D", { exact: true }).waitFor();
+      assert.equal(await page.locator("[data-live] img").count(), 7);
+      duplicatePairedPreviews = false;
+      await page.locator("[data-live=rgbd]").getByText("USB RGB-D", { exact: true }).waitFor();
       await page.locator("[data-live=quest]").getByText("Powiększ").click();
       assert.equal(await page.locator("[data-live]").count(), 1);
       await page.locator("[data-live=quest] select[data-live-layer]").selectOption("right");
@@ -764,7 +788,7 @@ async function run() {
       await click("Odśwież mapy");
       await page.locator("canvas[data-map-kind=grid]").waitFor();
       assert.deepEqual(await page.getByLabel("Identyfikator").locator("option").allTextContents(), [
-        "Odkurzacz H40 · vacuum", "Meta Quest 3 · WebXR · room",
+        "Odkurzacz H40 · vacuum", "Meta Quest 3 · WebXR · room", "USB · usb-room",
       ]);
       await page.getByText("Brak kompletnego przeliczenia indeksów", { exact: false }).waitFor();
       assert.equal(await page.locator("[data-map-bounds]").textContent(), "kolumna [0 … 2] · wiersz [0 … 2]");

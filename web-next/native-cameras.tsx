@@ -25,6 +25,7 @@ export function useNativeCameras(request: Transport["request"], revision: number
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
+    let usbTimer: ReturnType<typeof setTimeout>;
     async function read() {
       setChecking(true);
       const options = { cache: "no-store" as const, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(4500)]) };
@@ -32,13 +33,10 @@ export function useNativeCameras(request: Transport["request"], revision: number
         request<{ entity_id: string; active: boolean }[]>("/api/v1/smart-home/camera-previews", options),
         request<{ supported?: boolean; state?: string; camera_session?: string }>("/api/v1/rider/camera/pipeline", options),
         request<{ phase?: string; media?: { id: string; phase: string; frame_age_seconds: number | null } }>("/api/loona/v1/status", options),
-        request<{ connected: boolean | null }>("/api/vision/v1/usb-rgb-ir/devices", {
-          ...options, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]),
-        }),
       ]);
       if (controller.signal.aborted) return;
-      const [wifi, rider, loona, usb] = results;
-      setDiscovery(() => {
+      const [wifi, rider, loona] = results;
+      setDiscovery(previous => {
         const cameras: NativeCamera[] = [];
         if (wifi.status === "fulfilled" && Array.isArray(wifi.value)) {
           for (const device of wifi.value) {
@@ -59,7 +57,7 @@ export function useNativeCameras(request: Transport["request"], revision: number
         }
         return {
           cameras,
-          usbConnected: usb.status === "fulfilled" && typeof usb.value?.connected === "boolean" ? usb.value.connected : null,
+          usbConnected: previous.usbConnected,
           revision,
           states: {
             xiaomi: wifi.status === "fulfilled" ? "inactive" : "unavailable",
@@ -71,8 +69,23 @@ export function useNativeCameras(request: Transport["request"], revision: number
       setChecking(false);
       timer = setTimeout(() => void read(), 10000);
     }
+    async function readUsb() {
+      let connected: boolean | null = null;
+      try {
+        const result = await request<{ connected: boolean | null }>("/api/vision/v1/usb-rgb-ir/devices", {
+          cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]),
+        });
+        if (typeof result?.connected === "boolean") connected = result.connected;
+      } catch {
+        // USB availability is unknown until the next successful discovery.
+      }
+      if (controller.signal.aborted) return;
+      setDiscovery(previous => ({ ...previous, usbConnected: connected }));
+      usbTimer = setTimeout(() => void readUsb(), 10000);
+    }
     void read();
-    return () => { controller.abort(); clearTimeout(timer); };
+    void readUsb();
+    return () => { controller.abort(); clearTimeout(timer); clearTimeout(usbTimer); };
   }, [request, revision]);
   return { ...discovery, checking };
 }

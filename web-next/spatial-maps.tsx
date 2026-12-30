@@ -71,7 +71,7 @@ function mapSourceLabel(source: MapSource, t: Translate) {
     if (producer === "webxr-scene" || producer === "quest-webxr-dev-cdp" || id.includes("webxr")) return "Meta Quest 3 · WebXR";
     return "Meta Quest 3";
   }
-  if (["usb", "rgbd"].includes(id) || id.startsWith("usb-")) return "USB";
+  if (["usb", "rgbd", "vision-rgbd-reconstruction"].includes(id) || id.startsWith("usb-")) return "USB";
   return source.source_id;
 }
 

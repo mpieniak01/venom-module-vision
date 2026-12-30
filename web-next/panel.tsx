@@ -712,12 +712,13 @@ function LiveViews({
           <small>{t(catalog.automation ? "automatic" : "private")}</small>
           </div>
           {pairs.map(({ id }, index) => {
-          const feed = feeds.find((item) => item.id === id);
+          const frame = frames.find((item) => item.id === id)?.frame;
+          const source = sources.find((item) => item.id === frame?.source_id);
           return (
             <div key={id} className={styles.connection}>
               <span>
                 {t("paired")} {index + 1} ·{" "}
-                {feed?.source.name ??
+                {source?.name ??
                   t(missing.includes(id) ? "noView" : "loading")}
               </span>
               <button
