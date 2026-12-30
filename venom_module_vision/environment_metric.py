@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 import numpy as np
 from pydantic import Field
 
+from . import sources
 from .depth_qualification import DepthCalibration, DepthReference, measure_frame
 from .environment_depth import EnvironmentObservation
 from .frames import Frame, check_size, decode, encoded
@@ -18,7 +19,7 @@ from .geometry import (
 )
 from .map_catalog import MapCatalog
 from .shared_space import SharedSpaceCatalog
-from .sources import Calibration, Contract, Id, Intrinsics, MAX_SKEW_MS, Packet, Pose
+from .sources import Calibration, Contract, Id, Intrinsics, Packet, Pose
 from .spatial_map import Digest, Identifier, canonical_json
 from .spatial_observation import (
     MIN_COVERAGE,
@@ -70,7 +71,7 @@ def _known_synchronized(records, clock: str) -> str | None:
         return "clock_unverified"
     earliest = min(int(stamp.ns) - int(stamp.uncertainty_ns) for stamp in timestamps)
     latest = max(int(stamp.ns) + int(stamp.uncertainty_ns) for stamp in timestamps)
-    if latest - earliest > MAX_SKEW_MS * 1_000_000:
+    if latest - earliest > sources.MAX_SKEW_MS * 1_000_000:
         return "measurement_time_skew"
     return None
 

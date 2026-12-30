@@ -24,7 +24,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from .. import environment_metric, live
+from .. import environment_metric, live, quest_control
 from ..environment_depth import (
     EnvironmentObservation,
     EnvironmentStop,
@@ -39,7 +39,6 @@ from ..object_taxonomy import (
 )
 from ..pipeline import Pipeline, StaleFrame
 from ..profiles import LiveProfiles, Selection
-from ..quest_control import Poll as QuestControlPoll, Selection as QuestControlSelection
 from ..sources import MAX_BODY, Contract, Id, Packet
 from ..usb_provider import UsbPreviewSupervisor
 from ..usb_provider import provider as usb_provider
@@ -241,7 +240,7 @@ async def quest_control_update(request: Request, response: Response):
     )
     data = await _read_json(request, 4096)
     try:
-        item = QuestControlSelection.model_validate_json(data)
+        item = quest_control.Selection.model_validate_json(data)
     except ValidationError:
         raise HTTPException(422, "invalid_quest_control") from None
     if item.active():
@@ -262,7 +261,7 @@ async def quest_control_poll(request: Request, response: Response):
     )
     data = await _read_json(request, 4096)
     try:
-        item = QuestControlPoll.model_validate_json(data)
+        item = quest_control.Poll.model_validate_json(data)
     except ValidationError:
         raise HTTPException(422, "invalid_quest_control_poll") from None
     live.quest_control.poll(item)
