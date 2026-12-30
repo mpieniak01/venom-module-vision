@@ -1049,3 +1049,37 @@ def test_quest_remote_sensor_grant_and_ack(client, monkeypatch):
     assert not revoked["can_control"] and revoked["state"] == "idle"
     assert update(depth, 1).status_code == 409
     assert poll(device_id="new-consent").status_code == 409
+
+
+def test_quest_unconfirmed_stop_expires_even_with_ongoing_polls(client, monkeypatch):
+    from venom_module_vision import quest_control
+
+    root = "/api/vision/v1/quest"
+    monkeypatch.setattr(routes, "_operator_view", lambda *_: None)
+    monkeypatch.setattr(routes, "_allow_mutation", lambda *_: None)
+    clock = [100.0]
+    monkeypatch.setattr(quest_control, "monotonic", lambda: clock[0])
+    off = {"rgb": False, "depth": False, "pose": False}
+    rgb = off | {"rgb": True}
+    grant = {
+        "device_id": "consent-timeout",
+        "actual": rgb,
+        "state": "active",
+        "initial": rgb,
+    }
+    assert client.post(root + "/control/poll", json=grant).is_success
+    assert client.post(root + "/control/poll", json=grant | {"revision": 1}).is_success
+    pending = client.put(root + "/control", json=off | {"expected_revision": 1}).json()
+    assert pending["state"] == "stopping"
+    for _ in range(2):
+        clock[0] += 5
+        row = client.post(root + "/control/poll", json=grant | {"revision": 2})
+        assert row.json()["state"] == "stopping"
+    clock[0] += 3
+    expired = client.get(root + "/control").json()
+    assert expired["state"] == "error" and expired["reason"] == "quest_control_timeout"
+    assert not expired["can_control"] and expired["desired"] == off
+    assert (
+        client.post(root + "/control/poll", json=grant | {"revision": 2}).status_code
+        == 409
+    )

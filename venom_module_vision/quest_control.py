@@ -10,6 +10,7 @@ from pydantic import Field, StrictBool
 from .sources import Contract, Id
 
 LEASE = 10
+COMMAND_TIMEOUT = 12
 NAMES = ("rgb", "depth", "pose")
 
 
@@ -54,6 +55,8 @@ class Grant:
     revision: int = 1
     applied: int | None = None
     authorized: bool = True
+    pending_since: float | None = None
+    timed_out: bool = False
 
 
 class QuestControl:
@@ -64,7 +67,16 @@ class QuestControl:
 
     def _expire(self):
         grant = self.grant
-        if grant and grant.authorized and monotonic() - grant.seen >= LEASE:
+        if not grant or not grant.authorized:
+            return
+        now = monotonic()
+        if now - grant.seen >= LEASE:
+            self._retire(grant)
+        elif (
+            grant.pending_since is not None
+            and now - grant.pending_since >= COMMAND_TIMEOUT
+        ):
+            grant.timed_out = True
             self._retire(grant)
 
     def _retire(self, grant):
@@ -87,6 +99,7 @@ class QuestControl:
         if desired != grant.desired:
             grant.desired = desired
             grant.revision += 1
+            grant.pending_since = monotonic()
         return self.snapshot()
 
     def poll(self, item):
@@ -117,6 +130,7 @@ class QuestControl:
                 item.state,
                 monotonic(),
                 item.session_id,
+                pending_since=monotonic(),
             )
             self.grant = grant
         elif item.revision is not None and item.revision > grant.revision:
@@ -133,6 +147,7 @@ class QuestControl:
             and item.state == ("active" if item.actual.active() else "idle")
         ):
             grant.applied = item.revision
+            grant.pending_since = None
         return self.snapshot()
 
     def accepts(self, item):
@@ -187,6 +202,8 @@ class QuestControl:
                     else "stopping"
                 )
                 reason = "quest_control_revoked"
+                if grant.timed_out and state != "idle":
+                    state, reason = "error", "quest_control_timeout"
             elif grant.state == "error":
                 state, reason = "error", "quest_sensor_error"
             elif grant.applied != grant.revision or grant.actual != grant.desired:
