@@ -254,10 +254,10 @@ function Viewer({
         </div>
         <div className={styles.liveDetails}>
           <div className={styles.liveToolbar}>
-            <select aria-label={t("layers")} data-live-layer value={active} disabled={!frame}
+            <select aria-label={t("layers")} data-live-layer value={active} disabled={!frame && !live.nativeReady}
               onChange={(event) => setLayer(event.target.value as Layer)}>
               {layers.filter(key => key === "rgb" || key === active || frame?.images[key]).map(key => (
-                <option key={key} value={key} disabled={(key !== "rgb" || !!frame?.environment_observation) && !frame?.images[key]}>{layerLabel(key, t)}</option>
+                <option key={key} value={key} disabled={key === "rgb" ? !live.nativeReady && !!frame?.environment_observation && !frame.images.rgb : !frame?.images[key]}>{layerLabel(key, t)}</option>
               ))}
             </select>
             <button type="button" title={t("boxes")} aria-label={t("boxes")}

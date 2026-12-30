@@ -85,6 +85,7 @@ profiles = LiveProfiles(Path.home() / ".config/venom/vision-live.json")
 _slots = BoundedSemaphore(4)
 _memory_slots = BoundedSemaphore(4)
 _quest_slots = BoundedSemaphore(1)
+_environment_read_slots = BoundedSemaphore(2)
 _last_frame: dict[str, float] = {}
 
 
@@ -414,11 +415,16 @@ async def environment_ingest(request: Request, response: Response):
     _quest_authorize(
         request, response, "operator", request.headers.get("x-vision-view")
     )
-    data = await _read_json(request, MAX_BODY)
+    if not _environment_read_slots.acquire(blocking=False):
+        raise HTTPException(429, "quest_frame_busy", headers={"Retry-After": "1"})
     try:
-        item = EnvironmentObservation.model_validate_json(data)
-    except ValidationError:
-        raise HTTPException(422, "invalid_environment_observation") from None
+        data = await _read_json(request, MAX_BODY)
+        try:
+            item = EnvironmentObservation.model_validate_json(data)
+        except ValidationError:
+            raise HTTPException(422, "invalid_environment_observation") from None
+    finally:
+        _environment_read_slots.release()
     if not live.quest_control.accepts(item):
         raise HTTPException(409, "quest_control_observation_denied")
     received = monotonic()
@@ -493,6 +499,7 @@ async def environment_readiness(request: Request, response: Response):
         sample.item if sample else None,
         sample.repeated if sample else None,
         measured=bool(reference and reference.measured),
+        native_preview_available=bool(sample and sample.depth_preview),
     )
 
 

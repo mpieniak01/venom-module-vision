@@ -265,6 +265,26 @@ def test_quest_environment_reference_is_volatile_and_unqualified(client, monkeyp
         "session_id": item["session_id"],
         "tracking_epoch": item["tracking_epoch"],
     }
+    empty = item | {
+        "session_id": "empty-depth",
+        "depth": item["depth"]
+        | {
+            "data_base64": b64encode(np.zeros_like(depth).tobytes()).decode(),
+        },
+    }
+    assert client.post(root + "observation", json=empty).is_success
+    empty_readiness = client.get(root + "readiness").json()
+    assert not empty_readiness["native_reference_available"]
+    assert "depth_unavailable" in empty_readiness["native_reasons"]
+    assert not empty_readiness["reference_measurement_available"]
+
+    assert routes._environment_read_slots.acquire(blocking=False)
+    assert routes._environment_read_slots.acquire(blocking=False)
+    try:
+        assert client.post(root + "observation", json=item).status_code == 429
+    finally:
+        routes._environment_read_slots.release()
+        routes._environment_read_slots.release()
     assert client.post(root + "observation", json=item).is_success
     readiness = client.get(root + "readiness").json()
     assert (
@@ -371,7 +391,7 @@ def test_quest_environment_registered_zbuffer_is_not_physical_qualification():
     item = EnvironmentObservation.model_validate_json(json.dumps(payload))
     registered = align_depth(item, set()).depth
     assert registered[31, 31] == 1000 and np.count_nonzero(registered) == 1
-    status = readiness(item, set())
+    status = readiness(item, set(), native_preview_available=True)
     assert status["geometry"] == "ready" and status["map"] == "unqualified"
     assert status["qualification"] == "unverified"
     payload["depth"]["timestamp"] = stamp | {"uncertainty_ns": "40000000"}

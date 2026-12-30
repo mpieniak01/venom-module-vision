@@ -312,7 +312,9 @@ class Pipeline:
         """Per-frame 2D analysis without tracking or metric projection."""
         start = perf_counter()
         with self._lock:
+            before_inference = perf_counter()
             result = self.engine.analyze(rgb, profile)
+            inference_ms = round((perf_counter() - before_inference) * 1000, 3)
             images = {}
             if result["segmentation"] is not None:
                 images["segmentation"] = preview(result["segmentation"])
@@ -339,7 +341,7 @@ class Pipeline:
                 "depth_kind": "estimated" if "depth" in images else "none",
                 "diagnostics": {
                     "elapsed_ms": elapsed,
-                    "inference_ms": elapsed,
+                    "inference_ms": inference_ms,
                     "skew_ms": None,
                     **self.engine.diagnostics(),
                 },

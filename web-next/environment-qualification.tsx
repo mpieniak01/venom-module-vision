@@ -137,7 +137,15 @@ export function EnvironmentQualification({ request, t }: Readonly<{ request: Tra
         : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) };
       const value = await request<T>(api + "/quest/" + path, { ...options, signal: controller.signal, redirect: "error" });
       if (!controller.signal.aborted) accept(value);
-    } catch { if (!controller.signal.aborted) setFailed(path); }
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        const response = error as { status?: number; data?: { detail?: string } } | null;
+        if (response?.status === 409 && response.data?.detail === "reference_expired") {
+          setSample(undefined);
+          setExpired(true);
+        } else setFailed(path);
+      }
+    }
     finally { if (active.current === controller) { active.current = null; setBusy(false); } }
   }
 

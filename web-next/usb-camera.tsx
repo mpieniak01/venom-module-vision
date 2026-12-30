@@ -91,7 +91,10 @@ export function useUsbPreview(request: Request, revision: number) {
     eventVersion.current++;
     update(value);
   }, [update]);
-  useCameraStatus(request, path + "/ws", path + "/devices", updateEvent, true, undefined, eventVersion);
+  const stale = useCallback(() => {
+    if (!mutating.current) update({ ...initialPreview, reason: "status_stale" });
+  }, [update]);
+  useCameraStatus(request, path + "/ws", path + "/devices", updateEvent, true, stale, eventVersion, stale, false);
   async function setEnabled(enabled: boolean) {
     const version = ++eventVersion.current;
     mutating.current = true;

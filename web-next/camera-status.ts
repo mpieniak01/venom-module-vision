@@ -3,7 +3,7 @@ import type { Transport } from "./stream";
 
 // Status upgrades do not occupy the HTTP/1.1 connections used by shared MJPEG.
 // A fallback reads only provider cache, and only while the panel is visible.
-export function useCameraStatus<T>(request: Transport["request"], socketPath: string, cachePath: string, update: (value: T, source: "event" | "cache") => void, enabled = true, missing?: () => void, generation?: {current: number}, stale?: () => void) {
+export function useCameraStatus<T>(request: Transport["request"], socketPath: string, cachePath: string, update: (value: T, source: "event" | "cache") => void, enabled = true, missing?: () => void, generation?: {current: number}, stale?: () => void, staleOnDisconnect = true) {
   useEffect(() => {
     if (!enabled) return;
     const controller = new AbortController();
@@ -53,7 +53,7 @@ export function useCameraStatus<T>(request: Transport["request"], socketPath: st
     function unavailable() {
       closeSocket();
       if (!failed) {
-        stale?.();
+        if (staleOnDisconnect) stale?.();
         failed = true;
         retryAt = Date.now() + socketDelay;
         void fallback();
@@ -103,5 +103,5 @@ export function useCameraStatus<T>(request: Transport["request"], socketPath: st
       clearTimeout(retry);
       closeSocket();
     };
-  }, [request, socketPath, cachePath, update, enabled, missing, generation, stale]);
+  }, [request, socketPath, cachePath, update, enabled, missing, generation, stale, staleOnDisconnect]);
 }

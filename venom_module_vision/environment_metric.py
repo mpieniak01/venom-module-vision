@@ -185,7 +185,11 @@ def native_frame(item: EnvironmentObservation, repeated: set[str]) -> Frame:
 
 
 def readiness(
-    item: EnvironmentObservation | None, repeated=None, *, measured=False
+    item: EnvironmentObservation | None,
+    repeated=None,
+    *,
+    native_preview_available: bool,
+    measured=False,
 ) -> dict:
     common = {
         "version": 1,
@@ -207,6 +211,8 @@ def readiness(
     repeated = repeated or set()
     alignment = alignment_reasons(item, repeated)
     native = native_reasons(item, repeated)
+    if not native and not native_preview_available:
+        native = ["depth_unavailable"]
     pose = pose_reasons(item, repeated)
     return {
         **common,
