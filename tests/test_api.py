@@ -65,3 +65,24 @@ def test_overload_and_recovery(client, monkeypatch):
         response = client.post(URL, json=BODY)
         assert response.status_code == 503 and "secret" not in response.text
     assert client.post(URL, json=BODY).status_code == 200
+
+
+def test_stereo_configuration(client, monkeypatch):
+    from fastapi import HTTPException
+
+    def denied(request, response):
+        raise HTTPException(403)
+
+    path = ROOT + "/stereo-config"
+    settings = {"backend": "cuda", "disparities": 128, "paths": 8}
+    monkeypatch.setattr(routes, "_operator_view", denied)
+    assert client.put(path, json=settings).status_code == 403
+    monkeypatch.setattr(routes, "_operator_view", lambda *args: None)
+    response = client.put(path, json=settings)
+    assert response.status_code == 200
+    assert response.json()["requested"] == "cuda"
+    assert response.json()["cuda_disparities"] == 128
+    assert response.json()["cuda_paths"] == 8
+    assert client.get(ROOT + "/status").json()["stereo"] == response.json()
+    assert client.put(path, json={**settings, "paths": 6}).status_code == 422
+    assert client.put(path, json={"backend": "cpu"}).json()["requested"] == "cpu"

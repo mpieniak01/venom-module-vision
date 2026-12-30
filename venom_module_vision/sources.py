@@ -59,7 +59,7 @@ SOURCES = registry(
         name="Meta Quest 3",
         motion="head",
         streams=("rgb", "right"),
-        capabilities=("pose", "stereo"),
+        capabilities=("pose", "stereo", "environment_depth"),
         provider="xr",
     ),
     Source(

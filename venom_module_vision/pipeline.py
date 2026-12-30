@@ -1,12 +1,13 @@
 """One bounded tracker per input. The API never owns a camera or a motor."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import count
 from secrets import compare_digest, token_hex
 from threading import Lock
 from time import monotonic, perf_counter
 
 from . import camera2, depth
+from .cuda_stereo import StereoBackend, StereoSettings
 from .frames import preview, unpack
 from .inference import Engine
 from .motion import Tracker
@@ -52,11 +53,13 @@ class Pipeline:
         sources: dict[str, Source] | None = None,
         *,
         device: str | None = None,
+        stereo_settings: StereoSettings | None = None,
         object_memory: bool = False,
         memory_readback: bool = False,
     ):
         self.sources = SOURCES if sources is None else sources
         self.engine = Engine(device)
+        self.stereo = StereoBackend(stereo_settings or StereoSettings.from_env())
         self._lock = Lock()
         # Inference is serialized separately from short, atomic state access.
         self._state_lock = Lock()
@@ -72,6 +75,7 @@ class Pipeline:
             "sources": [s.model_dump(mode="json") for s in self.sources.values()],
             "models": self.engine.catalog(),
             "compute": self.engine.diagnostics(),
+            "stereo": self.stereo.status(),
             "object_memory": {
                 "enabled": self._object_memory,
                 "readback": self._memory_readback,
@@ -82,6 +86,19 @@ class Pipeline:
                 "idle_seconds": IDLE_SECONDS,
             },
         }
+
+    def configure_stereo(self, backend, disparities, paths):
+        with self._lock:
+            settings = replace(
+                self.stereo.settings,
+                backend=backend,
+                disparities=disparities,
+                paths=paths,
+            )
+            if settings != self.stereo.settings:
+                self.stereo.close()
+                self.stereo = StereoBackend(settings)
+            return self.stereo.status()
 
     def _session(self, key, packet):
         now = monotonic()
@@ -291,6 +308,43 @@ class Pipeline:
                 },
             }
 
+    def analyze_environment_rgb(self, rgb, profile):
+        """Per-frame 2D analysis without tracking or metric projection."""
+        start = perf_counter()
+        with self._lock:
+            result = self.engine.analyze(rgb, profile)
+            images = {}
+            if result["segmentation"] is not None:
+                images["segmentation"] = preview(result["segmentation"])
+            if result["depth"] is not None:
+                images["depth"] = preview(depth.colorize(result["depth"], False))
+            objects = [
+                annotate_detection(
+                    profile,
+                    {
+                        **item,
+                        "track_id": index,
+                        "motion": "unknown",
+                        "distance_m": None,
+                    },
+                )
+                for index, item in enumerate(result["objects"], 1)
+            ]
+            elapsed = round((perf_counter() - start) * 1000, 3)
+            return {
+                "profile": profile,
+                "quality": result["quality"],
+                "objects": objects,
+                "images": images,
+                "depth_kind": "estimated" if "depth" in images else "none",
+                "diagnostics": {
+                    "elapsed_ms": elapsed,
+                    "inference_ms": elapsed,
+                    "skew_ms": None,
+                    **self.engine.diagnostics(),
+                },
+            }
+
     def _process(self, frame, packet, session):
         h, w = frame.rgb.shape[:2]
         stereo = {}
@@ -300,7 +354,7 @@ class Pipeline:
         before_inference = perf_counter()
         result = self.engine.analyze(frame.rgb, packet.profile)
         inference_ms = (perf_counter() - before_inference) * 1000
-        kind, values = depth.resolve(frame, result["depth"])
+        kind, values = depth.resolve(frame, result["depth"], self.stereo, stereo)
         metric = kind in ("sensor", "stereo")
         if stereo:
             stereo["center_distance_m"] = (

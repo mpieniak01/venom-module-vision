@@ -67,8 +67,11 @@ export function useUsbPreview(request: Request, revision: number) {
       enabled: typeof value.enabled === "boolean" ? value.enabled : null,
       streaming: value.streaming === true,
       frame_age_seconds: value.frame_age_seconds ?? null,
+      reason: typeof value.reason === "string" ? value.reason : undefined,
+      capture_active: value.capture_active,
+      requested_enabled: value.requested_enabled,
     };
-    setState(old => old.available === next.available && old.enabled === next.enabled && old.streaming === next.streaming ? old : next);
+    setState(old => old.available === next.available && old.enabled === next.enabled && old.streaming === next.streaming && old.reason === next.reason && old.capture_active === next.capture_active && old.requested_enabled === next.requested_enabled ? old : next);
   }, []);
   useEffect(() => {
     const controller = new AbortController();

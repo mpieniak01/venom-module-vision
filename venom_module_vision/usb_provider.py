@@ -580,13 +580,47 @@ class UsbPreviewSupervisor:
             available = True if capture == "running" else self.available
             preview = self.source.preview_info() if capture == "running" else None
             age = preview["age_seconds"] if preview else None
-            enabled = self.enabled or (active and not managed and capture != "stopping")
+            requested = self.enabled
+            enabled = requested or (active and not managed and capture != "stopping")
+            # A stop clears the preview immediately, but the capture owns the
+            # device until the producer thread finishes unwinding the bridge.
+            stopping = active and capture == "stopping"
+            capture_active = (
+                True
+                if capture == "running" and active
+                else None
+                if active or available is None
+                else False
+            )
+        # Keep the requested preference across a disconnect, while reporting the
+        # effective state of hardware whose physical presence is confirmed.
+        enabled = enabled if available is True else None
+        streaming = bool(preview and preview["fresh"])
+        if stopping:
+            reason = "stopping"
+        elif available is None:
+            reason = "unknown"
+        elif not available:
+            reason = "unavailable"
+        elif not enabled:
+            reason = "powered_off"
+        elif streaming:
+            reason = "live"
+        elif preview is not None:
+            reason = "frame_expired"
+        elif capture in ("unavailable", "failed"):
+            reason = "capture_failed"
+        else:
+            reason = "starting"
         return {
             "connected": available,  # Legacy field for older clients.
             "available": available,
             "enabled": enabled,
-            "streaming": bool(preview and preview["fresh"]),
+            "requested_enabled": requested,
+            "capture_active": capture_active,
+            "streaming": streaming,
             "frame_age_seconds": age,
+            "reason": reason,
             "preview_rgb": preview,
         }
 

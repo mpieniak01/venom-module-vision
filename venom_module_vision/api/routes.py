@@ -24,7 +24,13 @@ from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from .. import live
+from .. import environment_metric, live
+from ..environment_depth import (
+    EnvironmentObservation,
+    EnvironmentStop,
+    build_preview,
+    invalidate_repeated_samples,
+)
 from ..object_taxonomy import (
     CATEGORIES,
     LABEL_MAPPINGS,
@@ -33,10 +39,11 @@ from ..object_taxonomy import (
 )
 from ..pipeline import Pipeline, StaleFrame
 from ..profiles import LiveProfiles, Selection
+from ..quest_control import Poll as QuestControlPoll, Selection as QuestControlSelection
 from ..sources import MAX_BODY, Contract, Id, Packet
 from ..usb_provider import UsbPreviewSupervisor
 from ..usb_provider import provider as usb_provider
-from .maps import _operator_view
+from .maps import _allow_mutation, _catalog, _operator_view
 from .maps import router as maps_router
 from .objects import router as objects_router
 from .observations import decorate
@@ -63,6 +70,7 @@ async def vision_lifespan(app):
         yield
     finally:
         supervisor.close()
+        pipeline.stereo.close()
 
 
 router = APIRouter(prefix="/api/vision/v1", tags=["Vision"], lifespan=vision_lifespan)
@@ -116,6 +124,18 @@ async def status(request: Request, response: Response):
         "live": True,
         "automation": bool(live.automation_sources()),
     }
+
+
+class StereoSelection(Contract):
+    backend: Literal["auto", "cpu", "cuda"]
+    disparities: Literal[0, 64, 128, 256] = 0
+    paths: Literal[4, 8] = 4
+
+
+@router.put("/stereo-config")
+def configure_stereo(item: StereoSelection, request: Request, response: Response):
+    _operator_view(request, response)
+    return pipeline.configure_stereo(item.backend, item.disparities, item.paths)
 
 
 @router.put("/live-profile")
@@ -187,7 +207,79 @@ async def quest_capabilities(response: Response):
 @router.get("/quest/status")
 async def quest_status(request: Request, response: Response):
     _operator_view(request, response)
-    return live.quest_status()
+    return _quest_status_with_control()
+
+
+def _quest_control_snapshot():
+    data = live.quest_control.snapshot()
+    data["streaming"] = live.quest_status()["streaming"]
+    return data
+
+
+def _quest_status_with_control():
+    state = live.quest_status()
+    state["control"] = _quest_control_snapshot()
+    if state["control"]["available"]:
+        state["available"] = True
+        actual = state["control"]["actual"]
+        state["enabled"] = any(actual.values()) if actual else None
+    return state
+
+
+@router.get("/quest/control")
+async def quest_control_status(request: Request, response: Response):
+    _quest_authorize(
+        request, response, "operator", request.headers.get("x-vision-view")
+    )
+    return _quest_control_snapshot()
+
+
+@router.put("/quest/control")
+async def quest_control_update(request: Request, response: Response):
+    _quest_authorize(
+        request, response, "operator", request.headers.get("x-vision-view")
+    )
+    data = await _read_json(request, 4096)
+    try:
+        item = QuestControlSelection.model_validate_json(data)
+    except ValidationError:
+        raise HTTPException(422, "invalid_quest_control") from None
+    if item.active():
+        try:
+            _allow_mutation("quest_sensor_control")
+        except PermissionError:
+            raise HTTPException(403, "quest_control_mutation_denied") from None
+        except (OSError, ImportError):
+            raise HTTPException(503, "quest_control_policy_unavailable") from None
+    live.quest_control.update(item)
+    return _quest_control_snapshot()
+
+
+@router.post("/quest/control/poll")
+async def quest_control_poll(request: Request, response: Response):
+    _quest_authorize(
+        request, response, "operator", request.headers.get("x-vision-view")
+    )
+    data = await _read_json(request, 4096)
+    try:
+        item = QuestControlPoll.model_validate_json(data)
+    except ValidationError:
+        raise HTTPException(422, "invalid_quest_control_poll") from None
+    live.quest_control.poll(item)
+    return _quest_control_snapshot()
+
+
+class QuestProfileSelection(Contract):
+    session_id: Id
+    profile: Literal["stereo_640", "stereo_1280"]
+
+
+@router.put("/quest/profile")
+async def quest_profile(
+    item: QuestProfileSelection, request: Request, response: Response
+):
+    _operator_view(request, response)
+    return live.request_quest_profile(item.session_id, item.profile)
 
 
 @router.websocket("/quest/ws")
@@ -206,10 +298,20 @@ async def quest_websocket(websocket: WebSocket):
     previous = None
     try:
         while True:
-            state = live.quest_status()
+            state = _quest_status_with_control()
             changed = tuple(
                 state[k]
-                for k in ("available", "enabled", "streaming", "reason", "session_id")
+                for k in (
+                    "available",
+                    "enabled",
+                    "streaming",
+                    "reason",
+                    "session_id",
+                    "profile",
+                    "profile_control",
+                    "requested_profile",
+                    "control",
+                )
             )
             if changed != previous:
                 previous = changed
@@ -257,7 +359,7 @@ async def _quest_preview(session):
 async def quest_preview(request: Request, response: Response):
     _operator_view(request, response)
     frame = live.operator_quest()
-    if frame is None:
+    if frame is None or _quest_jpeg(frame) is None:
         raise HTTPException(
             404, "quest_preview_inactive", headers={"Cache-Control": "no-store"}
         )
@@ -301,6 +403,225 @@ async def quest_stop(request: Request, response: Response):
 @router.post("/quest/live")
 async def quest_ingest(request: Request, response: Response):
     return await _analyze(request, response, True, quest_required=True)
+
+
+@router.get("/quest/environment-schema")
+def environment_schema():
+    return EnvironmentObservation.model_json_schema()
+
+
+@router.post("/quest/environment-observation")
+async def environment_ingest(request: Request, response: Response):
+    _quest_authorize(
+        request, response, "operator", request.headers.get("x-vision-view")
+    )
+    data = await _read_json(request, MAX_BODY)
+    try:
+        item = EnvironmentObservation.model_validate_json(data)
+    except ValidationError:
+        raise HTTPException(422, "invalid_environment_observation") from None
+    if not live.quest_control.accepts(item):
+        raise HTTPException(409, "quest_control_observation_denied")
+    received = monotonic()
+    if not _quest_slots.acquire(blocking=False):
+        raise HTTPException(429, "quest_frame_busy", headers={"Retry-After": "1"})
+    analysis_slot = False
+    session = None
+    try:
+        analysis = None
+        if item.rgb and item.rgb.valid:
+            selected = profiles.snapshot()
+            profile = selected.get("quest", selected["default"])
+            if profile == "provider":
+                model_available = any(
+                    model["id"] == "segformer" and model["available"]
+                    for model in pipeline.engine.catalog()
+                )
+                profile = "segformer" if model_available else "hog"
+            if profile != "raw":
+                analysis_slot = _slots.acquire(blocking=False)
+                if analysis_slot:
+
+                    def analysis(rgb):
+                        try:
+                            return pipeline.analyze_environment_rgb(rgb, profile)
+                        except (ValueError, RuntimeError, OSError, cv2.error):
+                            # The independent camera and depth samples are still usable.
+                            return None
+
+        # Validate image payloads before advancing session sequence.
+        result = await run_in_threadpool(build_preview, item, analysis)
+        if not live.quest_control.accepts(item):
+            raise HTTPException(409, "quest_control_observation_denied")
+        session, repeated = live.begin_environment(item, received)
+        invalidate_repeated_samples(result, repeated)
+        live.finish_quest(session, result)
+        live.remember_environment(item, repeated)
+        _last_frame["quest"] = monotonic()
+        return {"accepted": True, "sequence": item.sequence}
+    except (ValueError, cv2.error):
+        raise HTTPException(422, "invalid_environment_payload") from None
+    finally:
+        if session is not None:
+            live.finish_quest(session, None)
+        if analysis_slot:
+            _slots.release()
+        _quest_slots.release()
+
+
+@router.post("/quest/environment-stop")
+async def environment_stop(request: Request, response: Response):
+    _quest_authorize(
+        request, response, "operator", request.headers.get("x-vision-view")
+    )
+    data = await _read_json(request, 4096)
+    try:
+        item = EnvironmentStop.model_validate_json(data)
+    except ValidationError:
+        raise HTTPException(422, "invalid_environment_stop") from None
+    live.stop_quest(item.session_id, item.scope, None)
+    return {"stopped": True}
+
+
+@router.get("/quest/environment-readiness")
+async def environment_readiness(request: Request, response: Response):
+    _quest_authorize(
+        request, response, "operator", request.headers.get("x-vision-view")
+    )
+    sample = live.environment_sample()
+    reference = live.environment_reference()
+    return environment_metric.readiness(
+        sample.item if sample else None,
+        sample.repeated if sample else None,
+        measured=bool(reference and reference.measured),
+    )
+
+
+@router.get("/quest/environment-projection-schema")
+def environment_projection_schema():
+    return environment_metric.ProjectionRequest.model_json_schema()
+
+
+async def _environment_request(request, response, model, maximum):
+    _quest_authorize(
+        request, response, "operator", request.headers.get("x-vision-view")
+    )
+    data = await _read_json(request, maximum)
+    try:
+        return model.model_validate_json(data)
+    except ValidationError:
+        raise HTTPException(422, "invalid_environment_request") from None
+
+
+@router.post("/quest/environment-reference")
+async def environment_reference(request: Request, response: Response):
+    selection = await _environment_request(
+        request, response, environment_metric.ReferenceSelection, 4096
+    )
+    sample = live.environment_sample()
+    if sample is None or (sample.item.session_id, sample.item.tracking_epoch) != (
+        selection.session_id,
+        selection.tracking_epoch,
+    ):
+        raise HTTPException(409, "sample_unavailable")
+    item = sample.item
+    native = selection.mode == "native"
+    reasons = (
+        environment_metric.native_reasons(item, sample.repeated)
+        if native
+        else environment_metric.alignment_reasons(item, sample.repeated)
+    )
+    if reasons:
+        raise HTTPException(409, reasons[0])
+    record = item.depth if native else item.rgb
+    rgb = (
+        sample.depth_preview
+        if native
+        else "data:image/jpeg;base64," + record.jpeg_base64
+    )
+    if not rgb:
+        raise HTTPException(409, "depth_unavailable")
+    digest = (
+        environment_metric.native_digest(item)
+        if native
+        else environment_metric.geometry_digest(item)
+    )
+    reference = live.freeze_environment(selection, sample)
+    return {
+        "reference_id": reference.id,
+        "session_id": item.session_id,
+        "tracking_epoch": item.tracking_epoch,
+        "sequence": item.sequence,
+        "width": record.width,
+        "height": record.height,
+        "rgb": rgb,
+        "geometry_sha256": digest,
+        "mode": selection.mode,
+    }
+
+
+def _environment_reference(reference_id):
+    reference = live.environment_reference(reference_id)
+    if reference is None:
+        raise HTTPException(409, "reference_expired")
+    return reference
+
+
+@router.post("/quest/environment-measure")
+async def environment_measure(request: Request, response: Response):
+    selection = await _environment_request(
+        request, response, environment_metric.MeasurementRequest, 16 * 1024
+    )
+    reference = _environment_reference(selection.reference_id)
+    if not _memory_slots.acquire(blocking=False):
+        raise HTTPException(429, "memory_busy")
+    try:
+        result = await run_in_threadpool(
+            environment_metric.measure,
+            reference.sample.item,
+            reference.sample.repeated,
+            selection,
+            reference.mode,
+        )
+    except ValidationError:
+        raise HTTPException(409, "invalid_environment_measurement") from None
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+    finally:
+        _memory_slots.release()
+    _environment_reference(selection.reference_id).measurement = result
+    return result
+
+
+@router.post("/quest/environment-project")
+async def environment_project(request: Request, response: Response):
+    selection = await _environment_request(
+        request, response, environment_metric.ProjectionRequest, 4 * 1024 * 1024
+    )
+    reference = _environment_reference(selection.reference_id)
+    if reference.mode != "registered" or not reference.measured:
+        raise HTTPException(409, "external_qualification_required")
+    if not _memory_slots.acquire(blocking=False):
+        raise HTTPException(429, "memory_busy")
+    try:
+        result = await run_in_threadpool(
+            environment_metric.project,
+            reference.sample.item,
+            reference.sample.repeated,
+            selection,
+            _catalog(),
+            reference.measurement,
+        )
+    except ValidationError:
+        raise HTTPException(409, "invalid_environment_projection") from None
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+    except OSError:
+        raise HTTPException(503, "map_catalog_unavailable") from None
+    finally:
+        _memory_slots.release()
+    _environment_reference(selection.reference_id)
+    return result
 
 
 @router.post("/object-states")
@@ -418,7 +739,14 @@ async def _analyze(
                 raise HTTPException(
                     429, "quest_frame_busy", headers={"Retry-After": "1"}
                 )
-            quest_session = live.begin_quest(packet, scope, quest_profile, key)
+            quest_session = live.begin_quest(
+                packet,
+                scope,
+                quest_profile,
+                key,
+                profile_control=request.headers.get("x-vision-quest-profile-control")
+                == "1",
+            )
             if scope != "operator":
                 channel = "quest-" + scope
             result = await run_in_threadpool(
@@ -476,6 +804,15 @@ async def _analyze(
             published = {**result, "diagnostics": diagnostics}
             if monotonic() - started < live.VIEW_TTL:
                 live.finish_quest(quest_session, published)
+                current = live.operator_quest()
+                if (
+                    scope == "operator"
+                    and current
+                    and current["session_id"] == packet.session_id
+                ):
+                    requested = live.pending_quest_profile(quest_session)
+                    if requested:
+                        result["quest_requested_profile"] = requested
             return result
         if monotonic() - started < 1.2:
             if key is not None:

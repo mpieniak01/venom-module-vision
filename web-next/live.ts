@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type Frame, type Transport } from "./stream";
 import { useCameraStatus } from "./camera-status";
+import { parseSensorControl, type SensorControl } from "./quest-control";
 
 type Sample = { id: string; frame: Frame; received: number };
 const lifetime = 2200;
@@ -45,7 +46,13 @@ export function validFrame(frame: Frame) {
         typeof o.label === "string" &&
         (o.distance_m == null || Number.isFinite(o.distance_m)),
     ) &&
-    typeof frame.images?.rgb === "string" &&
+    (typeof frame.images?.rgb === "string" ||
+      (frame.source_id === "quest" && frame.quest_profile === "environment" &&
+        frame.environment_observation?.version === 1 &&
+        frame.environment_observation.session_id === frame.session_id &&
+        frame.environment_observation.sequence === frame.sequence &&
+        frame.environment_observation.map_status === "unqualified" &&
+        !!frame.images)) &&
     Object.values(frame.images).every(
       (value) =>
         typeof value === "string" &&
@@ -70,9 +77,21 @@ export type QuestStatus = {
   enabled: boolean | null;
   streaming: boolean;
   frame_age_seconds: number | null;
-  reason: "unknown" | "starting" | "live" | "stopped" | "frame_expired";
+  reason: "unknown" | "starting" | "live" | "stopped" | "frame_expired" | "depth_only" | "sample_unavailable";
   session_id: string | null;
+  profile?: string | null;
+  profile_control?: boolean;
+  requested_profile?: string | null;
+  control?: SensorControl;
 };
+
+function questFrameMatches(state: QuestStatus, frame: Frame) {
+  return frame.session_id === state.session_id && (
+    state.streaming ? !!frame.images.rgb :
+      (state.reason === "depth_only" || state.reason === "sample_unavailable") &&
+      frame.quest_profile === "environment" && !frame.images.rgb
+  );
+}
 
 export function useLive(request: Transport["request"], pairs: Pair[], revision: number, automatic = false, withQuest = true) {
   const [frames, setFrames] = useState<Sample[]>([]);
@@ -81,17 +100,32 @@ export function useLive(request: Transport["request"], pairs: Pair[], revision: 
   const questState = useRef<QuestStatus | undefined>(undefined);
   const updateQuest = useCallback((state: QuestStatus) => {
     if (state?.source_id !== "quest" || state.version !== 1 || typeof state.streaming !== "boolean") return;
+    const control = parseSensorControl(state.control);
+    state = { ...state, control,
+      available: control?.available === true ? true : state.available,
+      enabled: control?.available === true && control.actual ? Object.values(control.actual).some(Boolean) : state.enabled,
+      streaming: state.streaming && control?.actual?.rgb !== false,
+    };
     questState.current = state;
     setQuestStatus(state);
-    setFrames(rows => rows.some(row => row.id === "operator-quest" && (!state.streaming || row.frame.session_id !== state.session_id))
-      ? rows.filter(row => row.id !== "operator-quest" || (state.streaming && row.frame.session_id === state.session_id)) : rows);
+    setFrames(rows => rows.some(row => row.id === "operator-quest" && !questFrameMatches(state, row.frame))
+      ? rows.filter(row => row.id !== "operator-quest" || questFrameMatches(state, row.frame)) : rows);
   }, []);
   const legacyQuest = useCallback(() => {
     if (!questState.current) return;
     questState.current = undefined;
     setQuestStatus(undefined);
   }, []);
-  useCameraStatus(request, api + "/quest/ws", api + "/quest/status", updateQuest, automatic && withQuest, legacyQuest);
+  const staleQuestControl = useCallback(() => {
+    const current = questState.current;
+    if (!current?.control?.can_control) return;
+    const next: QuestStatus = { ...current, control: { ...current.control,
+      available: null, actual: null, state: "unavailable", can_control: false, streaming: false,
+    } };
+    questState.current = next;
+    setQuestStatus(next);
+  }, []);
+  useCameraStatus(request, api + "/quest/ws", api + "/quest/status", updateQuest, automatic && withQuest, legacyQuest, undefined, staleQuestControl);
   // Keep the cursor even after the corresponding image has expired.
   const cursors = useRef(
     new Map<string, { session: string; sequence: number; received: number }>(),
@@ -196,7 +230,7 @@ export function useLive(request: Transport["request"], pairs: Pair[], revision: 
           if (frame) {
             // A STOP/session change may arrive while the cached GET is in flight.
             const status = questState.current;
-            if (source === "quest" && status && (!status.streaming || frame.session_id !== status.session_id)) continue;
+            if (source === "quest" && status && !questFrameMatches(status, frame)) continue;
             delay = 500;
             const last = cursors.current.get(id);
             if (last?.session !== frame.session_id || last.sequence < frame.sequence) {

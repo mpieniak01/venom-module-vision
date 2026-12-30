@@ -14,7 +14,16 @@ export type Source = {
   capabilities: string[];
 };
 
+export type StereoConfig = {
+  requested: "auto" | "cpu" | "cuda";
+  library_configured: boolean;
+  cuda_disparities: "auto" | 64 | 128 | 256;
+  cuda_paths: 4 | 8;
+  fallback_reason?: string | null;
+};
+
 export type Catalog = {
+  stereo?: StereoConfig;
   rider_owner?:string;
   live_profiles?: Record<string, string>;
   recent_sources?: string[];
@@ -29,7 +38,39 @@ export type Catalog = {
   }[];
 };
 
-export type Layer = "rgb" | "depth" | "right" | "segmentation" | "ir";
+export type Layer = "rgb" | "depth" | "right" | "segmentation" | "ir" | "environment_depth";
+
+type SampleTimestamp = {
+  ns?: string | null;
+  clock_domain: string;
+  kind: "sample" | "exposure" | "predicted" | "unknown";
+  uncertainty_ns?: string | null;
+};
+
+type EnvironmentSample = {
+  timestamp: SampleTimestamp;
+  valid: boolean;
+  fresh?: boolean;
+  width: number;
+  height: number;
+  calibration?: { fx: number; fy: number; cx: number; cy: number; frame_id?: string };
+};
+
+export type EnvironmentObservation = {
+  version: 1;
+  source_id: "quest";
+  session_id: string;
+  sequence: number;
+  tracking_epoch: string;
+  rgb?: EnvironmentSample;
+  depth?: EnvironmentSample & {
+    encoding: "float32-le-meters" | "float32-le-relative";
+    valid_fraction?: number;
+    legend?: { near: number; far: number } | null;
+  };
+  pose?: { valid: boolean; fresh?: boolean; timestamp: SampleTimestamp; frame_id?: string };
+  map_status: "unqualified";
+};
 
 export type FrameRef = {
   source_id: string; device_id: string; session_id: string; epoch: string;
@@ -41,8 +82,10 @@ export type Frame = {
   source_id: string;
   session_id: string;
   sequence: number;
-  captured_ms: number;
+  captured_ms: number | null;
   profile: string;
+  quest_profile?: "stereo_640" | "stereo_1280" | "rgb_640" | "rgb_1280" | "environment";
+  environment_observation?: EnvironmentObservation;
   analysis_location?: string;
   width: number;
   height: number;
@@ -78,6 +121,11 @@ export type Frame = {
     inference_ms: number;
     skew_ms: number;
     device: string;
+    center_distance_m?: number | null;
+    stereo_backend?: "cpu" | "cuda";
+    stereo_fallback_reason?: string | null;
+    stereo_valid_fraction?: number;
+    stereo_match_ms?: number;
   };
 };
 

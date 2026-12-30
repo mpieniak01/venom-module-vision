@@ -1,0 +1,5 @@
+--- a/src/host_utility.h
++++ b/src/host_utility.h
+@@ -26 +26 @@
+-		printf("[CUDA Error] %s (code: %d) at %s:%d\n", cudaGetErrorString(err), err, __FILE__, __LINE__); \
++		throw std::runtime_error(cudaGetErrorString(err)); \

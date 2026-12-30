@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRobotControls, type RobotControl } from "./robot-camera-control";
 import type { startVisionStream } from "@/lib/optional-modules/vision-stream";
 import type { Frame, Transport } from "./stream";
 import { validFrame } from "./live";
@@ -9,6 +10,9 @@ export type CameraState = {
   enabled: boolean | null;
   streaming: boolean;
   frame_age_seconds?: number | null;
+  reason?: string;
+  requested_enabled?: boolean | null;
+  capture_active?: boolean | null;
 };
 export type NativeCamera = CameraState & {
   id: string;
@@ -16,6 +20,7 @@ export type NativeCamera = CameraState & {
   url: string;
   snapshot?: boolean;
   powerEntity?: string;
+  robotControl?: RobotControl;
   name?: string;
 };
 type DiscoveryState = "checking" | "inactive" | "unavailable";
@@ -38,12 +43,13 @@ function wifiCameras(devices: WifiCamera[]): NativeCamera[] {
     url: "/api/v1/smart-home/devices/" + device.entity_id + "/camera-analysis/live?existing_only=true",
     available: Object.hasOwn(device, "available") ? device.available ?? null : device.active === true ? true : null,
     enabled: Object.hasOwn(device, "enabled") ? device.enabled ?? null : device.active === true ? true : null,
-    streaming: device.streaming ?? device.active === true, frame_age_seconds: device.frame_age_seconds,
+    streaming: device.streaming ?? device.active === true, frame_age_seconds: device.frame_age_seconds, reason: device.reason,
   }));
 }
 
 export function useNativeCameras(request: Transport["request"], revision: number) {
   const [discovery, setDiscovery] = useState(empty);
+  const robots = useRobotControls(request, true, revision);
   const [checking, setChecking] = useState(true);
   const wifiEventVersion = useRef(0);
   const wifiMutating = useRef(false);
@@ -117,7 +123,18 @@ export function useNativeCameras(request: Transport["request"], revision: number
       wifiMutating.current = false;
     }
   }
-  return { ...discovery, checking, setEnabled };
+  const cameras = useMemo(() => {
+    const found = discovery.cameras.filter(camera => camera.source !== "rider" && camera.source !== "loona" || !robots.states[camera.source]);
+    const rider = robots.states.rider;
+    if (rider) found.push({ ...rider, id: "native-rider", source: "rider", url: "/api/v1/rider/camera/vision-preview",
+      snapshot: true, robotControl: rider });
+    const loona = robots.states.loona;
+    if (loona) found.push({ ...loona, id: "native-loona", source: "loona",
+      url: loona.media_id && /^[a-f0-9-]{36}$/.test(loona.media_id) ? "/api/loona/v1/media/" + encodeURIComponent(loona.media_id) + "/stream.mjpg" : "",
+      robotControl: loona });
+    return found.sort((a, b) => sourceOrder.indexOf(a.source as SourceId) - sourceOrder.indexOf(b.source as SourceId));
+  }, [discovery.cameras, robots.states]);
+  return { ...discovery, cameras, checking, setEnabled, commandRobot: robots.command };
 }
 
 export type PreviewState = { ready: boolean; frame?: Frame; session?: string };

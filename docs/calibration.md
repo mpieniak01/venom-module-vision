@@ -54,6 +54,29 @@ For a raw pair, send `source_id=quest`, the left JPEG in `rgb`, right JPEG in `r
 
 Vision derives the baseline and rectifies both images. It reports stereo distance only when the time offset is at most 5 ms, there are at least 12 reliable feature matches with plausible disparity, and the median vertical error is at most 1.5 pixels. Inspect `diagnostics.skew_ms`, `stereo_matches`, `stereo_vertical_px`, `stereo_baseline_m` and `stereo_valid`. The app shows a center estimate when enough valid pixels are present. A blank reading can occur on plain surfaces, during head motion, or when cameras expose at different times. This estimates optical depth. Verify accuracy with measured distances for the intended environment.
 
+### Optional CUDA stereo matcher (libSGM)
+
+The default backend is OpenCV StereoSGBM on CPU. To build the optional libSGM 3.1 adapter on Linux/WSL, activate the project's existing CUDA toolkit and set its architecture (for example 86 on RTX 3060):
+
+```bash
+CUDA_HOME=/path/to/cuda CUDA_ARCHS=86 bash scripts/build_libsgm.sh
+```
+
+The build pins the upstream revision and prints the path to the adapter. It requires a working CUDA compiler, CMake, Git, patch and C++ compiler. Set these environment options on the Vision API:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `VISION_STEREO_BACKEND` | `cpu` | `cpu`, `auto` or `cuda`; both GPU modes fall back to CPU |
+| `VISION_STEREO_LIBSGM_LIBRARY` | empty | Absolute path to the built adapter |
+| `VISION_STEREO_CUDA_DISPARITIES` | 0 | 0 = adaptive (128 at 640, 256 at 1280); or 64/128/256 |
+| `VISION_STEREO_CUDA_PATHS` | 4 | 4 or 8 aggregation paths |
+| `VISION_STEREO_CUDA_P1` / `VISION_STEREO_CUDA_P2` | 10 / 120 | Smoothness penalties |
+| `VISION_STEREO_CUDA_UNIQUENESS` | 0.95 | Uniqueness threshold |
+| `VISION_STEREO_CUDA_LR_DIFF` | 1 | Left-right consistency threshold; -1 disables |
+| `VISION_STEREO_CUDA_TIMEOUT_SECONDS` | 6 | Worker timeout |
+
+An operator may switch the backend, range and path count in Vision under camera settings, or while streaming via `PUT /api/vision/v1/stereo-config`, for example `{"backend":"cuda","disparities":0,"paths":4}`. Runtime overrides last until API restart. Persistent defaults belong in the host environment. `GET /api/vision/v1/status` exposes the configured stereo settings. Frame diagnostics include actual backend, match time, disparity range, valid-pixel fraction and fallback reason. The native worker is isolated from the API; a crash, timeout or missing library automatically falls back to CPU and retries CUDA after 30 seconds. Calibration and sensor depth precedence remain shared.
+
 For a dual Windows camera with separate infrared and color channels, follow the [USB board procedure](usb-ir.md).
 
 ## Qualify recorded sensor depth

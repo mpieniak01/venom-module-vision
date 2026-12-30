@@ -89,7 +89,17 @@ async def preview(request: Request, response: Response):
 
 
 def _state_key(state):
-    return tuple(state[key] for key in ("available", "enabled", "streaming"))
+    return tuple(
+        state.get(key)
+        for key in (
+            "available",
+            "enabled",
+            "requested_enabled",
+            "capture_active",
+            "streaming",
+            "reason",
+        )
+    )
 
 
 async def _device_events(supervisor):

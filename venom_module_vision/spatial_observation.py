@@ -16,7 +16,16 @@ from .geometry import (
     optical_to_local,
     project_depth_pixels,
 )
-from .sources import MAX_BODY, MAX_SKEW_MS, SOURCES, Contract, Millis, Packet, Pose
+from .sources import (
+    MAX_BODY,
+    MAX_SKEW_MS,
+    SOURCES,
+    Contract,
+    Millis,
+    Packet,
+    Pose,
+    Source,
+)
 from .spatial_map import (
     Digest,
     Identifier,
@@ -178,7 +187,11 @@ class ObservationResult:
 
 
 def _qualification_error(
-    packet: Packet, document: MapDocument, evidence: ProjectionEvidence, map_sha256: str
+    packet: Packet,
+    document: MapDocument,
+    evidence: ProjectionEvidence,
+    map_sha256: str,
+    registered_source: Source | None = None,
 ) -> str | None:
     if evidence.status != "validated":
         return "projection_not_validated"
@@ -227,7 +240,12 @@ def _qualification_error(
     if pose.position_m is None or pose.orientation is None:
         return "metric_pose_required"
     try:
-        source = packet.validate_source(SOURCES)
+        registry = (
+            SOURCES
+            if registered_source is None
+            else {registered_source.id: registered_source}
+        )
+        source = packet.validate_source(registry)
     except ValueError:
         return "unsupported_source"
     if "metric_depth" not in source.capabilities:
@@ -353,6 +371,8 @@ def observe(
     document: MapDocument,
     evidence: ProjectionEvidence,
     relations: tuple[RelationRequest, ...] = (),
+    *,
+    _registered_source: Source | None = None,
 ) -> ObservationResult:
     """Summarize measured points; abstain for unqualified or inconsistent evidence."""
 
@@ -392,11 +412,13 @@ def observe(
     }
     if len(packet.model_dump_json(exclude_none=True).encode("utf-8")) > MAX_BODY:
         return unknown("packet_body_too_large")
-    error = _qualification_error(packet, document, evidence, map_sha256)
+    error = _qualification_error(
+        packet, document, evidence, map_sha256, _registered_source
+    )
     if error is not None:
         return unknown(error)
     try:
-        frame = unpack(packet, SOURCES[packet.source_id])
+        frame = unpack(packet, _registered_source or SOURCES[packet.source_id])
     except ValueError:
         return unknown("invalid_frame")
     if frame.rgb.shape[:2] != (evidence.height_px, evidence.width_px):
@@ -479,4 +501,26 @@ def observe(
             ),
         ),
         points,
+    )
+
+
+def observe_registered_quest(
+    packet: Packet,
+    mask: np.ndarray,
+    mask_evidence: MaskEvidence,
+    document: MapDocument,
+    evidence: ProjectionEvidence,
+) -> ObservationResult:
+    """Use only after environment geometry registration, not legacy Quest packets."""
+    if packet.source_id != "quest" or evidence.origin != "measured":
+        raise ValueError("external_qualification_required")
+    quest = SOURCES["quest"]
+    registered = quest.model_copy(
+        update={
+            "streams": ("rgb", "depth"),
+            "capabilities": (*quest.capabilities, "metric_depth"),
+        }
+    )
+    return observe(
+        packet, mask, mask_evidence, document, evidence, _registered_source=registered
     )

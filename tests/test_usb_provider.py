@@ -483,6 +483,40 @@ def test_managed_usb_preview_is_independent_of_web_viewers(monkeypatch):
     assert not source.thread.is_alive()
 
 
+def test_preview_stop_reports_transition_until_capture_thread_exits(monkeypatch):
+    manager = usb.UsbProvider()
+    supervisor = usb.UsbPreviewSupervisor(manager)
+    supervisor.available = True
+    entered = Event()
+    release = Event()
+
+    def run(config, session, key):
+        with manager.lock:
+            manager.state["state"] = "running"
+        entered.set()
+        manager.stop.wait(2)
+        release.wait(2)
+        with manager.lock:
+            manager.state["state"] = "stopped"
+
+    monkeypatch.setattr(usb, "bridge_available", lambda: True)
+    monkeypatch.setattr(manager, "_run", run)
+    manager.start(usb.ManagedUsb())
+    try:
+        assert entered.wait(1)
+        assert supervisor.snapshot()["capture_active"] is True
+        supervisor.set_enabled(False)
+        stopping = supervisor.snapshot()
+        assert stopping["requested_enabled"] is False
+        assert stopping["capture_active"] is None
+        assert stopping["reason"] == "stopping"
+    finally:
+        release.set()
+        manager.thread.join(1)
+    assert supervisor.snapshot()["capture_active"] is False
+    assert supervisor.snapshot()["reason"] == "powered_off"
+
+
 def test_preview_inventory_is_cached_and_reads_use_single_provider(monkeypatch):
     manager = usb.UsbProvider()
     supervisor = usb.UsbPreviewSupervisor(manager, enabled=False)
@@ -502,7 +536,17 @@ def test_preview_inventory_is_cached_and_reads_use_single_provider(monkeypatch):
     app.include_router(api.router)
     with TestClient(app) as client:
         route = "/usb-rgb-ir"
-        assert client.get(route + "/devices").json()["available"] is None
+        assert client.get(route + "/devices").json() == {
+            "connected": None,
+            "available": None,
+            "enabled": None,
+            "requested_enabled": False,
+            "capture_active": None,
+            "streaming": False,
+            "frame_age_seconds": None,
+            "reason": "unknown",
+            "preview_rgb": None,
+        }
         assert not scans
         assert (
             client.post(route + "/preview", json={"enabled": True}).status_code == 409
@@ -512,6 +556,7 @@ def test_preview_inventory_is_cached_and_reads_use_single_provider(monkeypatch):
             data["available"] is True
             and data["enabled"] is False
             and data["streaming"] is False
+            and data["reason"] == "powered_off"
         )
         assert scans == [True]
         assert (
@@ -521,6 +566,7 @@ def test_preview_inventory_is_cached_and_reads_use_single_provider(monkeypatch):
             client.post(route + "/preview", json={"enabled": True}).json()["enabled"]
             is True
         )
+        assert client.get(route + "/devices").json()["reason"] == "starting"
         assert client.get(route + "/preview.jpg").status_code == 404
         with manager.lock:
             manager.state["state"] = "running"
@@ -532,6 +578,7 @@ def test_preview_inventory_is_cached_and_reads_use_single_provider(monkeypatch):
             )
         result = client.get(route + "/devices").json()
         assert result["streaming"] is True and result["preview_rgb"]["width"] == 1600
+        assert result["reason"] == "live"
         assert client.get(route + "/preview.jpg").content == b"shared-jpeg"
         assert client.get(route + "/preview.jpg").headers["cache-control"] == "no-store"
         with manager.lock:
@@ -541,7 +588,8 @@ def test_preview_inventory_is_cached_and_reads_use_single_provider(monkeypatch):
                 time.monotonic() - 3,
                 (1600, 1200),
             )
-        assert client.get(route + "/devices").json()["streaming"] is False
+        stale = client.get(route + "/devices").json()
+        assert stale["streaming"] is False and stale["reason"] == "frame_expired"
         assert client.get(route + "/preview.jpg").status_code == 404
         assert client.get(route + "/preview.mjpg").status_code == 404
         assert scans == [True]
@@ -553,8 +601,26 @@ def test_preview_inventory_is_cached_and_reads_use_single_provider(monkeypatch):
         )
         present = False
         assert client.get(route + "/devices").json()["available"] is True
-        assert client.get(route + "/devices?refresh=true").json()["available"] is False
+        disconnected = client.get(route + "/devices?refresh=true").json()
+        assert disconnected["available"] is False
+        assert disconnected["enabled"] is None
+        assert disconnected["reason"] == "unavailable"
         assert scans == [True, False]
+
+
+def test_preview_intent_survives_unknown_and_unavailable_hardware():
+    manager = usb.UsbProvider()
+    supervisor = usb.UsbPreviewSupervisor(manager, enabled=True)
+    assert supervisor.snapshot()["enabled"] is None
+    supervisor.available = False
+    assert supervisor.snapshot()["enabled"] is None
+    assert supervisor.snapshot()["reason"] == "unavailable"
+    supervisor.available = True
+    assert supervisor.snapshot()["enabled"] is True
+    assert supervisor.snapshot()["reason"] == "starting"
+    with manager.lock:
+        manager.state["state"] = "failed"
+    assert supervisor.snapshot()["reason"] == "capture_failed"
 
 
 def test_device_sse_reports_transitions_only(monkeypatch):
@@ -563,6 +629,7 @@ def test_device_sse_reports_transitions_only(monkeypatch):
         "enabled": True,
         "streaming": False,
         "frame_age_seconds": 1,
+        "reason": "starting",
     }
 
     class Supervisor:
@@ -575,7 +642,9 @@ def test_device_sse_reports_transitions_only(monkeypatch):
         sleeps.append(1)
         event["frame_age_seconds"] += 1
         if len(sleeps) == 3:
-            event["streaming"] = True
+            event["reason"] = "capture_failed"
+        if len(sleeps) == 6:
+            event.update(streaming=True, reason="live")
 
     monkeypatch.setattr(api.asyncio, "sleep", sleep)
 
@@ -585,9 +654,11 @@ def test_device_sse_reports_transitions_only(monkeypatch):
             json.loads((await anext(generator)).removeprefix("data: "))["streaming"]
             is False
         )
+        failed = json.loads((await anext(generator)).removeprefix("data: "))
+        assert failed["reason"] == "capture_failed" and not failed["streaming"]
         changed = json.loads((await anext(generator)).removeprefix("data: "))
-        assert changed["streaming"] is True and changed["frame_age_seconds"] == 4
-        assert len(sleeps) == 3
+        assert changed["streaming"] is True and changed["frame_age_seconds"] == 7
+        assert len(sleeps) == 6
         await generator.aclose()
 
     asyncio.run(read())
