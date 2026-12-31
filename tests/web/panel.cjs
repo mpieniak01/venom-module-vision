@@ -122,7 +122,9 @@ async function run() {
         if (!result.ok) throw Object.assign(Error(String(result.status)), { status: result.status });
         return result.json();
       }
-      function camera({source,getFrame,onResult}) {
+      function camera({source,deviceId,transportEpoch,getFrame,onResult}) {
+        window.cameraIdentity ??= {};
+        window.cameraIdentity[source]={deviceId,transportEpoch};
         window.cameraImage=getFrame();
         window.cameraResults ??= {};
         window.cameraResults[source]=onResult;
@@ -734,6 +736,9 @@ async function run() {
       assert.equal(catalogChecks, statusCount, "no periodic catalog refresh");
       assert.equal(previewRequests.length, 1, "camera image stays attached");
       assert.equal(new URL(previewRequests[0]).searchParams.get("existing_only"), "true");
+      const originalIdentity = await page.evaluate(() => window.cameraIdentity.xiaomi);
+      assert.equal(originalIdentity.deviceId, "wifi-switch.camera");
+      assert.ok(originalIdentity.transportEpoch);
       await click("Odśwież kamery");
       await page.waitForFunction(previous => {
         const src = document.querySelector("[data-slot=xiaomi] img")?.src;
@@ -742,6 +747,11 @@ async function run() {
       await page.getByRole("heading", { name: "Aktywne podglądy · 3" }).waitFor();
       assert.equal(previewRequests.length, 2, "manual refresh reopens a completed native stream");
       assert.notEqual(previewRequests[1], previewRequests[0]);
+      await page.waitForFunction(epoch => {
+        const current = window.cameraIdentity.xiaomi.transportEpoch;
+        return !!current && current !== epoch;
+      }, originalIdentity.transportEpoch);
+      assert.equal(await page.evaluate(() => window.cameraIdentity.xiaomi.deviceId), originalIdentity.deviceId);
       // Different source aspect ratios, raw/analysis changes and signal loss
       // must preserve even the second row's position.
       await page.setViewportSize({ width: 1080, height: 960 });
