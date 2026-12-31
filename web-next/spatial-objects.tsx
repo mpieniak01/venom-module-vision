@@ -40,7 +40,7 @@ export function SpatialObjects(props:Readonly<ObjectProps&{lang:Language}>) {
   const [view3D,setView3D]=useState(false);
   const [search,setSearch]=useState("");
   const [category,setCategory]=useState("");
-  const [room,setRoom]=useState("");
+  const [room,setRoom]=useState(props.initialRoom??"");
   const [scope,setScope]=useState(false);
   const [showArchived,setShowArchived]=useState(false);
   const [reason,setReason]=useState("");
@@ -140,7 +140,7 @@ export function SpatialObjects(props:Readonly<ObjectProps&{lang:Language}>) {
           <option value="">{t("objectAll")}</option>{categories.map(value=><option key={value.category_id} value={value.category_id}>{value.labels[lang]}</option>)}
         </select></label>
         <label>{t("objectRoom")} <select value={room} onChange={event=>setRoom(event.target.value)}>
-          <option value="">{t("objectAll")}</option>{[...new Set(rows.flatMap(row=>row.room_id?[row.room_id]:[]))].map(id=><option key={id}>{id}</option>)}
+          <option value="">{t("objectAll")}</option>{[...new Set([...(room?[room]:[]),...rows.flatMap(row=>row.room_id?[row.room_id]:[])])].map(id=><option key={id}>{id}</option>)}
         </select></label>
         <label><input type="checkbox" checked={scope} onChange={event=>setScope(event.target.checked)}/>{t("objectMapScope")}</label>
         <label><input type="checkbox" checked={showArchived} onChange={event=>setShowArchived(event.target.checked)}/>{t("objectArchived")}</label>

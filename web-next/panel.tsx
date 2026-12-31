@@ -1331,8 +1331,13 @@ export default function VisionPanel(props: Readonly<PanelProps>) {
   const [refreshing, setRefreshing] = useState(false);
   const [tab, setTab] = useState<"live" | "library" | "maps" | "calibration">("live");
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    if (params.has("object") || (params.has("map") && params.has("revision"))) setTab("maps");
+    function readRoute() {
+      const params = new URLSearchParams(window.location.search);
+      if (params.has("object") || params.has("view") || (params.has("map") && params.has("revision"))) setTab("maps");
+    }
+    readRoute();
+    window.addEventListener("popstate", readRoute);
+    return () => window.removeEventListener("popstate", readRoute);
   }, []);
   const refresh = useCallback(() => setAttempt((n) => n + 1), []);
   const { request } = props;

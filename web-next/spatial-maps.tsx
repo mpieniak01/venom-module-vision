@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Map, RefreshCw } from "lucide-react";
 import { api, type Transport } from "./stream";
 import { type Language, type Translate } from "./messages";
@@ -9,7 +9,9 @@ import { SpatialRegistration } from "./spatial-registration";
 import { EnvironmentQualification } from "./environment-qualification";
 import { SpatialSpaces } from "./spatial-spaces";
 import { SpatialObjects } from "./spatial-objects";
-import { LocationManager, LocationProvider } from "./spatial-locations";
+import { LocationManager, LocationProvider, type LocationValue } from "./spatial-locations";
+
+import { RoomMapContext, RoomMapControls, roomMaps, useRoomMapBindings } from "./room-map-bindings";
 
 type Status = "pending" | "validated" | "invalid";
 type Point = [number, number, number];
@@ -40,6 +42,7 @@ export type Layer = {
   frame_id: string;
   status: Status;
   semantic?: string | null;
+  metadata?: {adapter?: unknown; rooms?: unknown};
 } & (
   | { kind: "grid"; width: number; height: number; origin: [number, number] | null;
       step: number | null; cells: number[]; raw_cells_base64?: string | null; legend?: Record<string, string> | null }
@@ -348,8 +351,8 @@ function LayerPreview({ layer, frame, t }: Readonly<{ layer: Layer; frame: Frame
   );
 }
 
-function RevisionView({ summary, staged, request, t, pose, overview = false }: Readonly<{
-  summary?: Summary; staged?: { url: string; ref: MapRef }; pose?: ScanPose; request: Transport["request"]; t: Translate; overview?: boolean;
+function RevisionView({ summary, staged, request, t, pose, overview = false, renderControls }: Readonly<{
+  summary?: Summary; staged?: { url: string; ref: MapRef }; pose?: ScanPose; request: Transport["request"]; t: Translate; overview?: boolean; renderControls?: (record: MapRecord) => ReactNode;
 }>) {
   const [result, setResult] = useState<ReadResult<MapRecord>>();
   const [attempt, setAttempt] = useState(0);
@@ -387,6 +390,8 @@ function RevisionView({ summary, staged, request, t, pose, overview = false }: R
         {!overview && <><strong title={doc.map_id}>{displayId(doc.map_id)}</strong>
           <span>{t("mapSource")} <b>{sourcesLabel(doc, t)}</b></span></>}
         <span><b>{qualification(t, doc.status)}</b></span>
+        {overview && doc.sources.some(source => (source.metadata?.producer ?? source.producer) === "quest-webxr-dev-cdp") &&
+          <strong>{t("mapTestMaterial")}</strong>}
       </div>
       <details className={styles.sources}>
         <summary>{t("mapTechnical")}</summary>
@@ -404,6 +409,7 @@ function RevisionView({ summary, staged, request, t, pose, overview = false }: R
         <button aria-pressed={!view3D} onClick={() => setView3D(false)}>{t("mapView2D")}</button>
         <button aria-pressed={view3D} disabled={!geometry.length} onClick={() => setView3D(true)}>{t("mapView3D")}</button>
       </div>
+      {renderControls?.(record)}
       {!overview && geometry.length === 0 && <p>{t("mapNo3D")}</p>}
       {view3D ? <OrbitPreview layers={geometry} frame={doc.frame} t={t} pose={pose} compact={overview} /> : <>
       {doc.layers.length > 1 && <label>{t("mapLayer")}
@@ -425,13 +431,13 @@ function StagedPreview({ url, refValue, request, t, pose }: Readonly<{
   return <RevisionView staged={staged} request={request} t={t} pose={pose} />;
 }
 
-function MapCatalog({ request, uuid, t, lang, initialSelection, initialObject, editor, onEdit, onDirty, onCamera }: Readonly<Transport & {
+function MapCatalog({ request, uuid, t, lang, initialSelection, initialObject, editor, onEdit, onDirty, onCamera, onSelect, room, onRoom, filter, setFilter }: Readonly<Transport & {
   t: Translate; lang:Language; initialSelection: string; initialObject?:string;editor:boolean;
-  onEdit:(map:Summary)=>void;onDirty:(dirty:boolean)=>void;onCamera?:(source:string,device?:string)=>void;
+  room: LocationValue; onRoom: (value: LocationValue) => void; filter: boolean; setFilter: (value: boolean) => void;
+  onSelect: (map?: Summary) => void; onEdit:(map:Summary)=>void;onDirty:(dirty:boolean)=>void;onCamera?:(source:string,device?:string)=>void;
 }>) {
   const [result, setResult] = useState<ReadResult<Summary[]>>();
-  const [selected, setSelected] = useState(initialSelection);
-  useEffect(()=>setSelected(initialSelection),[initialSelection]);
+  const bindings = useRoomMapBindings(request, !editor);
   const [attempt, setAttempt] = useState(0);
   const loaded = result?.request === request && result.attempt === attempt ? result : undefined;
   const failed = loaded?.failed === true;
@@ -451,10 +457,11 @@ function MapCatalog({ request, uuid, t, lang, initialSelection, initialObject, e
       });
     return () => controller.abort();
   }, [request, attempt]);
-  const current = maps?.find(item => mapKey(item) === selected) ?? maps?.[0];
+  const visible = maps && filter ? roomMaps(bindings, room, maps) : maps;
+  const current = initialSelection ? visible?.find(item => mapKey(item) === initialSelection) : visible?.[0];
   if(editor && maps) return <SpatialObjects maps={maps} request={request} uuid={uuid} t={t} lang={lang}
     initialObject={initialObject} selectedMap={maps.find(item=>mapKey(item)===initialSelection)}
-    onDirty={onDirty} onCamera={onCamera}/>;
+    onDirty={onDirty} onCamera={onCamera} onMapChange={onSelect} initialRoom={filter ? room.room : ""}/>;
   return (
     <div className={styles.mapPreview}>
       <div className={styles.bar}>
@@ -463,17 +470,20 @@ function MapCatalog({ request, uuid, t, lang, initialSelection, initialObject, e
       {failed && <p role="alert">{t("mapReadFailed")}</p>}
       {!failed && !maps && <p role="status">{t("loading")}</p>}
       {maps?.length === 0 && <p role="status">{t("mapEmpty")}</p>}
-      {current && <>
-        <label>{t("mapIdentifier")}
-          <select aria-label={t("mapIdentifier")} value={mapKey(current)} onChange={event => setSelected(event.target.value)}>
-            {maps?.map(item => <option key={mapKey(item)} value={mapKey(item)}>
-              {sourcesLabel(item, t)} · {displayId(item.map_id)}{maps.filter(other => other.map_id === item.map_id).length > 1 ? " / " + item.revision : ""}
+      {maps && maps.length > 0 && <RoomMapContext room={room} onRoom={onRoom} filter={filter} setFilter={setFilter} state={bindings} t={t}/>}
+      {visible && initialSelection && !current && <p role="status">{t("mapSelectionMissing")}</p>}
+      {!!visible?.length && <label>{t("mapIdentifier")}
+          <select aria-label={t("mapIdentifier")} value={current ? mapKey(current) : ""} onChange={event => onSelect(visible.find(item => mapKey(item) === event.target.value))}>
+            {!current && <option value="">{t("locationSelect")}</option>}
+            {visible.map(item => <option key={mapKey(item)} value={mapKey(item)}>
+              {sourcesLabel(item, t)} · {displayId(item.map_id)}{(maps ?? []).filter(other => other.map_id === item.map_id).length > 1 ? " / " + item.revision : ""}
               {item.created_ms ? " · " + new Date(item.created_ms).toLocaleDateString() : ""}
             </option>)}
           </select>
-        </label>
+        </label>}
+      {current && <>
         <button onClick={()=>onEdit(current)}>{t("objectEdit")}</button>
-        <RevisionView overview key={JSON.stringify([mapKey(current), current.sha256])} summary={current} request={request} t={t} />
+        <RevisionView overview key={JSON.stringify([mapKey(current), current.sha256])} summary={current} request={request} t={t} renderControls={record => <RoomMapControls record={record} room={room} state={bindings} t={t} />}/>
       </>}
     </div>
   );
@@ -487,6 +497,11 @@ export function SpatialMaps({ request, uuid, t, lang = "pl", objectId, onCamera,
   const [selection, setSelection] = useState("");
   const [targetObject,setTargetObject] = useState(objectId);
   const [dirty,setDirty] = useState(false);
+  const [room, setRoom] = useState<LocationValue>({building: "", level: "", room: ""});
+  const [filter, setFilter] = useState(false);
+  const [routeEpoch, setRouteEpoch] = useState(0);
+  const routeGuard = useRef({dirty, t, href: ""});
+  routeGuard.current = { ...routeGuard.current, dirty, t };
   const markDirty=useCallback((value:boolean)=>setDirty(value),[]);
   const section=useRef<HTMLDetailsElement>(null);
   useEffect(() => {
@@ -495,11 +510,25 @@ export function SpatialMaps({ request, uuid, t, lang = "pl", objectId, onCamera,
       setOpen(true);
     }
   }, [active]);
-  function switchTab(next:typeof tab){
-    if((tab==="objects"||tab==="locations")&&next!==tab&&dirty&&!window.confirm(t("objectDraft")))return;
-    if(next!=="objects")setTargetObject(undefined);
+  function navigate(next: typeof tab, selected = selection, object?: string, push = true) {
+    if ((tab === "objects" || tab === "locations") && next !== tab && dirty && !window.confirm(t("objectDraft"))) return;
+    setSelection(selected);
+    setTargetObject(object);
     setTab(next);
+    if (!push) return;
+    const url = new URL(window.location.href);
+    for (const param of ["map", "revision", "object", "view"]) url.searchParams.delete(param);
+    if (selected) {
+      const [mapId, revision] = JSON.parse(selected);
+      url.searchParams.set("map", mapId);
+      url.searchParams.set("revision", revision);
+    }
+    if (object) url.searchParams.set("object", object);
+    url.searchParams.set("view", next);
+    if (url.href !== window.location.href) window.history.pushState(null, "", url);
+    routeGuard.current.href = url.href;
   }
+  function switchTab(next: typeof tab) {navigate(next, selection, next === "objects" ? targetObject : undefined);}
   useEffect(()=>{
     if(!objectId)return;
     const target=section.current;
@@ -507,15 +536,44 @@ export function SpatialMaps({ request, uuid, t, lang = "pl", objectId, onCamera,
     setOpen(true);setTab("objects");setTargetObject(objectId);
   },[objectId]);
   useEffect(()=>{
-    const params=new URLSearchParams(window.location.search);
-    const id=params.get("object");
-    const map=params.get("map"), revision=params.get("revision");
-    if(id){setTargetObject(id);setOpen(true);setTab("objects");if(section.current)section.current.open=true;}
-    else if(map && revision){setSelection(mapKey({map_id:map,revision}));setOpen(true);setTab("objects");if(section.current)section.current.open=true;}
-    if(id||(map&&revision))requestAnimationFrame(()=>section.current?.scrollIntoView({block:"start"}));
+    function readRoute(event?: PopStateEvent) {
+      const guard = routeGuard.current;
+      if (event && guard.dirty && !window.confirm(guard.t("objectDraft"))) {
+        window.history.pushState(null, "", guard.href);
+        return;
+      }
+      guard.href = window.location.href;
+      if (event) setRouteEpoch(value => value + 1);
+      const params = new URLSearchParams(window.location.search);
+      const id = params.get("object") ?? undefined;
+      const map = params.get("map"), revision = params.get("revision");
+      const view = params.get("view");
+      const next = id ? "objects" : view === "maps" || view === "objects" || view === "scans" ||
+        view === "registration" || view === "spaces" || view === "locations" ? view : map && revision ? "objects" : "maps";
+      setTargetObject(id);
+      setSelection(map && revision ? mapKey({map_id: map, revision}) : "");
+      setTab(next);
+      if (id || (map && revision) || view) {
+        setOpen(true);
+        if (section.current) section.current.open = true;
+      }
+    }
+    readRoute();
+    window.addEventListener("popstate", readRoute);
+    return () => window.removeEventListener("popstate", readRoute);
   },[]);
-  function openMap(ref: MapRef) { setSelection(mapKey(ref)); switchTab("maps"); }
-  function editMap(ref: Summary) {setSelection(mapKey(ref));setTargetObject(undefined);switchTab("objects");}
+  function openMap(ref: MapRef) {setFilter(false);navigate("maps", mapKey(ref));}
+  function editMap(ref: Summary) {
+    if (!selection) {
+      const current = new URL(window.location.href);
+      current.searchParams.set("map", ref.map_id);
+      current.searchParams.set("revision", ref.revision);
+      current.searchParams.set("view", "maps");
+      window.history.replaceState(null, "", current);
+    }
+    navigate("objects", mapKey(ref));
+  }
+  function selectMap(map?: Summary) {navigate(tab, map ? mapKey(map) : "", targetObject);}
   return (
     <details ref={section} className={styles.sources} onToggle={event=>{
       if(!event.currentTarget.open&&dirty&&!window.confirm(t("objectDraft"))){event.currentTarget.open=true;return;}
@@ -531,9 +589,10 @@ export function SpatialMaps({ request, uuid, t, lang = "pl", objectId, onCamera,
           <button aria-pressed={tab === "spaces"} onClick={() => switchTab("spaces")}>{t("spaceTitle")}</button>
           <button aria-pressed={tab === "locations"} onClick={() => switchTab("locations")}>{t("locationTitle")}</button>
         </nav>
-        {(tab === "maps"||tab==="objects") && <MapCatalog request={request} uuid={uuid} t={t} lang={lang}
+        {(tab === "maps"||tab==="objects") && <MapCatalog key={routeEpoch} request={request} uuid={uuid} t={t} lang={lang}
           initialSelection={selection} initialObject={targetObject} editor={tab==="objects"} onEdit={editMap}
-          onDirty={markDirty} onCamera={onCamera} />}
+          onDirty={markDirty} onCamera={onCamera} onSelect={selectMap}
+          room={room} onRoom={setRoom} filter={filter} setFilter={setFilter} />}
         {tab === "scans" && <SpatialScans request={request} uuid={uuid} t={t} onOpenMap={openMap}
           renderPreview={(url, ref, pose) => <StagedPreview key={ref.sha256} url={url} refValue={ref} request={request} t={t} pose={pose} />} />}
         {tab === "registration" && <>

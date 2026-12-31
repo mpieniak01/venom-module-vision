@@ -23,11 +23,11 @@ const encode=encodeURIComponent;
 export const query=(params:Record<string,string>)=>"?" + new URLSearchParams(params).toString();
 
 export type ObjectProps = Transport & {
-  maps: Summary[]; selectedMap?: Summary; initialObject?: string; t:Translate;
+  maps: Summary[]; selectedMap?: Summary; initialObject?: string; initialRoom?: string; onMapChange?: (map?: Summary) => void; t:Translate;
   onDirty:(dirty:boolean)=>void; onCamera?:(source:string,device?:string)=>void;
 };
 
-export function useObjectEditor({request,uuid,maps,selectedMap,initialObject,t,onDirty}:ObjectProps) {
+export function useObjectEditor({request,uuid,maps,selectedMap,initialObject,t,onDirty,onMapChange}:ObjectProps) {
   const [mapSelection,setMapSelection]=useState(selectedMap?refKey(selectedMap):"");
   const mapSummary=maps.find(item=>refKey(item)===mapSelection);
   const [map,setMap]=useState<MapRecord>();
@@ -109,6 +109,7 @@ export function useObjectEditor({request,uuid,maps,selectedMap,initialObject,t,o
   }
   function chooseMap(value:string) {
     if(!mayDiscard())return false;
+    onMapChange?.(maps.find(item=>refKey(item)===value));
     setMapSelection(value);setHits([]);setSelectedHit(undefined);setHistoryMarker(null);setMapFailed(false);
     restoreDraft();
     if (!active) {
