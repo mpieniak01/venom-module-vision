@@ -1332,19 +1332,25 @@ export default function VisionPanel(props: Readonly<PanelProps>) {
   const [cameraNavigationError,setCameraNavigationError]=useState(false);
   const [cameraTarget, setCameraTarget] = useState<{source:string;device?:string;object:string}>();
   const cameraFocus = useRef<number | undefined>(undefined);
+  const lastMapHref = useRef<string | undefined>(undefined);
   const [refreshing, setRefreshing] = useState(false);
   const [tab, setTab] = useState<"live" | "library" | "maps" | "calibration">("live");
   useEffect(() => {
     function readRoute() {
       const params = new URLSearchParams(window.location.search);
       const object = params.get("object"), source = params.get("source");
-      if (params.get("view") === "live") {
+      const view = params.get("view");
+      if (view === "live") {
         setTab("live");
         setCameraTarget(object && source ? {object, source, device: params.get("device") ?? undefined} : undefined);
       } else {
         setCameraTarget(undefined);
         setCameraNavigationError(false);
-        if (object || params.has("view") || (params.has("map") && params.has("revision"))) setTab("maps");
+        if (view === "library" || view === "calibration") setTab(view);
+        else if (object || view || (params.has("map") && params.has("revision"))) {
+          lastMapHref.current = window.location.href;
+          setTab("maps");
+        } else setTab("live");
       }
     }
     readRoute();
@@ -1376,6 +1382,7 @@ export default function VisionPanel(props: Readonly<PanelProps>) {
       url.searchParams.delete("revision");
     }
     window.history.replaceState(null, "", url);
+    lastMapHref.current = url.href;
     url.searchParams.set("source", source);
     if (device) url.searchParams.set("device", device); else url.searchParams.delete("device");
     url.searchParams.set("view", "live");
@@ -1400,8 +1407,15 @@ export default function VisionPanel(props: Readonly<PanelProps>) {
     return () => {if (cameraFocus.current !== undefined) cancelAnimationFrame(cameraFocus.current);};
   }, [cameraTarget, tab, catalog]);
   function changeTab(next: typeof tab) {
-    setTab(next);
-    if (next !== "live") setCameraTarget(undefined);
+    if (next === tab) return;
+    if (tab === "maps") lastMapHref.current = window.location.href;
+    const url = new URL(next === "maps" && lastMapHref.current ? lastMapHref.current : window.location.href);
+    if (next !== "maps" || !lastMapHref.current) {
+      for (const param of ["map", "revision", "object", "source", "device"]) url.searchParams.delete(param);
+      url.searchParams.set("view", next);
+    }
+    if (url.href !== window.location.href) window.history.pushState(null, "", url);
+    window.dispatchEvent(new Event("vision-route"));
   }
   const refresh = useCallback(() => setAttempt((n) => n + 1), []);
   const { request } = props;

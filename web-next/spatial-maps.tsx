@@ -540,18 +540,17 @@ export function SpatialMaps({ request, uuid, t, lang = "pl", objectId, onCamera,
       const guard = routeGuard.current;
       const params = new URLSearchParams(window.location.search);
       const view = params.get("view");
-      if (view === "live") {
-        guard.href = window.location.href;
-        return;
-      }
+      const id = params.get("object") ?? undefined;
+      const map = params.get("map"), revision = params.get("revision");
+      if (view === "live" || view === "library" || view === "calibration" ||
+          (event && !view && !id && !(map && revision))) return;
+      if (event && guard.href === window.location.href) return;
       if (event && guard.dirty && !window.confirm(guard.t("objectDraft"))) {
         window.history.pushState(null, "", guard.href);
         return;
       }
       guard.href = window.location.href;
       if (event) setRouteEpoch(value => value + 1);
-      const id = params.get("object") ?? undefined;
-      const map = params.get("map"), revision = params.get("revision");
       const next = id ? "objects" : view === "maps" || view === "objects" || view === "scans" ||
         view === "registration" || view === "spaces" || view === "locations" ? view : map && revision ? "objects" : "maps";
       setTargetObject(id);

@@ -1655,7 +1655,18 @@ async function run() {
       await page.goBack();
       await objectWorkspace.getByRole("button",{name:"Pokaż źródło kamery"}).waitFor();
       assert.equal(await objectWorkspace.locator("[data-catalog-object=test-laptop]").getAttribute("aria-pressed"),"true");
-      console.log("Object and camera navigation OK: same object, unavailable source, link, Back, same document");
+      await page.getByRole("button",{name:"Na żywo",exact:true}).click();
+      assert.equal(new URL(page.url()).searchParams.get("view"),"live");
+      assert.equal(new URL(page.url()).searchParams.has("object"),false);
+      await page.goBack();
+      await objectWorkspace.getByRole("button",{name:"Pokaż źródło kamery"}).waitFor();
+      await page.goForward();
+      await page.getByRole("button",{name:"Na żywo",exact:true}).waitFor();
+      assert.equal(await page.getByRole("button",{name:"Na żywo",exact:true}).getAttribute("aria-pressed"),"true");
+      await page.getByRole("button",{name:"Mapy",exact:true}).click();
+      await objectWorkspace.getByRole("button",{name:"Pokaż źródło kamery"}).waitFor();
+      assert.equal(new URL(page.url()).searchParams.get("object"),"test-laptop");
+      console.log("Object and camera navigation OK: same object, unavailable source, link, Back/Forward, same document");
 
     }
     if (origin) {
