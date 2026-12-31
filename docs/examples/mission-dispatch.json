@@ -1,0 +1,75 @@
+{
+  "grid": [
+    ".......",
+    ".......",
+    ".......",
+    ".......",
+    "......."
+  ],
+  "cell_m": 0.25,
+  "members": [
+    {
+      "robot": "rider-pi",
+      "profile": {
+        "radius_m": 0.08,
+        "margin_m": 0.02,
+        "speed_m_s": 0.25,
+        "turn_s_45": 0.3
+      },
+      "start": {
+        "x": 1,
+        "y": 2,
+        "heading": 0
+      },
+      "battery_pct": 85,
+      "ready": true,
+      "pose_confirmed": true
+    },
+    {
+      "robot": "loona",
+      "profile": {
+        "radius_m": 0.08,
+        "margin_m": 0.02,
+        "speed_m_s": 0.25,
+        "turn_s_45": 0.3
+      },
+      "start": {
+        "x": 1,
+        "y": 4,
+        "heading": 0
+      },
+      "battery_pct": 85,
+      "ready": true,
+      "pose_confirmed": true
+    }
+  ],
+  "patch_id": "lab",
+  "revision": "rev1",
+  "goal": {
+    "x": 5,
+    "y": 2
+  },
+  "passage": [
+    {
+      "x": 3,
+      "y": 0
+    },
+    {
+      "x": 3,
+      "y": 1
+    },
+    {
+      "x": 3,
+      "y": 2
+    },
+    {
+      "x": 3,
+      "y": 3
+    },
+    {
+      "x": 3,
+      "y": 4
+    }
+  ],
+  "passage_state": "free"
+}

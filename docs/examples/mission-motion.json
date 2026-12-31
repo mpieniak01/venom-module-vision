@@ -1,0 +1,33 @@
+{
+  "mission": {
+    "robot": "rider-pi",
+    "grid": [
+      "...........",
+      "...........",
+      "...........",
+      "...........",
+      "...........",
+      "...........",
+      "..........."
+    ],
+    "cell_m": 0.25,
+    "profile": {
+      "radius_m": 0.08,
+      "margin_m": 0.02,
+      "speed_m_s": 0.32,
+      "turn_s_45": 0.3
+    },
+    "start": { "x": 1, "y": 3, "heading": 0 },
+    "goal": { "x": 9, "y": 3 }
+  },
+  "limits": {
+    "accel_m_s2": 0.5,
+    "brake_m_s2": 0.7,
+    "lateral_m_s2": 0.35,
+    "latency_s": 0.15,
+    "min_turn_radius_m": 0.08,
+    "allow_arcs": true,
+    "allow_pivot": true
+  },
+  "obstacle": { "x": 5, "y": 3, "clear_s": 12 }
+}

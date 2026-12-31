@@ -1,0 +1,25 @@
+{
+  "trigger": "host_loss",
+  "observer": "independent",
+  "uncertainty_ms": 5,
+  "max_latency_ms": 200,
+  "max_travel_m": 0.06,
+  "hold_ms": 500,
+  "protection": "local",
+  "pilot_session": "synthetic",
+  "pilot_stop_ms": 50,
+  "pilot_held_until_ms": 510,
+  "trace": {
+    "mode": "loona_supervised",
+    "session_id": "synthetic",
+    "clock_id": "aligned",
+    "started_ms": 100,
+    "ended_ms": 1500,
+    "spans": [
+      {"start_ms": 100, "end_ms": 480, "state": "moving", "distance_m": 0.08},
+      {"start_ms": 480, "end_ms": 600, "state": "moving", "distance_m": 0.02},
+      {"start_ms": 600, "end_ms": 1500, "state": "stopped", "reason": "session_lost"}
+    ],
+    "stop_requests_ms": [500]
+  }
+}

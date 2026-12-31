@@ -1,0 +1,43 @@
+{
+  "scenes": [
+    {
+      "id": "chair-leg",
+      "variant": "local",
+      "mission": {
+        "robot": "rider-pi",
+        "grid": [".......", ".......", ".......", ".......", "......."],
+        "cell_m": 0.25,
+        "profile": {"radius_m": 0.08, "margin_m": 0.02, "speed_m_s": 0.25, "turn_s_45": 0.3},
+        "start": {"x": 1, "y": 2, "heading": 0},
+        "goal": {"x": 5, "y": 2}
+      },
+      "reference_grid": [".......", ".......", "...#...", ".......", "......."]
+    },
+    {
+      "id": "chair-leg",
+      "variant": "combined",
+      "mission": {
+        "robot": "rider-pi",
+        "grid": [".......", ".......", "...#...", ".......", "......."],
+        "cell_m": 0.25,
+        "profile": {"radius_m": 0.08, "margin_m": 0.02, "speed_m_s": 0.25, "turn_s_45": 0.3},
+        "start": {"x": 1, "y": 2, "heading": 0},
+        "goal": {"x": 5, "y": 2}
+      },
+      "reference_grid": [".......", ".......", "...#...", ".......", "......."]
+    },
+    {
+      "id": "chair-leg",
+      "variant": "local",
+      "mission": {
+        "robot": "loona",
+        "grid": ["...?...","...?...","...#...","...?...","...?..."],
+        "cell_m": 0.25,
+        "profile": {"radius_m": 0.09, "margin_m": 0.02, "speed_m_s": 0.2, "turn_s_45": 0.4},
+        "start": {"x": 1, "y": 2, "heading": 0},
+        "goal": {"x": 5, "y": 2}
+      },
+      "reference_grid": [".......", ".......", "...#...", ".......", "......."]
+    }
+  ]
+}
