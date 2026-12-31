@@ -11,7 +11,7 @@ import { SpatialSpaces } from "./spatial-spaces";
 import { SpatialObjects } from "./spatial-objects";
 import { LocationManager, LocationProvider, type LocationValue } from "./spatial-locations";
 
-import { RoomMapContext, RoomMapControls, roomMaps, useRoomMapBindings } from "./room-map-bindings";
+import { RoomMapContext, RoomMapControls, referenceMaps, roomMaps, useRoomMapBindings } from "./room-map-bindings";
 
 type Status = "pending" | "validated" | "invalid";
 type Point = [number, number, number];
@@ -351,8 +351,8 @@ function LayerPreview({ layer, frame, t }: Readonly<{ layer: Layer; frame: Frame
   );
 }
 
-function RevisionView({ summary, staged, request, t, pose, overview = false, renderControls }: Readonly<{
-  summary?: Summary; staged?: { url: string; ref: MapRef }; pose?: ScanPose; request: Transport["request"]; t: Translate; overview?: boolean; renderControls?: (record: MapRecord) => ReactNode;
+function RevisionView({ summary, staged, request, t, pose, overview = false, preliminaryAccepted = false, renderControls }: Readonly<{
+  summary?: Summary; staged?: { url: string; ref: MapRef }; pose?: ScanPose; request: Transport["request"]; t: Translate; overview?: boolean; preliminaryAccepted?: boolean; renderControls?: (record: MapRecord) => ReactNode;
 }>) {
   const [result, setResult] = useState<ReadResult<MapRecord>>();
   const [attempt, setAttempt] = useState(0);
@@ -389,7 +389,9 @@ function RevisionView({ summary, staged, request, t, pose, overview = false, ren
       <div className={styles.mapDetails}>
         {!overview && <><strong title={doc.map_id}>{displayId(doc.map_id)}</strong>
           <span>{t("mapSource")} <b>{sourcesLabel(doc, t)}</b></span></>}
-        <span><b>{qualification(t, doc.status)}</b></span>
+        {preliminaryAccepted && doc.status === "pending"
+          ? <span className={styles.mapAccepted}>{t("mapPreliminaryAccepted")}</span>
+          : <span><b>{qualification(t, doc.status)}</b></span>}
         {overview && doc.sources.some(source => (source.metadata?.producer ?? source.producer) === "quest-webxr-dev-cdp") &&
           <strong>{t("mapTestMaterial")}</strong>}
       </div>
@@ -400,6 +402,7 @@ function RevisionView({ summary, staged, request, t, pose, overview = false, ren
           <span>{t("mapRevision")} <b>{doc.revision}</b></span>
           <span>{t("mapFrame")} <b>{doc.frame.id}</b></span>
           <span>SHA-256 <b>{record.sha256}</b></span>
+          {preliminaryAccepted && doc.status === "pending" && <span>{t("mapQualification")} <b>{qualification(t, doc.status)}</b></span>}
           <span>{t("mapUnit")} <b>{doc.frame.unit}</b></span>
           <span>{t("mapHandedness")} <b>{doc.frame.handedness}</b></span>
           <span>{t("mapAxes")} <b>{doc.frame.axes.join(" / ")}</b></span>
@@ -437,12 +440,13 @@ function MapCatalog({ request, uuid, t, lang, initialSelection, initialObject, e
   onSelect: (map?: Summary, objectId?: string) => void; onEdit:(map:Summary)=>void;onDirty:(dirty:boolean)=>void;onCamera?:(source:string,device:string | undefined,id:string,map?:MapRef)=>void;
 }>) {
   const [result, setResult] = useState<ReadResult<Summary[]>>();
-  const bindings = useRoomMapBindings(request, !editor);
+  const bindings = useRoomMapBindings(request, true);
   const [attempt, setAttempt] = useState(0);
   const loaded = result?.request === request && result.attempt === attempt ? result : undefined;
   const failed = loaded?.failed === true;
   const maps = loaded?.failed === false ? loaded.value : undefined;
   function refresh() {
+    bindings.reload();
     setAttempt(n => n + 1);
   }
   useEffect(() => {
@@ -457,15 +461,22 @@ function MapCatalog({ request, uuid, t, lang, initialSelection, initialObject, e
       });
     return () => controller.abort();
   }, [request, attempt]);
-  const visible = maps && filter ? bindings.snapshot && roomMaps(bindings, room, maps) : maps;
+  const references = referenceMaps(bindings, maps ?? []);
+  const preferred = room.room ? roomMaps(bindings, room, references) : references;
+  const ordered = maps && [...preferred, ...references.filter(item => !preferred.includes(item)),
+    ...maps.filter(item => !references.includes(item))];
+  const visible = ordered && filter ? bindings.snapshot && roomMaps(bindings, room, ordered) : ordered;
+  const preliminaryAccepted = (item: Summary) => item.status === "pending" && references.includes(item);
+  const ready = !!bindings.snapshot || bindings.failed;
   const current = initialSelection ? visible?.find(item => mapKey(item) === initialSelection) : visible?.[0];
-  if(editor && maps) return <SpatialObjects maps={maps} request={request} uuid={uuid} t={t} lang={lang}
-    initialObject={initialObject} selectedMap={maps.find(item=>mapKey(item)===initialSelection)}
+  if (editor && ordered && (ready || initialSelection || initialObject)) return <SpatialObjects maps={ordered} request={request} uuid={uuid} t={t} lang={lang}
+    initialObject={initialObject} selectedMap={initialSelection ? ordered.find(item => mapKey(item) === initialSelection) : preferred.find(item => item.frame.unit === "m") ?? preferred[0]}
+    preliminaryMaps={references.filter(preliminaryAccepted)}
     onDirty={onDirty} onCamera={onCamera} onMapChange={onSelect} initialRoom={filter ? room.room : ""}/>;
   return (
     <div className={styles.mapPreview}>
       <div className={styles.bar}>
-        <button onClick={refresh} disabled={!failed && !maps}><RefreshCw size={16} />{t("mapRefresh")}</button>
+        <button onClick={refresh} disabled={bindings.busy || (!failed && !maps)}><RefreshCw size={16} />{t("mapRefresh")}</button>
       </div>
       {failed && <p role="alert">{t("mapReadFailed")}</p>}
       {!failed && !maps && <p role="status">{t("loading")}</p>}
@@ -479,12 +490,13 @@ function MapCatalog({ request, uuid, t, lang, initialSelection, initialObject, e
             {visible.map(item => <option key={mapKey(item)} value={mapKey(item)}>
               {sourcesLabel(item, t)} · {displayId(item.map_id)}{(maps ?? []).filter(other => other.map_id === item.map_id).length > 1 ? " / " + item.revision : ""}
               {item.created_ms ? " · " + new Date(item.created_ms).toLocaleDateString() : ""}
+              {preliminaryAccepted(item) ? " · " + t("mapPreliminaryAccepted") : ""}
             </option>)}
           </select>
         </label>}
       {current && <>
         <button onClick={()=>onEdit(current)}>{t("objectEdit")}</button>
-        <RevisionView overview key={JSON.stringify([mapKey(current), current.sha256])} summary={current} request={request} t={t} renderControls={record => <RoomMapControls record={record} room={room} state={bindings} t={t} />}/>
+        <RevisionView overview key={JSON.stringify([mapKey(current), current.sha256])} summary={current} request={request} t={t} preliminaryAccepted={preliminaryAccepted(current)} renderControls={record => <RoomMapControls record={record} room={room} state={bindings} t={t} />}/>
       </>}
     </div>
   );

@@ -42,3 +42,7 @@ jobs:
         working-directory: host/modules/venom-module-vision
       - run: node tests/web/active-replay.cjs
         working-directory: host/modules/venom-module-vision
+      - run: node tests/web/mission-preview.cjs
+        working-directory: host/modules/venom-module-vision
+      - run: node tests/web/timeline.cjs
+        working-directory: host/modules/venom-module-vision

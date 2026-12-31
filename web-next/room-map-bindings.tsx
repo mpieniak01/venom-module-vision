@@ -111,6 +111,11 @@ export function roomMaps(state: BindingsState, room: LocationValue, maps: Summar
   return maps.filter(map => state.snapshot?.bindings.some(binding => sameMap(binding.map, map) && sameRoom(binding, room)));
 }
 
+export function referenceMaps(state: BindingsState, maps: Summary[]) {
+  return maps.filter(map => map.status !== "invalid" &&
+    state.snapshot?.bindings.some(binding => sameMap(binding.map, map)));
+}
+
 export function RoomMapControls({record, room, state, t}: Readonly<{
   record: MapRecord; room: LocationValue; state: BindingsState; t: Translate;
 }>) {
