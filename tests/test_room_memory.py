@@ -192,3 +192,133 @@ def test_ambiguous_room_and_paginated_results(memory, monkeypatch):
     )
     with pytest.raises(ObjectError, match="object_search_too_large"):
         read_memory(name="chair")
+
+
+def _room_refs(memory):
+    data = Locations.model_validate_json(memory.directory.read_text()).model_dump()
+    data["buildings"][0]["levels"][0]["rooms"].append(
+        {"id": "bed", "name": "Sypialnia"}
+    )
+    memory.directory.write_text(Locations.model_validate(data).model_dump_json())
+    return {
+        label: {"building_id": "house", "level_id": "ground", "room_id": label}
+        for label in ("living", "bed")
+    }
+
+
+def _located(memory, item, seq, room, source="quest"):
+    sample = packet(seq).model_copy(update={"source_id": source, "device_id": source})
+    result = frame(sample, "new_track")
+    memory.buffer.receive(sample, result, "epoch", lambda: memory.catalog)
+    request = ManualLink(
+        frame_ref=result["frame_ref"],
+        object_id=item.object_id,
+        track_id=1,
+        observed_room=room,
+    )
+    return request
+
+
+def test_explicit_room_confirmation_and_device_clocks(memory):
+    rooms = _room_refs(memory)
+    item = create(memory.catalog, room_id="living")
+    a = _located(memory, item, 1, rooms["living"])
+    first = memory.buffer.link(a, memory.store, memory.catalog)
+    assert first["observed_room"] == rooms["living"]
+    row = read_memory()[0]
+    assert row["basis"] == "operator_observation"
+    assert row["capture_clock"] == "session_relative"
+    assert row["captured_ms"] == 100
+    assert row["observed_at"] is None
+    assert row["confirmed_at"] == row["last_seen_at"] == first["created_ms"]
+    assert row["last_seen_room"] == "Salon"
+    assert row["current_room"] is None and not row["live_observation"]
+    assert not row["room_conflict"]
+
+    # Different device clocks cannot order evidence about different rooms.
+    b = _located(memory, item, 1, rooms["bed"], source="usb")
+    second = memory.buffer.link(b, memory.store, memory.catalog)
+    row = read_memory()[0]
+    assert row["status"] == "conflict" and row["room_conflict"]
+    assert row["last_seen_room"] == "Sypialnia"
+    assert read_memory(room="Salon") == read_memory(room="Sypialnia") == [row]
+    assert memory.store.history(item.object_id, 50)[0]["observed_room"] == rooms["bed"]
+
+    with pytest.raises(ValueError, match="observation_room_conflict"):
+        memory.buffer.link(
+            b.model_copy(update={"observed_room": a.observed_room}),
+            memory.store,
+            memory.catalog,
+        )
+    memory.buffer.revoke(second["observation_id"], second["decision_id"], memory.store)
+    row = read_memory()[0]
+    assert row["last_seen_room"] == "Salon" and not row["room_conflict"]
+
+    # Same source, contiguous clock: a newer frame can locate an object elsewhere.
+    c = _located(memory, item, 2, rooms["bed"])
+    third = memory.buffer.link(c, memory.store, memory.catalog)
+    row = read_memory()[0]
+    assert row["last_seen_room"] == "Sypialnia" and not row["room_conflict"]
+    assert row["assigned_room"] == "Salon"
+    assert row["observation_id"] == third["observation_id"]
+    memory.clock[0] = 100
+    memory.buffer = ObservationBuffer()
+    assert read_memory()[0]["last_seen_room"] == "Sypialnia"
+
+
+def test_reorder_same_clock_and_conservative_location(memory):
+    rooms = _room_refs(memory)
+    item = create(memory.catalog)
+    earlier = _located(memory, item, 1, rooms["living"])
+    later = _located(memory, item, 2, rooms["bed"])
+    # The operator may confirm an older preview after a newer one. Keep both
+    # decisions and never assert a fresh location from confirmation time.
+    memory.buffer.link(later, memory.store, memory.catalog)
+    late_confirmation = memory.buffer.link(earlier, memory.store, memory.catalog)
+    row = read_memory()[0]
+    assert row["room_conflict"] and row["captured_ms"] == 100
+    assert row["observed_at"] is None and row["current_room"] is None
+    memory.buffer.revoke(
+        late_confirmation["observation_id"],
+        late_confirmation["decision_id"],
+        memory.store,
+    )
+    assert read_memory()[0]["last_seen_room"] == "Sypialnia"
+    assert not read_memory()[0]["room_conflict"]
+
+
+def test_room_observation_endpoint_validation_and_legacy_storage(memory, monkeypatch):
+    rooms = _room_refs(memory)
+    item = create(memory.catalog)
+    legacy = confirm(memory, item)
+    # Simulate the deployed database before I02; read requires no schema migration.
+    with closing(sqlite3.connect(memory.store.path)) as db, db:
+        db.execute("DROP TABLE decision_room")
+    row = read_memory()[0]
+    assert row["memory_version"] == 2 and row["last_seen_room"] is None
+    assert row["confirmed_at"] == legacy["created_ms"]
+    with closing(sqlite3.connect(memory.store.path)) as db:
+        assert (
+            db.execute(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name='decision_room'"
+            ).fetchone()[0]
+            == 0
+        )
+
+    app = FastAPI()
+    app.include_router(observations.router)
+    monkeypatch.setattr(maps, "_require_access", lambda *_: None)
+    monkeypatch.setattr(observations, "_allow_mutation", lambda *_: None)
+    request = _located(memory, item, 2, rooms["living"])
+    body = request.model_dump(mode="json")
+    with TestClient(app) as client:
+        wrong = {**body, "observed_room": {**rooms["living"], "room_id": "missing"}}
+        assert client.post("/observations/manual-link", json=wrong).status_code == 422
+        response = client.post("/observations/manual-link", json=body)
+        assert (
+            response.status_code == 200
+            and response.json()["observed_room"] == rooms["living"]
+        )
+        memory.directory.write_text("{")
+        assert client.post("/observations/manual-link", json=body).status_code == 503
+    assert len(memory.store.history(item.object_id, 50)) == 2

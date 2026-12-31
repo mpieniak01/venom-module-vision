@@ -5,6 +5,7 @@ from functools import cached_property
 
 from .object_catalog import ObjectError
 from .object_contracts import ObjectRecord
+from .room_map_bindings import RoomRef
 from .sources import SOURCES
 
 
@@ -85,11 +86,27 @@ class RoomMemory:
         return "recent"
 
     def _describe(self, item, decision, recent):
-        # The device capture clock is session-relative. Only the operator's
-        # confirmation has a server UTC timestamp. A track has no room pose.
+        # Capture time is session-relative. Only the operator confirmation has
+        # a UTC timestamp. An explicit room describes the selected frame alone.
         source_id = decision["source_id"] if decision else None
         source = SOURCES.get(source_id) if source_id else None
+        observed_room = decision.get("observed_room") if decision else None
+        observed_key = (
+            RoomRef.model_validate(observed_room).key() if observed_room else None
+        )
+        last_seen_room = self.rooms.get(observed_key)
+        conflict = bool(decision and decision.get("room_conflict"))
+        status = "conflict" if conflict else self._status(item, decision, recent)
         return {
+            "memory_version": 2,
+            "basis": "operator_observation" if decision else "catalog",
+            "confirmed_at": decision["created_ms"] if decision else None,
+            "observed_at": None,
+            "captured_ms": decision["captured_ms"] if decision else None,
+            "capture_clock": "session_relative" if decision else None,
+            "observed_room": observed_room,
+            "room_conflict": conflict,
+            "live_observation": False,
             "object_id": item.object_id,
             "display_id": item.display_id,
             "name": item.display_name,
@@ -97,16 +114,16 @@ class RoomMemory:
             "revision": item.revision,
             "assigned_room": self.rooms.get(self._scope(item)),
             "updated_at": item.updated_ms,
-            "last_seen_room": None,
+            "last_seen_room": last_seen_room,
             "current_room": None,
             "last_seen_at": decision["created_ms"] if decision else None,
             "observation_id": decision["observation_id"] if decision else None,
             "source_id": source_id,
             "source_name": source.name if source else None,
-            "status": self._status(item, decision, recent),
+            "status": status,
         }
 
-    def _pages(self, object_id, scope):
+    def _pages(self, object_id):
         if object_id is not None:
             item = self.catalog.get(object_id)
             if item.state == "active":
@@ -117,7 +134,6 @@ class RoomMemory:
         for _ in range(50):
             page = self.catalog.list(
                 state="active",
-                room_id=scope[2] if scope else None,
                 cursor=cursor,
                 limit=100,
             )
@@ -130,22 +146,27 @@ class RoomMemory:
     def read(self, *, name=None, room=None, object_id=None):
         scope = self._room(room)
         result = []
-        for page in self._pages(object_id, scope):
-            items = [
-                item
-                for item in page
-                if _matches(item, name)
-                and (scope is None or self._scope(item) == scope)
-            ]
+        for page in self._pages(object_id):
+            items = [item for item in page if _matches(item, name)]
             if items:
                 decisions = self.store.last_confirmed(
                     [item.object_id for item in items]
                 )
                 recent = self.buffer.recent_decisions()
-                result.extend(
-                    self._describe(item, decisions.get(item.object_id), recent)
-                    for item in items
-                )
+                for item in items:
+                    row = self._describe(item, decisions.get(item.object_id), recent)
+                    observed = row["observed_room"]
+                    observed_key = (
+                        RoomRef.model_validate(observed).key() if observed else None
+                    )
+                    if (
+                        scope is None
+                        or name is not None
+                        or object_id is not None
+                        or self._scope(item) == scope
+                        or observed_key == scope
+                    ):
+                        result.append(row)
         return result
 
 

@@ -15,6 +15,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
 
+from .room_map_bindings import RoomRef
 from .sources import Contract, Id, Millis, NativeSourceFrame
 from .spatial_map import Digest, Identifier
 
@@ -54,6 +55,7 @@ class ManualLink(Contract):
     bbox: Box | None = None
     object_id: Identifier
     catalog_revision: Number | None = None
+    observed_room: RoomRef | None = None
 
     @model_validator(mode="after")
     def selector(self):
@@ -111,6 +113,12 @@ class ObservationStore:
                 association_status TEXT NOT NULL CHECK(association_status IN ('confirmed','revoked')),
                 created_ms INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS decision_room (
+                decision_id TEXT PRIMARY KEY REFERENCES decision(decision_id),
+                room TEXT NOT NULL,
+                clock_key TEXT NOT NULL,
+                captured_ms REAL NOT NULL
+            );
             CREATE INDEX IF NOT EXISTS decision_observation ON decision(observation_id, serial);
             CREATE INDEX IF NOT EXISTS decision_object ON decision(object_id, serial);
             """
@@ -120,17 +128,32 @@ class ObservationStore:
     @staticmethod
     def _latest(db, observation_id):
         row = db.execute(
-            "SELECT decision_id, observation_id, object_id, catalog_revision, association_status, created_ms FROM decision WHERE observation_id=? ORDER BY serial DESC LIMIT 1",
+            """
+            SELECT d.decision_id, d.observation_id, d.object_id, d.catalog_revision,
+                   d.association_status, d.created_ms, r.room
+            FROM decision d LEFT JOIN decision_room r USING(decision_id)
+            WHERE d.observation_id=? ORDER BY d.serial DESC LIMIT 1
+            """,
             (observation_id,),
         ).fetchone()
-        return dict(row) if row else None
+        return ObservationStore._with_room(row) if row else None
 
     @staticmethod
-    def _decision(db, observation_id, object_id, revision, status):
+    def _with_room(row):
+        result = dict(row)
+        room = result.pop("room", None)
+        result["observed_room"] = (
+            RoomRef.model_validate_json(room).model_dump(mode="json") if room else None
+        )
+        return result
+
+    @staticmethod
+    def _decision(db, observation_id, object_id, revision, status, room=None, ref=None):
+        decision_id = token_hex(16)
         db.execute(
             "INSERT INTO decision(decision_id, observation_id, object_id, catalog_revision, association_status, created_ms) VALUES(?,?,?,?,?,?)",
             (
-                token_hex(16),
+                decision_id,
                 observation_id,
                 object_id,
                 revision,
@@ -138,9 +161,19 @@ class ObservationStore:
                 int(time() * 1000),
             ),
         )
+        if room is not None:
+            db.execute(
+                "INSERT INTO decision_room VALUES(?,?,?,?)",
+                (
+                    decision_id,
+                    room.model_dump_json(),
+                    _identity(ObservationBuffer._stream(ref)),
+                    ref.captured_ms,
+                ),
+            )
         return ObservationStore._latest(db, observation_id)
 
-    def associate(self, evidence, object_id, revision):
+    def associate(self, evidence, object_id, revision, observed_room=None):
         observation_id = _identity(evidence)
         with closing(self._open()) as db, db:
             db.execute("BEGIN IMMEDIATE")
@@ -148,6 +181,10 @@ class ObservationStore:
             if existing and existing["association_status"] == "confirmed":
                 if existing["object_id"] != object_id:
                     raise ObservationError("observation_already_associated")
+                if observed_room is not None and existing[
+                    "observed_room"
+                ] != observed_room.model_dump(mode="json"):
+                    raise ObservationError("observation_room_conflict")
                 return existing
             if (
                 db.execute("SELECT COUNT(*) FROM decision").fetchone()[0]
@@ -158,7 +195,14 @@ class ObservationStore:
                 "INSERT OR IGNORE INTO observation VALUES(?,?)",
                 (observation_id, _json(evidence)),
             )
-            return self._decision(db, observation_id, object_id, revision, "confirmed")
+            ref = (
+                FrameRef.model_validate(evidence["frame_ref"])
+                if observed_room
+                else None
+            )
+            return self._decision(
+                db, observation_id, object_id, revision, "confirmed", observed_room, ref
+            )
 
     def revoke(self, observation_id, decision_id):
         with closing(self._open()) as db, db:
@@ -224,6 +268,7 @@ class ObservationStore:
                 object_ids,
             )
             result = {}
+            rooms = self._confirmed_rooms(db, object_ids)
             for row in rows:
                 evidence = json.loads(row["evidence"])
                 if (
@@ -232,21 +277,89 @@ class ObservationStore:
                 ):
                     raise sqlite3.DatabaseError("corrupt observation")
                 ref = FrameRef.model_validate(evidence.get("frame_ref"))
-                result[row["object_id"]] = {**dict(row), "source_id": ref.source_id}
+                candidates = rooms.get(row["object_id"], {})
+                observed_room = self._room_for(db, row["decision_id"])
+                distinct = set(candidates.values())
+                if observed_room is not None:
+                    distinct.add(RoomRef.model_validate(observed_room).key())
+                result[row["object_id"]] = {
+                    **dict(row),
+                    "source_id": ref.source_id,
+                    "captured_ms": ref.captured_ms,
+                    "observed_room": observed_room,
+                    "room_conflict": len(distinct) > 1,
+                }
             return result
+
+    @staticmethod
+    def _has_rooms_table(db):
+        return (
+            db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='decision_room'"
+            ).fetchone()
+            is not None
+        )
+
+    @staticmethod
+    def _room_for(db, decision_id):
+        if not ObservationStore._has_rooms_table(db):
+            return None
+        row = db.execute(
+            "SELECT room FROM decision_room WHERE decision_id=?", (decision_id,)
+        ).fetchone()
+        return (
+            RoomRef.model_validate_json(row[0]).model_dump(mode="json") if row else None
+        )
+
+    @staticmethod
+    def _confirmed_rooms(db, object_ids):
+        """Keep latest capture per clock; different device clocks are unordered."""
+        if not ObservationStore._has_rooms_table(db):
+            return {}
+        slots = ",".join("?" for _ in object_ids)
+        rows = db.execute(
+            f"""
+            SELECT object_id, clock_key, room FROM (
+                SELECT d.object_id, r.clock_key, r.room,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY d.object_id, r.clock_key
+                           ORDER BY r.captured_ms DESC, d.serial DESC
+                       ) AS rank
+                FROM decision d JOIN decision_room r USING(decision_id)
+                WHERE d.object_id IN ({slots})
+                  AND d.association_status='confirmed'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM decision later
+                      WHERE later.observation_id=d.observation_id AND later.serial>d.serial
+                  )
+            ) WHERE rank=1
+            """,
+            object_ids,
+        )
+        result = {}
+        for row in rows:
+            result.setdefault(row["object_id"], {})[row["clock_key"]] = (
+                RoomRef.model_validate_json(row["room"]).key()
+            )
+        return result
 
     def history(self, object_id, limit):
         with closing(self._open()) as db:
             rows = db.execute(
                 """
                 SELECT d.decision_id,d.observation_id,d.object_id,d.catalog_revision,d.association_status,
-                       d.created_ms,o.evidence FROM decision d JOIN observation o USING(observation_id)
+                       d.created_ms,o.evidence,r.room FROM decision d JOIN observation o USING(observation_id)
+                LEFT JOIN decision_room r USING(decision_id)
                 WHERE d.object_id=? ORDER BY d.serial DESC LIMIT ?
                 """,
                 (object_id, limit),
             )
             return [
-                {**dict(row), "evidence": json.loads(row["evidence"])} for row in rows
+                {
+                    **self._with_room(row),
+                    "evidence": json.loads(row["evidence"]),
+                }
+                for row in rows
             ]
 
 
@@ -519,7 +632,9 @@ class ObservationBuffer:
             existing = self._bindings.get(token) if ongoing else None
             if existing and existing["object_id"] != request.object_id:
                 raise ObservationError("observation_trace_already_associated")
-            decision = store.associate(entry, record.object_id, record.revision)
+            decision = store.associate(
+                entry, record.object_id, record.revision, request.observed_room
+            )
             if ongoing:
                 self._bindings[token] = decision
             return decision
