@@ -9,7 +9,8 @@ module.exports = async function testSharedSpace(page, base) {
   const h40 = { map_id: "h40-source", revision: "r1", sha256: "3".repeat(64) };
   const unrelated = { map_id: "other-floor", revision: "r1", sha256: "4".repeat(64) };
   const maps = [
-    {...target, status: "validated", frame: {id: "room", unit: "m", handedness: "right", axes: ["right","forward","up"]}},
+    {...target, building:"home", level:"ground", status: "validated", frame: {id: "room", unit: "m", handedness: "right", axes: ["right","forward","up"]}},
+    {...unrelated, building:"imported-home", level:"imported-ground", status:"validated", frame:{id:"other",unit:"m",handedness:"right",axes:["right","forward","up"]}},
     {...quest, status: "validated", frame: {id: "quest", unit: "m", handedness: "right", axes: ["right","up","back"]}},
     {...h40, status: "pending", frame: {id: "h40", unit: "cell", handedness: "unknown", axes: ["column","row","plane_normal"]}},
   ];
@@ -150,10 +151,12 @@ module.exports = async function testSharedSpace(page, base) {
     const editor = page.locator("section").filter({has: page.getByRole("heading", {name: "Nowa rewizja wspólnej przestrzeni", exact: true})}).last();
     await editor.getByLabel("Identyfikator przestrzeni", {exact: true}).fill("floor");
     await editor.getByLabel("Rewizja", {exact: true}).fill("r2");
-    await editor.getByLabel("Budynek", {exact: true}).selectOption("home");
-    await editor.getByLabel("Poziom", {exact: true}).selectOption("ground");
+    const targetSelect = editor.getByLabel("Mapa docelowa", {exact:true});
+    await targetSelect.selectOption(JSON.stringify([unrelated.map_id,unrelated.revision,unrelated.sha256]));
+    assert.equal(await editor.getByLabel("Budynek",{exact:true}).inputValue(),"imported-home");
+    assert.equal(await editor.getByLabel("Poziom",{exact:true}).inputValue(),"imported-ground");
+    await targetSelect.selectOption(JSON.stringify([target.map_id,target.revision,target.sha256]));
     await editor.getByLabel("Poprzednia rewizja", {exact: true}).selectOption("r1");
-    await editor.getByLabel("Mapa docelowa", {exact: true}).selectOption(JSON.stringify([target.map_id,target.revision,target.sha256]));
     assert.equal(await editor.getByRole("checkbox").count(), 2, "registration target bound exactly");
     await editor.getByLabel("quest-source / r2", {exact: false}).check();
     await click("Zapisz rewizję przestrzeni");

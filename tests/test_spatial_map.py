@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from venom_module_vision.api import maps, routes
+from venom_module_vision.locations import Locations, initial_locations, save_locations
 from venom_module_vision.map_catalog import CatalogError, MapCatalog
 from venom_module_vision.spatial_map import MapDocument, decode_map
 
@@ -537,7 +538,7 @@ def test_location_dictionary_from_saved_h40_map(grid, map_client, tmp_path):
     assert catalog.get(original.document.map_id, original.document.revision) == original
     assert operations[-1]["operation_name"] == "save_locations"
     invalid = deepcopy(updated)
-    invalid["buildings"].append(invalid["buildings"][0])
+    invalid["buildings"].append({**invalid["buildings"][0], "is_default": False})
     assert (
         client.put(url, json={"expected": updated, "updated": invalid}).status_code
         == 422
@@ -547,8 +548,6 @@ def test_location_dictionary_from_saved_h40_map(grid, map_client, tmp_path):
 
 
 def test_location_defaults_require_one_unambiguous_salon(grid, tmp_path):
-    from venom_module_vision.locations import initial_locations
-
     catalog = MapCatalog(tmp_path / "maps")
     grid["layers"][0]["metadata"] = {
         "adapter": "xiaomi.h40",
@@ -574,3 +573,121 @@ def test_location_defaults_require_one_unambiguous_salon(grid, tmp_path):
     primary, secondary = initial_locations(catalog).buildings
     assert primary.levels[0].rooms[0].is_default
     assert secondary.levels[0].rooms[0].id == "loft"
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"{", b'{"buildings":[{}]}', b" " * (256 * 1024 + 1)],
+    ids=["corrupt", "invalid-schema", "oversized"],
+)
+def test_location_update_rejects_unreadable_store(map_client, tmp_path, content):
+    client, policy, _ = map_client
+    policy.resolve_module_state_path = lambda **kwargs: tmp_path / kwargs["file_name"]
+    path = tmp_path / "locations.json"
+    path.write_bytes(content)
+    url = "/api/vision/v1/locations"
+    result = client.put(url, json={"expected": {}, "updated": {}})
+    assert result.status_code == client.get(url).status_code == 503
+    assert result.json()["detail"] == "location_catalog_unavailable"
+    assert path.read_bytes() == content
+
+
+def test_location_update_distinguishes_invalid_request_and_access(map_client, tmp_path):
+    client, policy, _ = map_client
+    policy.resolve_module_state_path = lambda **kwargs: tmp_path / kwargs["file_name"]
+    url = "/api/vision/v1/locations"
+    expected = client.get(url).json()
+    updated = deepcopy(expected)
+    levels = updated["buildings"][0]["levels"]
+    levels.append({"id": "second", "name": "II", "is_default": True})
+    change = {"expected": expected, "updated": updated}
+    assert client.put(url, json=change).status_code == 422
+    levels.clear()
+    rooms = [{"id": f"room{i}", "name": "x" * 128} for i in range(128)]
+    for i in range(14):
+        levels.append({"id": f"floor{i}", "name": "Floor", "rooms": rooms})
+    assert client.put(url, json=change).status_code == 422
+
+    def deny(**kwargs):
+        raise PermissionError
+
+    policy.ensure_module_mutation_allowed = deny
+    assert (
+        client.put(url, json={"expected": expected, "updated": {}}).status_code == 403
+    )
+    assert not (tmp_path / "locations.json").exists()
+
+
+def _legacy_seed(grid, scopes, h40_rooms=None):
+    documents = [
+        MapDocument.model_validate(
+            {**grid, "building": building, "level": level, "room": room}
+        )
+        for building, level, room in scopes
+    ]
+    if h40_rooms is not None:
+        grid = deepcopy(grid)
+        grid["layers"][0]["metadata"] = {"adapter": "xiaomi.h40", "rooms": h40_rooms}
+        documents.append(MapDocument.model_validate(grid))
+    records = [SimpleNamespace(document=doc) for doc in documents]
+    return SimpleNamespace(records=lambda: iter(records))
+
+
+def test_location_seed_caps_each_hierarchy_and_preserves_order(grid, caplog):
+    scopes = (
+        [(f"annex{i:02}", "ground", None) for i in range(65)]
+        + [("home", f"floor{i:02}", None) for i in range(65)]
+        + [("home", "level-unassigned", f"room{i:03}") for i in range(130)]
+    )
+    expected = initial_locations(_legacy_seed(grid, scopes))
+    assert expected == initial_locations(_legacy_seed(grid, reversed(scopes)))
+    assert len(expected.buildings) == 64
+    assert expected.buildings[-1].id == "annex62"
+    levels = expected.buildings[0].levels
+    assert len(levels) == 64
+    assert levels[-1].id == "floor62"
+    assert len(levels[0].rooms) == 128
+    assert levels[0].rooms[-1].id == "room127"
+    assert "skipped 6 entries" in caplog.text
+    assert "annex64" not in caplog.text
+    assert Locations.model_validate_json(expected.model_dump_json()) == expected
+
+
+def test_location_seed_caps_h40_before_legacy_scopes(grid, caplog):
+    rooms = [{"id": f"h{i}", "name": f"Room {i}"} for i in range(129)]
+    rooms[0]["name"] = rooms[-1]["name"] = "Salon"
+    catalog = _legacy_seed(grid, [("home", "level-unassigned", "legacy")], rooms)
+    level = initial_locations(catalog).buildings[0].levels[0]
+    assert [room.id for room in level.rooms] == [f"h{i}" for i in range(128)]
+    assert not any(room.is_default for room in level.rooms)
+    assert "skipped 2 entries" in caplog.text
+
+
+def test_location_seed_breaks_h40_timestamp_ties_deterministically(grid):
+    records = []
+    for revision in ["r1", "r2"]:
+        doc = {**grid, "revision": revision}
+        rooms = [{"id": revision, "name": "Salon"}]
+        records.extend(_legacy_seed(doc, [], rooms).records())
+    catalog = SimpleNamespace(records=lambda: iter(records))
+    initial = initial_locations(catalog)
+    records.reverse()
+    assert initial_locations(catalog) == initial
+    assert initial.buildings[0].levels[0].rooms[0].id == "r2"
+
+
+def test_location_seed_always_fits_utf8_storage_budget(grid, tmp_path, caplog):
+    scopes = [
+        ("home", f"floor{level}", f"room{i:03}" + "x" * 121)
+        for level in range(9)
+        for i in range(128)
+    ]
+    rooms = [{"id": f"h{i}", "name": "Ł" * 128} for i in range(100)]
+    catalog = _legacy_seed(grid, scopes, rooms)
+    seed = initial_locations(catalog)
+    assert seed == initial_locations(_legacy_seed(grid, reversed(scopes), rooms))
+    assert "size limits" in caplog.text
+    path = tmp_path / "locations.json"
+    assert save_locations(path, catalog, seed, seed) == seed
+    assert 255 * 1024 < path.stat().st_size <= 256 * 1024
+    assert Locations.model_validate_json(path.read_bytes()) == seed
