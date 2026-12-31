@@ -691,3 +691,142 @@ def test_location_seed_always_fits_utf8_storage_budget(grid, tmp_path, caplog):
     assert save_locations(path, catalog, seed, seed) == seed
     assert 255 * 1024 < path.stat().st_size <= 256 * 1024
     assert Locations.model_validate_json(path.read_bytes()) == seed
+
+
+def test_room_map_bindings_two_zones_and_revisions(grid, map_client, tmp_path):
+    client, policy, operations = map_client
+    policy.resolve_module_state_path = lambda **kwargs: tmp_path / kwargs["file_name"]
+    grid["layers"][0]["metadata"] = {
+        "adapter": "xiaomi.h40",
+        "rooms": [{"id": "living", "name": "Salon"}, {"id": "bed", "name": "Pokój"}],
+    }
+    catalog = MapCatalog(tmp_path / "spatial-maps")
+    first = catalog.import_map(MapDocument.model_validate(grid))
+    grid["revision"] = "r2"
+    grid["previous_revision"] = "r1"
+    second = catalog.import_map(MapDocument.model_validate(grid))
+    url = "/api/vision/v1/room-map-bindings"
+    empty = client.get(url)
+    assert empty.json() == {"revision": 0, "bindings": []}
+    assert empty.headers["cache-control"] == "no-store"
+    path = tmp_path / "room-map-bindings.json"
+    assert not path.exists()
+    directory = client.get("/api/vision/v1/locations").json()
+    building = directory["buildings"][0]
+    level = building["levels"][0]
+
+    def binding(ref, room_id, zone_id=None):
+        return {
+            "map": ref.model_dump(),
+            "room": {
+                "building_id": building["id"],
+                "level_id": level["id"],
+                "room_id": room_id,
+            },
+            "zone_layer_id": "g" if zone_id else None,
+            "zone_id": zone_id,
+        }
+
+    rows = [
+        binding(first.reference(), "living", "living"),
+        binding(first.reference(), "bed", "bed"),
+        binding(second.reference(), "living"),
+    ]
+    change = {"expected_revision": 0, "bindings": rows}
+    response = client.put(url, json=change)
+    assert response.status_code == 200 and client.get(url).json() == response.json()
+    assert response.json() == {"revision": 1, "bindings": rows}
+    assert operations[-1]["operation_name"] == "save_room_map_bindings"
+    assert client.put(url, json=change).status_code == 409
+    assert (
+        client.put(url, json={**change, "expected_revision": 1}).json()
+        == response.json()
+    )
+    assert catalog.active() is None
+    assert catalog.get("home", "r1") == first
+    assert catalog.get("home", "r2") == second
+    assert catalog.import_map(MapDocument.model_validate(grid)) == second
+
+    renamed = deepcopy(directory)
+    renamed["buildings"][0]["levels"][0]["rooms"][0]["name"] = "Nowy salon"
+    assert (
+        client.put(
+            "/api/vision/v1/locations", json={"expected": directory, "updated": renamed}
+        ).status_code
+        == 200
+    )
+    assert client.get(url).json() == response.json()
+    assert client.put(
+        url, json={"expected_revision": 1, "bindings": rows[:1]}
+    ).json() == {"revision": 2, "bindings": rows[:1]}
+
+    for invalid in (
+        rows + [rows[0]],
+        rows + [binding(first.reference(), "living")],
+        [binding(first.reference(), "living", "unknown")],
+        [binding(first.reference(), "unknown")],
+        [{**rows[0], "zone_layer_id": None}],
+        [{**rows[0], "map": {**rows[0]["map"], "sha256": "0" * 64}}],
+        [{**rows[0], "map": {**rows[0]["map"], "revision": "missing"}}],
+    ):
+        assert (
+            client.put(
+                url, json={"expected_revision": 2, "bindings": invalid}
+            ).status_code
+            == 422
+        )
+    assert client.get(url).json() == {"revision": 2, "bindings": rows[:1]}
+    assert client.put(url, json={"expected_revision": 2, "bindings": []}).json() == {
+        "revision": 3,
+        "bindings": [],
+    }
+    assert client.get(url, headers={"origin": "http://external"}).status_code == 403
+    assert (
+        client.put(url, headers={"origin": "http://external"}, json=change).status_code
+        == 403
+    )
+    path.write_text("{}broken")
+    assert client.get(url).status_code == 503
+    assert client.put(url, json=change).status_code == 503
+
+
+def test_room_binding_polygon_and_concurrent_write(grid, tmp_path):
+    from venom_module_vision.room_map_bindings import (
+        BindingConflict,
+        BindingUpdate,
+        RoomMapBinding,
+        read_bindings,
+        save_bindings,
+    )
+
+    polygon = {
+        "kind": "polygon",
+        "layer_id": "zone",
+        "source_id": "h40",
+        "source_revision": "s1",
+        "frame_id": "h40",
+        "vertices": [[0, 0, 0], [1, 0, 0], [0, 1, 0]],
+    }
+    grid.update(building="house", level="ground", room="living")
+    grid["layers"].append(polygon)
+    maps = MapCatalog(tmp_path / "maps")
+    record = maps.import_map(MapDocument.model_validate(grid))
+    path = tmp_path / "bindings.json"
+    locations = tmp_path / "locations.json"
+    binding = RoomMapBinding(
+        map=record.reference(),
+        room={"building_id": "house", "level_id": "ground", "room_id": "living"},
+        zone_layer_id="zone",
+    )
+    change = BindingUpdate(expected_revision=0, bindings=[binding])
+
+    def write(_):
+        try:
+            return save_bindings(path, locations, maps, change)
+        except BindingConflict:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(write, (0, 1)))
+    assert results.count(None) == 1
+    assert read_bindings(path).bindings == [binding]

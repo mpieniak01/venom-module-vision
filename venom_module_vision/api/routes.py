@@ -48,6 +48,7 @@ from .maps import router as maps_router
 from .objects import router as objects_router
 from .observations import decorate
 from .observations import router as observations_router
+from .room_map_bindings import router as room_map_bindings_router
 from .scans import _read_json
 from .scans import router as scans_router
 from .spaces import router as spaces_router
@@ -76,6 +77,7 @@ async def vision_lifespan(app):
 router = APIRouter(prefix="/api/vision/v1", tags=["Vision"], lifespan=vision_lifespan)
 router.include_router(maps_router)
 router.include_router(locations_router)
+router.include_router(room_map_bindings_router)
 router.include_router(objects_router)
 router.include_router(observations_router)
 router.include_router(scans_router)
