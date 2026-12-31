@@ -206,3 +206,23 @@ def test_batch_counts_vectors_even_if_reranker_abstains():
         rerank=lambda *args: None,
         identify=unexpected,
     ) == (None, None, 3)
+
+
+def test_shared_box_reference_keeps_proposal_index():
+    from venom_module_vision.instance_ranking import rank_pair
+
+    def rerank(rows, prior, vectors):
+        return rank_pair(
+            rows, prior, appearance=[[-1, -1], [1, -1], [-1, 1]], weight=1
+        )[0]
+
+    pair, decision, count = infer_pair(
+        [(0.9, A), (0.8, B), (0.7, A)],
+        None,
+        limit=None,
+        embed_batch=lambda boxes: [1, 2, 3],
+        rerank=rerank,
+        identify=lambda pair, vectors: vectors,
+    )
+    assert pair is not None and pair[0] is B and pair[1] is A
+    assert decision == [2, 3] and count == 3

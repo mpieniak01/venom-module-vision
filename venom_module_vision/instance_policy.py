@@ -20,6 +20,21 @@ THRESHOLDS = {
 }
 
 
+_ALIASES = {
+    "plant": "potted plant",
+    "armchair": "chair",
+    "swivel chair": "chair",
+    "sofa": "couch",
+    "table": "dining table",
+    "television receiver": "tv",
+    "computer": "laptop",
+}
+
+
+def canonical_target(target: str | None) -> str | None:
+    return _ALIASES.get(target, target)
+
+
 def default_profile(
     device: str, target: str | None = None, *, scene: bool = False
 ) -> str:
@@ -27,8 +42,9 @@ def default_profile(
         raise ValueError("invalid device")
     if scene:
         return SEG
+    target = canonical_target(target)
     if target in EXTRA:
         return OPEN
-    if target and target not in (*CONTROL, "plant"):
+    if target is not None and target not in CONTROL:
         raise ValueError("unsupported target")
     return RF

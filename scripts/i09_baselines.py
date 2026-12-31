@@ -11,7 +11,10 @@ from time import perf_counter_ns
 import cv2
 import numpy as np
 
-from venom_module_vision.instance_masks import estimate_instance_mask
+from venom_module_vision.instance_masks import (
+    MAX_INSTANCE_INPUT_PIXELS,
+    estimate_instance_mask,
+)
 from venom_module_vision.spatial_evidence import compare_spatial_evidence
 
 LIMIT = 64 * 1024**2
@@ -68,7 +71,13 @@ def _decision(rgb, mask, tracked, catalog):
     )
 
 
+def check_v21_size(mask):
+    if mask.width * mask.height > MAX_INSTANCE_INPUT_PIXELS:
+        raise ValueError("image exceeds V21 pixel limit")
+
+
 def _rgb(source, mask, seen):
+    check_v21_size(mask)
     from venom_module_cooperation_lab.perception.voyager_gallery import _image
 
     data = _image(source.rgb_hex, mask, seen)

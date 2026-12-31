@@ -4,11 +4,12 @@ import hashlib
 import json
 from pathlib import Path
 
-from scripts.i09_baselines import _plan, _sidecar
+from scripts.i09_baselines import _plan, _sidecar, check_v21_size
 from scripts.i09_masks import Request, read_rgb
 
 
 def _rgb(folder: Path, request, mask):
+    check_v21_size(mask)
     rgb = read_rgb(folder.resolve(), request)
     if rgb.shape[:2] != (mask.height, mask.width):
         raise ValueError("use original pixel coordinates")

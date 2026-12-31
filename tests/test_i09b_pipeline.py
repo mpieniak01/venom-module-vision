@@ -14,6 +14,7 @@ from venom_module_vision import inference
 def test_policy():
     assert policy.default_profile("cuda") == policy.RF
     assert policy.default_profile("cpu", "cup") == policy.RF
+    assert policy.default_profile("cpu", "sofa") == policy.RF
     assert policy.default_profile("cpu", "door") == policy.OPEN
     assert policy.default_profile("cuda", scene=True) == policy.SEG
     for args in [("cpu", "unknown"), ("gpu",)]:
@@ -26,6 +27,9 @@ def test_selection():
     item = ("bed", 0.8, mask, (0, 0, 5, 4))
     for model, target, rows, expected in [
         (policy.RF, "door", [], "unsupported"),
+        (policy.RF, "sofa", [("couch", *item[1:])], "unique"),
+        (policy.SEG, "table", [("dining table", *item[1:])], "unique"),
+        (policy.OPEN, "toilet", [], "unsupported"),
         (policy.SEG, "cup", [], "unsupported"),
         (policy.RF, None, [item, item], "ambiguous"),
         (policy.RF, "bed", [("bed", 0.01, None, ())], "missing"),

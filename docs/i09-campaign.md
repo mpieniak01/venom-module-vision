@@ -72,3 +72,5 @@ alone. Compare times only over equivalent work boundaries. The script keeps
 the baseline and makes no acceptance decision.
 
 See [I09B offline profiles](i09b-profiles.md) for independent detector and appearance comparisons.
+
+Gallery and query images must fit the V21 limit of 1,000,000 pixels each. Preparation and baseline scoring reject larger frames before matching.

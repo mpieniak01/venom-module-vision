@@ -26,8 +26,8 @@ def infer_pair(
     per box in input order, including repeated boxes.
 
     Base ranks all proposals before embedding its pair. Otherwise embed the
-    first limit proposals (None means all). The reranker returns original
-    box objects, so equal coordinates need not imply identical proposals.
+    first limit proposals (None means all). Return the box objects passed to the reranker.
+    Repeated references get distinct handles, then map back to original boxes.
     """
     if (embed is None) == (embed_batch is None):
         raise ValueError("expected_one_encoder")
@@ -54,18 +54,21 @@ def infer_pair(
         return None, None, 0
     subset = list(items[:limit])
     vectors = encode([box for _, box in subset])
-    pair = rerank(subset, prior, vectors)
+    handles = []
+    indices = {}
+    for index, (score, box) in enumerate(subset):
+        handle = list(box) if id(box) in indices else box
+        handles.append((score, handle))
+        indices[id(handle)] = index
+    pair = rerank(handles, prior, vectors)
     if pair is None:
         return None, None, len(vectors)
 
-    selected = []
-    used = set()
-    for target in pair:
-        for index, (_, box) in enumerate(subset):
-            if box is target and index not in used:
-                selected.append(vectors[index])
-                used.add(index)
-                break
-        else:
-            raise ValueError("pair_outside_shortlist")
-    return pair, identify(pair, selected), len(vectors)
+    try:
+        left, right = (indices[id(target)] for target in pair)
+    except KeyError:
+        raise ValueError("pair_outside_shortlist") from None
+    if left == right:
+        raise ValueError("pair_outside_shortlist")
+    original = subset[left][1], subset[right][1]
+    return original, identify(original, [vectors[left], vectors[right]]), len(vectors)

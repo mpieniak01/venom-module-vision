@@ -18,6 +18,7 @@ from venom_module_vision.instance_policy import (
     SEG,
     THRESHOLDS,
     default_profile,
+    canonical_target,
 )
 
 
@@ -25,19 +26,10 @@ def semantic(rgb, device):
     import cv2
     from venom_module_vision import inference
 
-    aliases = {
-        "plant": "potted plant",
-        "armchair": "chair",
-        "swivel chair": "chair",
-        "sofa": "couch",
-        "table": "dining table",
-        "television receiver": "tv",
-        "computer": "laptop",
-    }
     classes, scores, names = inference._predict(rgb, "segformer", (512, 512), device)
     for i in np.unique(classes):
         name = names[int(i)].strip()
-        label = aliases.get(name, name)
+        label = canonical_target(name)
         if label not in CONTROL + EXTRA:
             continue
         _, components, stats, _ = cv2.connectedComponentsWithStats(
@@ -61,7 +53,7 @@ def semantic(rgb, device):
 
 
 def select(profile, target, predictions, shape):
-    target = "potted plant" if target == "plant" else target
+    target = canonical_target(target)
     eligible = []
     counts = {}
     for label, score, mask, box in predictions:
@@ -70,8 +62,10 @@ def select(profile, target, predictions, shape):
         counts[label] = counts.get(label, 0) + 1
         if label == target or (target is None and label in CONTROL):
             eligible.append((mask, box))
-    unsupported = (profile in (RF, YOLO) and target in EXTRA) or (
-        profile == SEG and target in ("cup", "remote", "cell phone")
+    unsupported = (
+        (target is not None and target not in CONTROL + EXTRA)
+        or (profile in (RF, YOLO) and target in EXTRA)
+        or (profile == SEG and target in ("cup", "remote", "cell phone"))
     )
     row = dict(
         counts=counts,

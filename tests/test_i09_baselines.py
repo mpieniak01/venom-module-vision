@@ -204,3 +204,15 @@ def test_rejects_bad_evidence(study, issue):
         masks += encoded(dict(s, episode_id="extra"))
     with pytest.raises(ValueError):
         runner.generate(raw, t, queries, masks)
+
+
+def test_v21_pixel_limit_applies_before_loading_gallery_or_queries():
+    from types import SimpleNamespace
+    from scripts import i09_prepare
+
+    runner.check_v21_size(SimpleNamespace(width=1000, height=1000))
+    mask = SimpleNamespace(width=1024, height=1024)
+    with pytest.raises(ValueError, match="V21 pixel limit"):
+        runner._rgb(None, mask, set())
+    with pytest.raises(ValueError, match="V21 pixel limit"):
+        i09_prepare._rgb(None, None, mask)
