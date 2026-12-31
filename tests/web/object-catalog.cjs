@@ -116,6 +116,11 @@ async function run(room=roomFixture()) {
           const object={...objects[0],...fields,revision:expected_revision+1};objects=[object];return object;
         }
         if(path==="/objects/obj-1")return objects[0];
+        if(path==="/objects/obj-1/memory"){
+          const confirmed=window.calls.some(call=>call.path==="/observations/manual-link");
+          return {object_id:"obj-1",name:objects[0].display_name,assigned_room:"Salon",updated_at:1800000000000,
+            last_seen_at:confirmed?1800000001000:null,source_id:confirmed?"quest":null,source_name:confirmed?"Meta Quest 3":null,status:confirmed?"confirmed":"catalog_only"};
+        }
         if(path==="/objects/obj-1/history")return {events,next_cursor:null};
         if(path==="/observations")return {observations:[]};
         if(path==="/observations/manual-link")return {object_id:body.object_id,association_status:"confirmed"};
@@ -165,6 +170,9 @@ async function run(room=roomFixture()) {
     await workspace.getByRole("button",{name:"Ponów",exact:true}).first().click();
     await workspace.getByRole("button",{name:"Zapisz obiekt",exact:true}).first().click();
     await workspace.locator("[data-catalog-object=obj-1]").waitFor();
+    const saved=workspace.locator("[data-object-memory]");
+    await saved.getByText("Brak potwierdzenia na obrazie",{exact:false}).waitFor();
+    assert.match(await saved.innerText(),/W katalogu Salon/);
     const create=await page.evaluate(()=>window.calls.find(call=>call.path==="/objects"&&call.method==="POST").body);
     assert.equal(create.initial_placement.geometry.kind,"point");
     assert.equal(create.initial_placement.geometry.point[0],1.25);
@@ -184,6 +192,9 @@ async function run(room=roomFixture()) {
     await linking.getByRole("button",{name:"Powiąż obiekt",exact:true}).click();
     await linking.getByText("Powiązanie zapisane.").waitFor();
     const linked=await page.evaluate(()=>window.calls.find(call=>call.path==="/observations/manual-link").body);
+    const memory=linking.locator("[data-object-memory]");
+    await memory.getByText("Potwierdzono na obrazie · Meta Quest 3",{exact:false}).waitFor();
+    assert.equal(await memory.locator("time").getAttribute("datetime"),new Date(1800000001000).toISOString());
     assert.equal(linked.track_id,4);
     assert.deepEqual(linked.frame_ref,await page.evaluate(()=>window.originalFrameRef));
     assert.equal(linked.catalog_revision,1);

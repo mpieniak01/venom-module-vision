@@ -5,6 +5,7 @@ import { type Frame, type Transport, api } from "./stream";
 import { type Category, type ObjectRecord, endpoint, mutationOptions, readOptions, objectUrl } from "./spatial-objects-contract";
 import { type Language, type Translate } from "./messages";
 import styles from "./vision.module.css";
+import { ObjectMemory } from "./object-memory";
 
 type Item = Frame["objects"][number];
 const Names = createContext<{label:(item:Item)=>string;load:()=>void}>({label:item=>item.label,load:()=>{}});
@@ -124,5 +125,6 @@ export function ManualObjectLink({frame,t,request}:Readonly<{frame?:Frame;t:Tran
     {message&&<p role={message==="objectLinkDone"?"status":"alert"}>{t(message)}</p>}
     {message==="objectLinkConflict"&&<button disabled={busy} onClick={refreshRecord}>{t("objectReloadRecord")}</button>}
     {message==="objectLinkDone"&&linkedId&&<a href={"/vision?object="+encodeURIComponent(linkedId)}>{t("objectOpen")}</a>}
+    {record&&<ObjectMemory key={[record.object_id,record.revision,linkedId].join("/")} id={record.object_id} request={request} t={t}/>}
   </section>;
 }

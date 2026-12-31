@@ -195,6 +195,46 @@ class ObservationStore:
                 raise sqlite3.DatabaseError("corrupt observation")
             return evidence
 
+    def last_confirmed(self, object_ids: list[str]) -> dict[str, dict]:
+        """One still valid decision per object, even after revoke/reassignment."""
+        if not object_ids or not self.path.exists():
+            return {}
+        if len(object_ids) > 100:
+            raise ObservationError("invalid_batch")
+        with closing(
+            sqlite3.connect(
+                self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2
+            )
+        ) as db:
+            db.row_factory = sqlite3.Row
+            slots = ",".join("?" for _ in object_ids)
+            rows = db.execute(
+                f"""
+                SELECT d.*, o.evidence FROM decision d
+                JOIN observation o USING(observation_id)
+                WHERE d.serial IN (
+                    SELECT MAX(c.serial) FROM decision c
+                    WHERE c.object_id IN ({slots}) AND c.association_status='confirmed'
+                    AND NOT EXISTS (
+                        SELECT 1 FROM decision later
+                        WHERE later.observation_id=c.observation_id AND later.serial>c.serial
+                    ) GROUP BY c.object_id
+                )
+                """,
+                object_ids,
+            )
+            result = {}
+            for row in rows:
+                evidence = json.loads(row["evidence"])
+                if (
+                    not isinstance(evidence, dict)
+                    or _identity(evidence) != row["observation_id"]
+                ):
+                    raise sqlite3.DatabaseError("corrupt observation")
+                ref = FrameRef.model_validate(evidence.get("frame_ref"))
+                result[row["object_id"]] = {**dict(row), "source_id": ref.source_id}
+            return result
+
     def history(self, object_id, limit):
         with closing(self._open()) as db:
             rows = db.execute(
@@ -418,6 +458,18 @@ class ObservationBuffer:
                     )
         finally:
             self._lock.release()
+
+    def recent_decisions(self) -> set[str]:
+        """Snapshot live trace bindings. A binding is not proof of room location."""
+        with self._lock:
+            now = self._clock()
+            return {
+                self._bindings[token]["decision_id"]
+                for trace in self._streams.values()
+                if now - trace.received <= 2
+                for token in trace.tokens.values()
+                if token in self._bindings
+            }
 
     def link(self, request: ManualLink, store: ObservationStore, catalog):
         ref = request.frame_ref
