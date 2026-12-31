@@ -15,7 +15,8 @@ from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
 
-from .room_map_bindings import RoomRef
+from .room_map_bindings import BindingSnapshot, RoomRef
+from .spatial_map import Label
 from .sources import Contract, Id, Millis, NativeSourceFrame
 from .spatial_map import Digest, Identifier
 
@@ -28,6 +29,13 @@ Box = Annotated[
     list[Annotated[int, Field(ge=0, le=8192)]], Field(min_length=4, max_length=4)
 ]
 Track = Number | Annotated[str, Field(min_length=1, max_length=256)]
+
+
+class RoomContext(Contract):
+    """Only room assignments at confirmation, never a camera pose."""
+
+    name: Label
+    snapshot: BindingSnapshot
 
 
 class ObservationError(ValueError):
@@ -119,6 +127,10 @@ class ObservationStore:
                 clock_key TEXT NOT NULL,
                 captured_ms REAL NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS decision_context (
+                decision_id TEXT PRIMARY KEY REFERENCES decision(decision_id),
+                context TEXT NOT NULL
+            );
             CREATE INDEX IF NOT EXISTS decision_observation ON decision(observation_id, serial);
             CREATE INDEX IF NOT EXISTS decision_object ON decision(object_id, serial);
             """
@@ -173,7 +185,15 @@ class ObservationStore:
             )
         return ObservationStore._latest(db, observation_id)
 
-    def associate(self, evidence, object_id, revision, observed_room=None):
+    def associate(
+        self,
+        evidence,
+        object_id,
+        revision,
+        observed_room=None,
+        *,
+        context: RoomContext | None = None,
+    ):
         observation_id = _identity(evidence)
         with closing(self._open()) as db, db:
             db.execute("BEGIN IMMEDIATE")
@@ -200,9 +220,20 @@ class ObservationStore:
                 if observed_room
                 else None
             )
-            return self._decision(
+            decision = self._decision(
                 db, observation_id, object_id, revision, "confirmed", observed_room, ref
             )
+            if context is not None:
+                if observed_room is None or any(
+                    binding.room != observed_room
+                    for binding in context.snapshot.bindings
+                ):
+                    raise ObservationError("observation_room_conflict")
+                db.execute(
+                    "INSERT INTO decision_context(decision_id, context) VALUES(?, ?)",
+                    (decision["decision_id"], context.model_dump_json()),
+                )
+            return decision
 
     def revoke(self, observation_id, decision_id):
         with closing(self._open()) as db, db:
@@ -351,19 +382,24 @@ class ObservationStore:
             rows = db.execute(
                 """
                 SELECT d.decision_id,d.observation_id,d.object_id,d.catalog_revision,d.association_status,
-                       d.created_ms,o.evidence,r.room FROM decision d JOIN observation o USING(observation_id)
+                       d.created_ms,o.evidence,r.room,c.context FROM decision d JOIN observation o USING(observation_id)
+                LEFT JOIN decision_context c USING(decision_id)
                 LEFT JOIN decision_room r USING(decision_id)
                 WHERE d.object_id=? ORDER BY d.serial DESC LIMIT ?
                 """,
                 (object_id, limit),
             )
-            return [
-                {
-                    **self._with_room(row),
-                    "evidence": json.loads(row["evidence"]),
-                }
-                for row in rows
-            ]
+            result = []
+            for row in rows:
+                entry = self._with_room(row)
+                entry["evidence"] = json.loads(row["evidence"])
+                context = entry.pop("context")
+                if context:
+                    entry["room_context"] = RoomContext.model_validate_json(
+                        context
+                    ).model_dump(mode="json")
+                result.append(entry)
+            return result
 
 
 @dataclass
@@ -587,7 +623,14 @@ class ObservationBuffer:
                 if token in self._bindings
             }
 
-    def link(self, request: ManualLink, store: ObservationStore, catalog):
+    def link(
+        self,
+        request: ManualLink,
+        store: ObservationStore,
+        catalog,
+        *,
+        context: RoomContext | None = None,
+    ):
         ref = request.frame_ref
         stream = self._stream(ref)
         with self._lock:
@@ -636,7 +679,11 @@ class ObservationBuffer:
             if existing and existing["object_id"] != request.object_id:
                 raise ObservationError("observation_trace_already_associated")
             decision = store.associate(
-                entry, record.object_id, record.revision, request.observed_room
+                entry,
+                record.object_id,
+                record.revision,
+                request.observed_room,
+                context=context,
             )
             if ongoing:
                 self._bindings[token] = decision

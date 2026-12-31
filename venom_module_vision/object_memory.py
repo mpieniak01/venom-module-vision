@@ -2,7 +2,7 @@
 
 from collections.abc import Iterator
 from itertools import combinations
-from typing import Annotated, BinaryIO
+from typing import Annotated, BinaryIO, Literal
 
 from pydantic import ConfigDict, Field, TypeAdapter, model_validator
 
@@ -40,12 +40,22 @@ class _Detection(Contract):
         return self
 
 
+AnalysisState = Literal["analyzed", "skipped", "occluded", "incomplete"]
+
+
 class _Frame(Contract):
     sequence: Number
     captured_ms: Millis
     quality: Name
     camera_state: Name = "stable"
     objects: list[_Detection] = Field(max_length=MAX_OBJECTS)
+    analysis_state: AnalysisState = "analyzed"
+
+    @model_validator(mode="after")
+    def consistent_analysis(self):
+        if self.analysis_state != "analyzed" and self.objects:
+            raise ValueError("unverified_frame_with_detections")
+        return self
 
 
 def _overlap(a, b):
@@ -130,14 +140,21 @@ class ObjectMemory:
         objects: list[dict],
         quality: str,
         camera_state: str = "stable",
+        analysis_state: AnalysisState = "analyzed",
     ) -> list[dict]:
-        """Consume tracker output. Reject invalid frames before committing state."""
+        """Consume tracker output for one scope, never infer physical absence.
+
+        Non-analyzed inputs represent a whole unavailable observation, not
+        occlusion of one track among visible neighbours. They advance the
+        clock without renewing evidence or bridging instance identity.
+        """
         frame = _Frame(
             sequence=sequence,
             captured_ms=captured_ms,
             objects=objects,
             quality=quality,
             camera_state=camera_state,
+            analysis_state=analysis_state,
         )
         if sequence <= self._sequence or captured_ms <= self._captured_ms:
             raise ValueError("stale_frame")
@@ -152,6 +169,8 @@ class ObjectMemory:
             cause = "camera_lost"
         elif self._sequence and sequence != self._sequence + 1:
             cause = "sequence_gap"
+        elif frame.analysis_state != "analyzed":
+            cause = frame.analysis_state
 
         # Publish one terminal unknown state before releasing expired entries.
         previous = {
