@@ -1,3 +1,4 @@
+import { LocationFields, useLocationNames } from "./spatial-locations";
 import { UsbCamera } from "./usb-camera";
 import { useEffect, useRef, useState } from "react";
 import { type Translate } from "./messages";
@@ -26,7 +27,7 @@ type Source = {
 };
 type Session = {
   schema_version: 1; session_id: string; label: string; status: SessionState;
-  created_ms: number; updated_ms: number; sources: Source[]; building_id?: string | null; level_id?: string | null;
+  created_ms: number; updated_ms: number; sources: Source[]; building_id?: string | null; level_id?: string | null; room_id?: string | null;
 };
 type Request = Transport["request"];
 type Message = Parameters<Translate>[0];
@@ -208,14 +209,17 @@ export function SpatialScans({ request, uuid, t, onOpenMap, renderPreview }: Rea
   request: Request; uuid: Transport["uuid"]; t: Translate; onOpenMap: (ref: MapRef) => void;
   renderPreview?: (url: string, ref: MapRef, pose?: ScanPose) => React.ReactNode;
 }>) {
+  const locationName = useLocationNames();
   const [label, setLabel] = useState("");
   const [building, setBuilding] = useState("");
   const [level, setLevel] = useState("");
+  const [room, setRoom] = useState("");
   const [scanKind, setScanKind] = useState<"scene" | "object" | "observation">("scene");
   const [usbContribution, setUsbContribution] = useState<"geometry" | "observation">("geometry");
   const [preview, setPreview] = useState<{ id: string; source: SourceId }>();
   const [selectedSources, setSelectedSources] = useState<SourceId[]>([]);
   const [draftId, setDraftId] = useState("");
+  const [defaultEpoch, setDefaultEpoch] = useState(0);
   const [sessions, setSessions] = useState<{ request: Request; value?: Session[]; failed?: boolean }>();
   const [detail, setDetail] = useState<{ request: Request; id: string; value?: Session; failed?: boolean }>();
   const [selected, setSelected] = useState("");
@@ -300,8 +304,9 @@ export function SpatialScans({ request, uuid, t, onOpenMap, renderPreview }: Rea
       ...(building.trim() && { building_id: building.trim() }),
       ...(scanKind !== "scene" && { scan_kind: scanKind }),
       ...(level.trim() && { level_id: level.trim() }),
+      ...(room && { room_id: room }),
       ...(selectedSources.includes("usb") && usbContribution === "observation" && { contributions: { usb: "observation" } }),
-    }))), id)) { setLabel(""); setBuilding(""); setLevel(""); setUsbContribution("geometry"); setScanKind("scene"); setSelectedSources([]); setDraftId(""); setConfirm(""); }
+    }))), id)) { setLabel(""); setBuilding(""); setLevel(""); setRoom(""); setDefaultEpoch(value => value + 1); setUsbContribution("geometry"); setScanKind("scene"); setSelectedSources([]); setDraftId(""); setConfirm(""); }
   }
   function sessionAction(command: "finish" | "cancel") {
     if (!session) return;
@@ -316,8 +321,9 @@ export function SpatialScans({ request, uuid, t, onOpenMap, renderPreview }: Rea
       <h3>{t("scanNew")}</h3>
       <label>{t("scanLabel")} <input value={label} maxLength={128} disabled={busy}
         onChange={event => { setLabel(event.target.value); setDraftId(""); }} /></label>
-      <label>{t("scanBuilding")} <input value={building} maxLength={128} disabled={busy} onChange={event => { setBuilding(event.target.value); setDraftId(""); }} /></label>
-      <label>{t("scanLevel")} <input value={level} maxLength={128} disabled={busy} onChange={event => { setLevel(event.target.value); setDraftId(""); }} /></label>
+      <LocationFields key={defaultEpoch} autoDefault={!draftId} t={t} disabled={busy} value={{building, level, room}} onChange={value => {
+        setBuilding(value.building); setLevel(value.level); setRoom(value.room); setDraftId("");
+      }}/>
       <label>{t("scanKind")} <select value={scanKind} disabled={busy} onChange={event => {
         setScanKind(event.target.value === "object" ? "object" : event.target.value === "observation" ? "observation" : "scene"); setDraftId("");
       }}><option value="scene">{t("scanKindScene")}</option><option value="object">{t("scanKindObject")}</option><option value="observation">{t("scanKindObservation")}</option></select></label>
@@ -353,7 +359,7 @@ export function SpatialScans({ request, uuid, t, onOpenMap, renderPreview }: Rea
     {current?.failed && <p role="alert">{t("scanReadError")}</p>}
     {session && <section className={styles.scanPane} data-scan-session={session.status}>
       <div className={styles.scanActions}><h3>{session.label}</h3><span>{t(states[session.status])}</span></div>
-      {(session.building_id || session.level_id) && <div className={styles.mapDetails}><span>{t("scanBuilding")} {session.building_id}</span><span>{t("scanLevel")} {session.level_id}</span></div>}
+      {(session.building_id || session.level_id || session.room_id) && <div className={styles.mapDetails}>{locationName(session.building_id, session.level_id, session.room_id)}</div>}
       <div className={styles.scanWorkspace}><div className={styles.scanPane}>
       {session.sources.map(source => <SourceEditor key={session.session_id + source.source} session={session}
         source={source} request={request} mutate={mutate} busy={Boolean(busy)} onOpenMap={onOpenMap} onPreview={source => setPreview({ id: session.session_id, source })} t={t} />)}

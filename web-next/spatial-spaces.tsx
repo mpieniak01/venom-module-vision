@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, type Transport } from "./stream";
 import { type Translate } from "./messages";
 import styles from "./vision.module.css";
+import { LocationFields, useLocationNames } from "./spatial-locations";
 
 const path = api + "/spaces";
 const maxFile = 256 * 1024;
@@ -9,7 +10,7 @@ const identifier = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const digest = /^[a-f0-9]{64}$/;
 type Request = Transport["request"];
 type MapRef = { map_id: string; revision: string; sha256: string };
-type MapSummary = MapRef & { status: string; frame: { id: string; unit: string; handedness: string; axes: string[] } };
+type MapSummary = MapRef & { building?: string | null; level?: string | null; status: string; frame: { id: string; unit: string; handedness: string; axes: string[] } };
 type RegistrationStatus = "registered" | "pending" | "invalid";
 type Member = {
   reference: MapRef; frame_id: string; basis: string; layer_count: number;
@@ -226,7 +227,7 @@ function RevisionEditor({ catalogue, busy, onSave, t }: Readonly<{catalogue: Cat
   const options = target ? catalogue.registrations.filter(item => sameRef(item.target, target)) : [];
   const selected = options.filter(item => checked.includes(item.registration_id));
   const differentSources = new Set(selected.map(item => item.source.map_id)).size === selected.length;
-  const valid = [spaceId, revision, building, level].every(isId) && target && differentSources && selected.length <= 32;
+  const valid = [spaceId, revision, building, level].every(isId) && target && (!target.building || target.building === building) && (!target.level || target.level === level) && differentSources && selected.length <= 32;
   function save() {
     if (!valid || !target) return;
     const input = {schema_version: 1 as const, space_id: spaceId, revision, previous_revision:
@@ -241,8 +242,8 @@ function RevisionEditor({ catalogue, busy, onSave, t }: Readonly<{catalogue: Cat
     <p>{t("spaceNewHelp")}</p>
     <label>{t("spaceId")} <input value={spaceId} maxLength={128} disabled={busy} onChange={event => setSpaceId(event.target.value)}/></label>
     <label>{t("mapRevision")} <input value={revision} maxLength={128} disabled={busy} onChange={event => setRevision(event.target.value)}/></label>
-    <label>{t("spaceBuilding")} <input value={building} maxLength={128} disabled={busy} onChange={event => setBuilding(event.target.value)}/></label>
-    <label>{t("spaceLevel")} <input value={level} maxLength={128} disabled={busy} onChange={event => setLevel(event.target.value)}/></label>
+    <LocationFields autoDefault t={t} room={false} levelLabel={t("spaceLevel")} disabled={busy}
+      value={{building, level, room: ""}} onChange={value => {setBuilding(value.building); setLevel(value.level);}}/>
     <label>{t("spacePrevious")}
       <select aria-label={t("spacePrevious")} value={earlier.some(item => item.record.request.revision === previous) ? previous : ""} disabled={busy} onChange={event => setPrevious(event.target.value)}>
         <option value="">{t("spaceNoPrevious")}</option>
@@ -250,7 +251,12 @@ function RevisionEditor({ catalogue, busy, onSave, t }: Readonly<{catalogue: Cat
       </select>
     </label>
     <label>{t("spaceTarget")}
-      <select aria-label={t("spaceTarget")} value={target ? targetKey : ""} disabled={busy} onChange={event => { setTargetKey(event.target.value); setChecked([]); }}>
+      <select aria-label={t("spaceTarget")} value={target ? targetKey : ""} disabled={busy} onChange={event => {
+        const next = catalogue.targets.find(item => mapKey(item) === event.target.value);
+        if (next?.building) setBuilding(next.building);
+        if (next?.level) setLevel(next.level);
+        setTargetKey(event.target.value); setChecked([]);
+      }}>
         <option value="">{t("spaceSelectTarget")}</option>
         {catalogue.targets.map(item => <option key={mapKey(item)} value={mapKey(item)}>{mapName(item)} · {item.sha256.slice(0, 12)}</option>)}
       </select>
@@ -272,6 +278,7 @@ function RevisionEditor({ catalogue, busy, onSave, t }: Readonly<{catalogue: Cat
 }
 
 export function SpatialSpaces({request, t, onOpenMap}: Readonly<{request: Request; t: Translate; onOpenMap: (ref: MapRef) => void}>) {
+  const locationName = useLocationNames();
   const [catalogueData, setCatalogueData] = useState<{request: Request; value: Catalogue}>();
   const [detailData, setDetailData] = useState<{request: Request; value: RegistrationDetail}>();
   const [selected, setSelected] = useState("");
@@ -358,7 +365,7 @@ export function SpatialSpaces({request, t, onOpenMap}: Readonly<{request: Reques
             </select>
           </label>
           <div data-space-status={current.record.status}>
-            <p>{stateLabel(t, current.record.status)} · {current.record.request.building_id} / {current.record.request.level_id}</p>
+            <p>{stateLabel(t, current.record.status)} · {locationName(current.record.request.building_id, current.record.request.level_id)}</p>
             <p>SHA-256 {current.sha256}</p>
             <JsonDownload value={current} filename={"space-" + current.sha256 + ".json"} t={t}/>
             {current.record.request.previous_revision && <p>{t("spacePrevious")} {current.record.request.previous_revision}</p>}

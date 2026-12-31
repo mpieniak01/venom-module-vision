@@ -50,6 +50,9 @@ class MapRecord(Contract):
             "created_ms": self.document.created_ms,
             "status": self.document.status,
             "previous_revision": self.document.previous_revision,
+            "building": self.document.building,
+            "level": self.document.level,
+            "room": self.document.room,
             "frame": self.document.frame.model_dump(mode="json"),
             "layer_count": len(self.document.layers),
             "sources": [

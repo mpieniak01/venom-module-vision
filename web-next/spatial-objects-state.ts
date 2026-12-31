@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { type Translate } from "./messages";
+import { type LocationValue } from "./spatial-locations";
 import { type MapHit } from "./spatial-geometry";
 import { validRecord, type MapRecord, type Summary } from "./spatial-maps";
 import { api, type Transport } from "./stream";
@@ -7,9 +8,9 @@ import { endpoint,mapRef,mutationOptions,objectUrl,readOptions,refKey,sameMap,
   type Category,type Geometry,type HistoryEvent,type ObjectObservation,type ObjectProposal,type ObjectRecord,type PlacementInput } from "./spatial-objects-contract";
 
 export type Draft = Pick<ObjectRecord,"display_name"|"category_id"|"room_id"|"building_id"|"level_id"|"mobility"|"aliases"> & {placement:PlacementInput|null};
-const blank = (map?:MapRecord):Draft => ({
-  display_name:"",category_id:"unknown",aliases:[],room_id:map?.document.room??null,
-  building_id:map?.document.building??null,level_id:map?.document.level??null,mobility:"unknown",placement:null,
+const blank = (map?:Pick<Summary,"building"|"level"|"room">):Draft => ({
+  display_name:"",category_id:"unknown",aliases:[],room_id:map?.room??null,
+  building_id:map?.building??null,level_id:map?.level??null,mobility:"unknown",placement:null,
 });
 const editable = (record:ObjectRecord):Draft => {
   const {display_name,category_id,aliases,room_id,building_id,level_id,mobility,current_placement}=record;
@@ -36,8 +37,8 @@ export function useObjectEditor({request,uuid,maps,selectedMap,initialObject,t,o
   const [rows,setRows]=useState<ObjectRecord[]>([]);
   const [cursor,setCursor]=useState<string|null>(null);
   const [active,setActive]=useState<ObjectRecord>();
-  const [draft,setDraft]=useState<Draft>(()=>blank());
-  const [base,setBase]=useState<Draft>(()=>blank());
+  const [draft,setDraft]=useState<Draft>(()=>blank(selectedMap));
+  const [base,setBase]=useState<Draft>(()=>blank(selectedMap));
   const [undo,setUndo]=useState<Draft[]>([]);
   const [redo,setRedo]=useState<Draft[]>([]);
   const [proposals,setProposals]=useState<ObjectProposal[]>([]);
@@ -75,6 +76,12 @@ export function useObjectEditor({request,uuid,maps,selectedMap,initialObject,t,o
     if(equal(draft,next))return;
     setUndo(items=>[...items.slice(-39),draft]);setRedo([]);setDraft(next);setError(undefined);
   }
+  function initializeLocation(value:LocationValue) {
+    const initialize = (item:Draft):Draft => item.building_id || item.level_id || item.room_id
+      ? item : {...item, building_id:value.building || null, level_id:value.level || null, room_id:value.room || null};
+    setDraft(initialize); setBase(initialize);
+    setUndo(items=>items.map(initialize)); setRedo(items=>items.map(initialize));
+  }
   function undoLocal() {
     if(!undo.length)return;
     setRedo(items=>[draft,...items]);setDraft(undo[undo.length-1]);setUndo(items=>items.slice(0,-1));
@@ -91,7 +98,7 @@ export function useObjectEditor({request,uuid,maps,selectedMap,initialObject,t,o
     if(!mayDiscard())return false;
     initialLoaded.current=initialObject;
     setActive(record);
-    const value=record?editable(record):blank(currentMap);
+    const value=record?editable(record):blank(currentMap?.document ?? mapSummary);
     setDraft(value);setBase(value);setUndo([]);setRedo([]);setError(undefined);setHits([]);setSelectedHit(undefined);setHistoryMarker(null);
     setMode(null);
     if(record?.current_placement){
@@ -104,6 +111,10 @@ export function useObjectEditor({request,uuid,maps,selectedMap,initialObject,t,o
     if(!mayDiscard())return false;
     setMapSelection(value);setHits([]);setSelectedHit(undefined);setHistoryMarker(null);setMapFailed(false);
     restoreDraft();
+    if (!active) {
+      const next = blank(maps.find(item=>refKey(item)===value));
+      setDraft(next); setBase(next);
+    }
     return true;
   }
   function updatePlacement(next:Geometry,method:PlacementInput["method"]) {
@@ -300,6 +311,6 @@ export function useObjectEditor({request,uuid,maps,selectedMap,initialObject,t,o
   }
   return {mapSelection,mapSummary,currentMap,mapFailed,categories,rows,cursor,active,activeId,draft,dirty,
     undo,redo,history,historyCursor,historyMarker,setHistoryMarker,observations,mode,hits,selectedHit,pending,error,pickMiss,
-    placement,geometry,geometryOnMap,mapRefValue,canSave,proposals,proposalCursor,edit,undoLocal,redoLocal,mayDiscard,restoreDraft,
+    placement,geometry,geometryOnMap,mapRefValue,canSave,proposals,proposalCursor,edit,initializeLocation,undoLocal,redoLocal,mayDiscard,restoreDraft,
     open,chooseMap,updatePlacement,changeTool,cancelPick,useHit,pick,save,reloadRecord,recordAction,moreObjects,moreHistory,importProposals,moreProposals,decideProposal,revokeObservation,exportCatalog,importCatalog};
 }

@@ -61,6 +61,7 @@ class CreateScan(Contract):
     sources: list[SourceKind] = Field(min_length=1, max_length=3)
     building_id: Identifier | None = None
     level_id: Identifier | None = None
+    room_id: Identifier | None = None
     scan_kind: Literal["scene", "object", "observation"] = "scene"
     contributions: dict[SourceKind, Contribution] = Field(default_factory=dict)
 
@@ -117,6 +118,7 @@ class ScanSession(Contract):
     label: _label
     building_id: Identifier | None = None
     level_id: Identifier | None = None
+    room_id: Identifier | None = None
     scan_kind: Literal["scene", "object", "observation"] = "scene"
     status: SessionState = "open"
     created_ms: int = Field(ge=0)
@@ -175,6 +177,7 @@ def _pending_map(document: MapDocument, scan: ScanSession, source: SourceKind):
         for expected, actual in (
             (scan.building_id, document.building),
             (scan.level_id, document.level),
+            (scan.room_id, document.room),
         )
     ):
         raise ScanError("invalid_scan_map")
@@ -188,6 +191,7 @@ def _pending_map(document: MapDocument, scan: ScanSession, source: SourceKind):
         status="pending",
         building=scan.building_id or document.building,
         level=scan.level_id or document.level,
+        room=scan.room_id or document.room,
         metadata={
             **value["metadata"],
             "scan_session": {
@@ -318,6 +322,7 @@ class ScanStore:
                     or [item.source for item in existing.sources] != request.sources
                     or existing.building_id != request.building_id
                     or existing.level_id != request.level_id
+                    or existing.room_id != request.room_id
                     or existing.scan_kind != request.scan_kind
                     or any(
                         item.contribution != request.contribution(item.source)
@@ -339,6 +344,7 @@ class ScanStore:
                 label=request.label,
                 building_id=request.building_id,
                 level_id=request.level_id,
+                room_id=request.room_id,
                 scan_kind=request.scan_kind,
                 created_ms=now,
                 updated_ms=now,
@@ -529,6 +535,7 @@ class ScanStore:
             value = document.model_dump(mode="json")
             value["building"] = scan.building_id
             value["level"] = scan.level_id
+            value["room"] = scan.room_id
             value["metadata"]["scan_session"] = {
                 "session_id": session_id,
                 "source": "usb",

@@ -942,3 +942,28 @@ def test_upload_requires_exact_media_and_scoped_auth(client, monkeypatch):
     )
     monkeypatch.setattr(scans, "MAX_CHUNK_BYTES", 1)
     assert api.post(chu, content=raw, headers=headers).status_code == 413
+
+
+def test_room_selection_persists_to_published_map(tmp_path):
+    store = ScanStore(tmp_path / "scans.sqlite3")
+    catalog = MapCatalog(tmp_path / "maps")
+    selection = CreateScan(
+        session_id="room_scan",
+        label="Salon",
+        sources=["quest"],
+        building_id="home",
+        level_id="ground",
+        room_id="salon",
+    )
+    assert store.create(selection).room_id == "salon"
+    with pytest.raises(ScanError, match="scan_conflict"):
+        store.create(selection.model_copy(update={"room_id": "bedroom"}))
+    store.upload_map("room_scan", "quest", raw_map("quest"))
+    finished = store.finish("room_scan", catalog)
+    ref = finished.sources[0].map
+    record = catalog.get(ref.map_id, ref.revision)
+    assert (record.document.building, record.document.level, record.document.room) == (
+        "home",
+        "ground",
+        "salon",
+    )
