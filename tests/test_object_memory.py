@@ -261,3 +261,57 @@ def test_between_frame_reads_preserve_existing_uncertainty(event_fields):
     assert memory.snapshot_after(900)[0]["reason"] == uncertain["reason"]
     assert memory.snapshot_after(901)[0]["reason"] == "stale"
     assert memory.snapshot_after(9900)[0]["reason"] == "expired"
+
+
+@pytest.mark.parametrize("reason", ["skipped", "occluded", "incomplete"])
+def test_unavailable_analysis_preserves_history_but_breaks_identity(reason):
+    original, gap, returned = trace(
+        event(1, box()),
+        event(2, analysis_state=reason),
+        event(3, box()),
+    )
+    assert gap == [
+        {**original[0], "age_ms": 100, "status": "uncertain", "reason": reason}
+    ]
+    assert returned[0]["reason"] == "new_track"
+    assert returned[0]["instance_id"] != original[0]["instance_id"]
+
+
+def test_analysis_state_invalid_input_is_atomic():
+    memory = ObjectMemory(**STREAM)
+    first = memory.update(**event(1, box()))
+    for reason in ("occluded", "skipped", "incomplete", "absent", None):
+        with pytest.raises(ValueError):
+            memory.update(**event(2, box(), analysis_state=reason))
+        assert memory.snapshot(at_ms=100) == first
+    row = memory.update(**event(2, analysis_state="analyzed"))[0]
+    assert (row["status"], row["reason"]) == ("unobserved", "not_detected")
+
+
+def test_skips_advance_clock_without_renewal_or_false_absence():
+    memory = ObjectMemory(**STREAM)
+    assert memory.update(**event(1, analysis_state="skipped")) == []
+    memory.update(**event(2, box()))
+    for seq, ms, reason in [
+        (3, 300, "skipped"),
+        (4, 1201, "stale"),
+        (5, 10200, "expired"),
+    ]:
+        row = memory.update(**event(seq, captured_ms=ms, analysis_state="skipped"))[0]
+        assert row["last_seen_ms"] == 200 and row["reason"] == reason
+        assert row["status"] == ("unknown" if reason == "expired" else "uncertain")
+    assert memory.update(**event(6, captured_ms=10300, analysis_state="skipped")) == []
+
+
+def test_unavailable_analysis_does_not_hide_transport_or_quality_problems():
+    rows = trace(
+        event(1, box()),
+        event(3, analysis_state="skipped"),
+        event(4, analysis_state="occluded", camera_state="lost"),
+        event(5, analysis_state="incomplete", quality="low_light"),
+    )
+    assert [r[0]["reason"] for r in rows[1:]] == [
+        "sequence_gap",
+        "camera_lost",
+        "poor_quality",
+    ]

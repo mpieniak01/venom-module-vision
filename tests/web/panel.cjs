@@ -309,7 +309,10 @@ async function run() {
       if (!origin && req.url().startsWith(base + "/api/vision/v1/observations?")) {
         assert.equal(req.method(),"GET");
         return route.fulfill({json:{observations:[{observation_id:"ob1",decision_id:"d1",object_id:"test-laptop",association_status:"confirmed",
-          catalog_revision:1,created_ms:1800000001000,evidence:{frame_ref:{source_id:"quest",device_id:"disconnected-device",sequence:1}}}]}});
+          catalog_revision:1,created_ms:1800000001000,
+          observed_room:{building_id:"b",level_id:"l",room_id:"salon"},
+          room_context:{name:"Salon",snapshot:{revision:7,bindings:[{map:{map_id:"quest",revision:"r1",sha256:"a".repeat(64)},binding_state:"historical"}]}},
+          evidence:{frame_ref:{source_id:"quest",device_id:"disconnected-device",sequence:1}}}]}});
       }
       if (!origin && req.url() === base + "/api/vision/v1/locations") {
         if (req.method() === "PUT") {
@@ -1665,6 +1668,12 @@ async function run() {
       });
       const objectWorkspace=page.locator("[data-object-workspace]");
       await objectWorkspace.getByRole("button",{name:"Pokaż źródło kamery"}).waitFor();
+      const historySummary=objectWorkspace.getByText("Historia obserwacji",{exact:true});
+      await historySummary.click();
+      await objectWorkspace.getByText("Salon (b/l/salon)",{exact:false}).waitFor();
+      await objectWorkspace.getByText("Powiązania przy potwierdzeniu · r7 (1)").click();
+      await objectWorkspace.getByText("quest · r1 · aaaaaaaaaaaa · powiązanie historyczne").waitFor();
+      await historySummary.click();
       await objectWorkspace.getByRole("button",{name:"Pokaż źródło kamery"}).click();
       await page.waitForURL(/view=live/);
       assert.equal(new URL(page.url()).searchParams.get("object"),"test-laptop");

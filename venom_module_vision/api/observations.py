@@ -14,9 +14,16 @@ from ..object_observations import (
     ObservationError,
     ObservationStore,
     Revoke,
+    RoomContext,
 )
 from ..spatial_map import Identifier
-from . import locations
+from ..room_map_bindings import (
+    BindingReadError,
+    BindingSnapshot,
+    RoomMapBinding,
+    read_bindings,
+)
+from . import locations, room_map_bindings
 from .maps import _allow_mutation, _operator_view
 
 router = APIRouter(prefix="/observations")
@@ -96,6 +103,14 @@ async def manual_link(request: Request, response: Response):
     return await run_in_threadpool(_invoke, lambda: _link(body))
 
 
+def _bindings():
+    try:
+        return read_bindings(room_map_bindings._path())
+    except (OSError, BindingReadError):
+        # A room confirmation remains useful even when its maps are unavailable.
+        return None
+
+
 def _link(body):
     catalog = _catalog()
     if body.observed_room is None:
@@ -106,13 +121,32 @@ def _link(body):
             directory = read_locations(path, catalog.maps)
         except (OSError, ValueError):
             raise OSError("location_catalog_unavailable") from None
-        if not body.observed_room.exists(directory):
+        labels = {
+            (building.id, level.id, room.id): room.name
+            for building in directory.buildings
+            for level in building.levels
+            for room in level.rooms
+        }
+        name = labels.get(body.observed_room.key())
+        if name is None:
             raise ObservationError("unknown_observed_room")
+        snapshot = _bindings()
+        context = None
+        if snapshot is not None:
+            context = RoomContext(
+                name=name,
+                snapshot=BindingSnapshot(
+                    revision=snapshot.revision,
+                    bindings=[
+                        b for b in snapshot.bindings if b.room == body.observed_room
+                    ],
+                ),
+            )
         if not path.exists():
             # Preserve the selected seed room through later map import, just as
             # when the operator creates a room-to-map binding.
             write_locations(path, directory)
-        return buffer.link(body, _store(), catalog)
+        return buffer.link(body, _store(), catalog, context=context)
 
 
 @router.post("/{observation_id}/revoke")
@@ -132,4 +166,25 @@ def history(
     _operator_view(request, response)
     if not 1 <= limit <= 100:
         raise HTTPException(422, "observation_limit_invalid")
-    return _invoke(lambda: {"observations": _store().history(object_id, limit)})
+    return _invoke(lambda: {"observations": _history(object_id, limit)})
+
+
+def _history(object_id, limit):
+    rows = _store().history(object_id, limit)
+    if not any("room_context" in row for row in rows):
+        return rows
+    current = _bindings()
+    active = set(current.bindings) if current is not None else None
+    for row in rows:
+        context = row.get("room_context")
+        if context:
+            for binding in context["snapshot"]["bindings"]:
+                # Match all IDs, revision, digest and zone, never room labels.
+                binding["binding_state"] = (
+                    "unknown"
+                    if active is None
+                    else "unchanged"
+                    if RoomMapBinding.model_validate(binding) in active
+                    else "historical"
+                )
+    return rows

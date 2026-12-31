@@ -24,7 +24,11 @@ export type ObjectProposal = {
   status:"pending"|"accepted"|"rejected";object_id:string|null;
 };
 export type HistoryEvent = {revision:number;action:string;created_ms:number;reason:string|null;object:ObjectRecord};
-export type ObjectObservation = {observation_id:string;decision_id:string;object_id:string;catalog_revision:number;association_status:"confirmed"|"revoked";created_ms:number;observed_room?:{building_id:string;level_id:string;room_id:string}|null;evidence:{frame_ref:FrameRef;raw_label:string|null;category_id:string|null;bbox:[number,number,number,number]}};
+export type ObjectObservation = {
+  room_context?: {name:string;snapshot:{revision:number;bindings:Array<{
+    map:MapRef;zone_id?:string|null;zone_layer_id?:string|null;binding_state:"unchanged"|"historical"|"unknown";
+  }>}}|null;
+  observation_id:string;decision_id:string;object_id:string;catalog_revision:number;association_status:"confirmed"|"revoked";created_ms:number;observed_room?:{building_id:string;level_id:string;room_id:string}|null;evidence:{frame_ref:FrameRef;raw_label:string|null;category_id:string|null;bbox:[number,number,number,number]}};
 export type ObjectSuggestion = {object_id:string;display_name:string;revision:number;category_id:string;category:"compatible"|"conflict"|"unknown";appearance:"unknown";spatial:"unknown";reason:string};
 export const sameMap = (a:MapRef,b:MapRef) => a.map_id===b.map_id && a.revision===b.revision && a.sha256===b.sha256;
 export const mapRef = ({map_id,revision,sha256}:MapRef):MapRef => ({map_id,revision,sha256});

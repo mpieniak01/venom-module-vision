@@ -245,7 +245,25 @@ export function SpatialObjects(props:Readonly<ObjectProps&{lang:Language; prelim
                 <ObjectCardLink id={item.object_id}>{item.display_name}</ObjectCardLink> · {t(item.category==="compatible"?"objectCompatible":item.category==="conflict"?"objectIncompatible":"objectUnknown")}
               </li>)}</ul>{suggestionCursor&&<button disabled={suggestionBusy} onClick={()=>void loadSuggestions(suggestionCursor)}>{t("objectMore")}</button>}</>}
               </>:<p>{t("objectNone")}</p>}
-            {observations.length>0&&<details><summary>{t("objectObservationHistory")}</summary><ul className={styles.objectList}>{observations.map(row=><li key={row.decision_id}>{row.evidence.frame_ref.source_id} · #{row.evidence.frame_ref.sequence} · {new Date(row.created_ms).toLocaleString(lang)} · {t(row.association_status==="confirmed"?"objectConfirmed":"objectRevoked")}</li>)}</ul></details>}
+            {observations.length>0&&<details>
+              <summary>{t("objectObservationHistory")}</summary>
+              <ul className={styles.objectList}>{observations.map(row=>{
+                const context=row.room_context;
+                const room=row.observed_room;
+                return <li key={row.decision_id} style={{overflowWrap:"anywhere"}}>
+                  {row.evidence.frame_ref.source_id} · #{row.evidence.frame_ref.sequence} · {new Date(row.created_ms).toLocaleString(lang)} · r{row.catalog_revision} · {t(row.association_status==="confirmed"?"objectConfirmed":"objectRevoked")}
+                  {room&&<div>{t("memoryObservedRoom")} {context?.name} ({room.building_id}/{room.level_id}/{room.room_id})</div>}
+                  {context&&<details>
+                    <summary>{t("observationMaps")} · r{context.snapshot.revision} ({context.snapshot.bindings.length})</summary>
+                    {context.snapshot.bindings.map(binding=><div key={JSON.stringify(binding)}>
+                      {binding.map.map_id} · {binding.map.revision} · {binding.map.sha256.slice(0,12)}
+                      {binding.zone_layer_id&&" · "+binding.zone_layer_id}{binding.zone_id&&" / "+binding.zone_id}
+                      {" · "}{t(binding.binding_state==="unchanged"?"mapUnchanged":binding.binding_state==="historical"?"mapHistorical":"mapUnknown")}
+                    </div>)}
+                  </details>}
+                </li>;
+              })}</ul>
+            </details>}
             <details><summary>{t("objectHistory")}</summary>
               <label>{t("objectReason")} <input value={reason} maxLength={512} onChange={event=>setReason(event.target.value)}/></label>
               <ol className={styles.objectList}>{history.map(event=><li key={event.revision}>

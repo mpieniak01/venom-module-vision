@@ -1,8 +1,11 @@
 import asyncio
 import json
+import sys
 import time
 from base64 import b64encode
 from contextlib import aclosing
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -984,12 +987,22 @@ def test_quest_stop_tombstones_have_separate_scope_budgets(client, quest, monkey
     ).is_success
 
 
-def test_quest_remote_sensor_grant_and_ack(client, monkeypatch):
+@pytest.fixture
+def quest_policy(monkeypatch):
+    guard = Mock()
+    monkeypatch.setitem(
+        sys.modules,
+        "venom_core.core.module_data_policy",
+        SimpleNamespace(ensure_module_mutation_allowed=guard),
+    )
+    return guard
+
+
+def test_quest_remote_sensor_grant_and_ack(client, monkeypatch, quest_policy):
     from venom_module_vision import quest_control
 
     root = "/api/vision/v1/quest"
     monkeypatch.setattr(routes, "_operator_view", lambda *_: None)
-    monkeypatch.setattr(routes, "_allow_mutation", lambda *_: None)
     clock = [100.0]
     monkeypatch.setattr(quest_control, "monotonic", lambda: clock[0])
     off = {"rgb": False, "depth": False, "pose": False}
@@ -1040,7 +1053,11 @@ def test_quest_remote_sensor_grant_and_ack(client, monkeypatch):
     }
     assert client.post(root + "/environment-observation", json=observation).is_success
     assert live.operator_quest() is not None
+    quest_policy.reset_mock()
+    quest_policy.side_effect = PermissionError
     pending = update(off, 1).json()
+    quest_policy.assert_not_called()
+    quest_policy.side_effect = None
     assert pending["state"] == "stopping" and pending["actual"] == depth
     assert pending["revision"] == 2 and pending["applied_revision"] == 1
     assert live.operator_quest() is None
@@ -1056,6 +1073,14 @@ def test_quest_remote_sensor_grant_and_ack(client, monkeypatch):
     assert stopped["state"] == "idle" and stopped["applied_revision"] == 2
     assert stopped["can_control"]
     assert client.get(root + "/status").json()["control"] == stopped
+    for error, status in ((PermissionError, 403), (OSError, 503), (ImportError, 503)):
+        quest_policy.side_effect = error
+        assert update(depth, 2).status_code == status
+        quest_policy.assert_called_with(
+            module_id="vision", operation_name="quest_sensor_control"
+        )
+        assert client.get(root + "/control").json() == stopped
+    quest_policy.side_effect = None
     assert update(depth, 2).json()["state"] == "starting"
 
     clock[0] += 11
@@ -1071,12 +1096,13 @@ def test_quest_remote_sensor_grant_and_ack(client, monkeypatch):
     assert poll(device_id="new-consent").status_code == 409
 
 
-def test_quest_unconfirmed_stop_expires_even_with_ongoing_polls(client, monkeypatch):
+def test_quest_unconfirmed_stop_expires_even_with_ongoing_polls(
+    client, monkeypatch, quest_policy
+):
     from venom_module_vision import quest_control
 
     root = "/api/vision/v1/quest"
     monkeypatch.setattr(routes, "_operator_view", lambda *_: None)
-    monkeypatch.setattr(routes, "_allow_mutation", lambda *_: None)
     clock = [100.0]
     monkeypatch.setattr(quest_control, "monotonic", lambda: clock[0])
     off = {"rgb": False, "depth": False, "pose": False}

@@ -43,7 +43,7 @@ from ..sources import MAX_BODY, Contract, Id, Packet
 from ..usb_provider import UsbPreviewSupervisor
 from ..usb_provider import provider as usb_provider
 from .locations import router as locations_router
-from .maps import _allow_mutation, _catalog, _operator_view
+from .maps import _catalog, _operator_view
 from .maps import router as maps_router
 from .missions import router as missions_router
 from .objects import router as objects_router
@@ -252,7 +252,13 @@ async def quest_control_update(request: Request, response: Response):
         raise HTTPException(422, "invalid_quest_control") from None
     if item.active():
         try:
-            _allow_mutation("quest_sensor_control")
+            from venom_core.core.module_data_policy import (
+                ensure_module_mutation_allowed,
+            )
+
+            ensure_module_mutation_allowed(
+                module_id="vision", operation_name="quest_sensor_control"
+            )
         except PermissionError:
             raise HTTPException(403, "quest_control_mutation_denied") from None
         except (OSError, ImportError):

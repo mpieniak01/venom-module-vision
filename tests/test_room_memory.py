@@ -38,6 +38,9 @@ def memory(tmp_path, monkeypatch):
     buffer = ObservationBuffer(clock=lambda: clock[0])
     monkeypatch.setattr(objects, "_object_catalog", lambda: catalog)
     monkeypatch.setattr(locations, "_path", lambda: directory)
+    monkeypatch.setattr(
+        observations.room_map_bindings, "_path", lambda: tmp_path / "bindings.json"
+    )
     monkeypatch.setattr(observations, "_store", lambda: store)
     monkeypatch.setattr(observations, "buffer", buffer)
     return SimpleNamespace(
@@ -357,3 +360,125 @@ def test_first_manual_room_confirmation_pins_seed_directory(memory):
     put(memory.catalog.maps, revision="r2", room="bed")
     assert locations.read_locations(memory.directory, memory.catalog.maps) == saved
     assert read_memory()[0]["last_seen_room"] == "living"
+
+
+def test_room_context_is_pinned_to_decision_and_scoped_by_id(memory, monkeypatch):
+    from venom_module_vision.room_map_bindings import BindingSnapshot, RoomMapBinding
+
+    rooms = _room_refs(memory)
+    item = create(memory.catalog)
+    path = observations.room_map_bindings._path()
+    first = put(memory.catalog.maps).reference()
+    other = put(memory.catalog.maps, revision="r2").reference()
+
+    def save(revision, selected):
+        snapshot = BindingSnapshot(
+            revision=revision,
+            bindings=[
+                RoomMapBinding(room=rooms["living"], map=selected),
+                RoomMapBinding(
+                    room=rooms["bed"], map=other if selected == first else first
+                ),
+            ],
+        )
+        path.write_text(snapshot.model_dump_json())
+
+    save(1, first)
+    request = _located(memory, item, 1, rooms["living"])
+    decision = observations._link(request)
+
+    def context():
+        return observations._history(item.object_id, 10)[0]["room_context"]
+
+    app = FastAPI()
+    app.include_router(observations.router)
+    monkeypatch.setattr(maps, "_require_access", lambda *_: None)
+    with TestClient(app) as client:
+        response = client.get("/observations", params={"object_id": item.object_id})
+        assert response.status_code == 200
+        original = response.json()["observations"][0]["room_context"]
+    assert original == context()
+    assert original["name"] == "Salon"
+    (binding,) = original["snapshot"]["bindings"]
+    assert binding["binding_state"] == "unchanged"
+    assert binding["map"] == first.model_dump()
+    save(2, other)
+    assert observations._link(request) == decision
+    memory.directory.write_text(memory.directory.read_text().replace("Salon", "Pokój"))
+    old = context()
+    assert old["name"] == "Salon" and old["snapshot"]["revision"] == 1
+    assert old["snapshot"]["bindings"][0]["binding_state"] == "historical"
+    assert read_memory()[0]["last_seen_room"] == "Pokój"
+    path.write_text("{")
+    assert context()["snapshot"]["bindings"][0]["binding_state"] == "unknown"
+    memory.buffer.revoke(
+        decision["observation_id"], decision["decision_id"], memory.store
+    )
+    observations._link(_located(memory, item, 2, rooms["living"]))
+    assert "room_context" not in observations._history(item.object_id, 10)[0]
+
+
+@pytest.mark.parametrize("captured_ms", [100.0, 100.125])
+def test_host_chat_follows_real_confirmations_and_reopen(
+    memory, monkeypatch, captured_ms
+):
+    import asyncio
+
+    host = pytest.importorskip("venom_core.services.conversation_providers")
+    from venom_module_vision.object_contracts import CreateObject
+
+    rooms = _room_refs(memory)
+    item = memory.catalog.create(
+        CreateObject(
+            category_id="computer",
+            display_name="Laptop",
+            idempotency_key="demo",
+            room_id="living",
+        )
+    )
+
+    def ask():
+        turn = host.create_conversation_context(
+            "chat", conversation_id="local", operator_access=True, direct=True
+        )
+        return asyncio.run(create_provider(None).handle("Gdzie jest laptop?", turn))
+
+    assert "Brak potwierdzonej" in ask()
+    sample = packet(1).model_copy(update={"captured_ms": captured_ms})
+    result = frame(sample, "new_track")
+    memory.buffer.receive(sample, result, "epoch", lambda: memory.catalog)
+    link = ManualLink(
+        frame_ref=result["frame_ref"],
+        object_id=item.object_id,
+        track_id=1,
+        observed_room=rooms["living"],
+    )
+    first = observations._link(link)
+    assert read_memory()[0]["captured_ms"] == captured_ms
+    confirmed = ask()
+    assert "(Salon)" in confirmed and "Czas ujęcia nie jest potwierdzony" in confirmed
+    second = observations._link(_located(memory, item, 2, rooms["bed"], "usb"))
+    assert "sprzeczne" in ask()
+    memory.buffer.revoke(second["observation_id"], second["decision_id"], memory.store)
+    assert ask() == confirmed
+    store = ObservationStore(memory.store.path)
+    monkeypatch.setattr(observations, "_store", lambda: store)
+    monkeypatch.setattr(observations, "buffer", ObservationBuffer())
+    assert ask() == confirmed
+    observations.buffer.revoke(first["observation_id"], first["decision_id"], store)
+    assert "Brak potwierdzonej" in ask()
+
+
+def test_foreign_binding_rolls_back_confirmation(memory):
+    from venom_module_vision.object_observations import ObservationError, RoomContext
+    from venom_module_vision.room_map_bindings import BindingSnapshot, RoomMapBinding
+
+    rooms = _room_refs(memory)
+    item = create(memory.catalog)
+    wrong = RoomMapBinding(room=rooms["bed"], map=put(memory.catalog.maps).reference())
+    context = RoomContext(name="Salon", snapshot=BindingSnapshot(bindings=[wrong]))
+    request = _located(memory, item, 1, rooms["living"])
+    with pytest.raises(ObservationError, match="observation_room_conflict"):
+        memory.buffer.link(request, memory.store, memory.catalog, context=context)
+    assert observations._history(item.object_id, 10) == []
+    assert observations._link(request)["association_status"] == "confirmed"
