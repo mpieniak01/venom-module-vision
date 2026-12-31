@@ -1,6 +1,7 @@
 import json
 from hashlib import sha256
 from math import sqrt
+from pathlib import Path
 
 import pytest
 from test_spatial_observation import fixture, map_data
@@ -137,3 +138,23 @@ def test_pending_geometry_only_keeps_status(tmp_path):
     assert not (output / "prediction.jsonl").exists()
     assert catalog.get(record.document.map_id, record.document.revision) == record
     assert catalog.active() is None
+
+
+def test_failed_export_rolls_back_and_allows_retry(tmp_path, monkeypatch):
+    request, catalog = setup_export(tmp_path)
+    output = tmp_path / "bundle"
+    original_open = Path.open
+
+    def fail_provenance(path, mode="r", *args, **kwargs):
+        if path == output / "provenance.json" and mode == "xb":
+            assert (output / "map.json").exists()
+            raise OSError("disk full")
+        return original_open(path, mode, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", fail_provenance)
+        with pytest.raises(OSError, match="disk full"):
+            export(request, catalog, output)
+    assert not output.exists()
+    export(request, catalog, output)
+    assert (output / "provenance.json").is_file()

@@ -2,6 +2,7 @@
 
 import argparse
 import sys
+from contextlib import ExitStack
 from hashlib import sha256
 from math import sqrt
 from pathlib import Path
@@ -190,10 +191,15 @@ def export(request: ExportRequest, catalog: MapCatalog, output: Path) -> None:
             projection=sample.projection.model_dump(mode="json"),
         )
     artifacts["provenance.json"] = canonical_json(provenance)
-    output.mkdir(mode=0o700)
-    for name, data in artifacts.items():
-        with (output / name).open("xb") as stream:
-            stream.write(data)
+    with ExitStack() as rollback:
+        output.mkdir(mode=0o700)
+        rollback.callback(output.rmdir)
+        for name, data in artifacts.items():
+            path = output / name
+            with path.open("xb") as stream:
+                rollback.callback(path.unlink, missing_ok=True)
+                stream.write(data)
+        rollback.pop_all()
 
 
 def main(argv: list[str] | None = None) -> int:
