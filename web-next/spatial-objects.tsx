@@ -7,6 +7,7 @@ import { boxEdges,geometryPoints,mapRef,refKey,sameMap,endpoint,readOptions,type
 import { useObjectEditor,type Draft,type ObjectProps } from "./spatial-objects-state";
 import styles from "./vision.module.css";
 import { LocationFields } from "./spatial-locations";
+import { ObjectMemory } from "./object-memory";
 
 function markerFor(id:string,label:string,geometry:Geometry,map:MapRecord,selected=false):EditorMarker|null {
   const layer=geometry.kind==="mesh_reference"?map.document.layers.find(layer=>layer.layer_id===geometry.layer_id):undefined;
@@ -192,6 +193,8 @@ export function SpatialObjects(props:Readonly<ObjectProps&{lang:Language}>) {
           <button onClick={()=>setSelectedProposal(undefined)}>{t("objectCancel")}</button></>:
         <>
           <h3>{active?active.display_id:t("objectNew")}</h3>
+          {active?.state==="active"&&<ObjectMemory key={[active.object_id,active.revision,observations[0]?.decision_id].join("/")}
+            id={active.object_id} t={t} request={props.request}/>}
           <fieldset disabled={pending||active?.state==="merged"} className={styles.objectForm}>
             <label>{t("objectName")} <input ref={nameInput} value={draft.display_name} maxLength={128} onChange={event=>edit({...draft,display_name:event.target.value})}/></label>
             <label>{t("objectCategory")} <select value={draft.category_id} onChange={event=>edit({...draft,category_id:event.target.value})}>
@@ -229,7 +232,7 @@ export function SpatialObjects(props:Readonly<ObjectProps&{lang:Language}>) {
           <button disabled={pending||!canSave||(!dirty&&Boolean(active))} onClick={save}>{t("objectSave")}</button>
           {active&&<>
             <h4>{t("objectObservation")}</h4>
-            {lastObservation?<><p>{observationSource} · {lastObservation.evidence.frame_ref.device_id} · #{lastObservation.evidence.frame_ref.sequence}</p>
+            {lastObservation?<>
               {observationSource&&onCamera&&<button onClick={()=>onCamera(observationSource,lastObservation.evidence.frame_ref.device_id)}>{t("objectViewCamera")}</button>}
               <button disabled={pending} onClick={()=>{if(window.confirm(t("objectRevoke")))revokeObservation(lastObservation);}}>{t("objectRevoke")}</button>
               <button disabled={suggestionBusy} onClick={()=>void loadSuggestions()}>{t("objectSuggestions")}</button>

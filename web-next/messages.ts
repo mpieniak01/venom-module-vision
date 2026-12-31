@@ -1,6 +1,13 @@
 export type Language = "pl" | "en" | "de";
 
 const messages = {
+  memoryAssigned: ["W katalogu", "Catalogue", "Im Katalog"],
+  memoryNoRoom: ["bez pokoju", "no room", "ohne Raum"],
+  memoryConfirmed: ["Potwierdzono na obrazie", "Confirmed in image", "Im Bild bestätigt"],
+  memoryEntry: ["Zapis w katalogu", "Catalogue entry", "Katalogeintrag"],
+  memoryNoView: ["Brak potwierdzenia na obrazie", "No confirmed image", "Kein bestätigtes Bild"],
+  memoryConflict: ["Po potwierdzeniu zmieniono miejsce lub kategorię. Sprawdź wpis.", "Placement or category changed after confirmation. Check the entry.", "Ort oder Kategorie nach Bestätigung geändert. Eintrag prüfen."],
+  memoryUnavailable: ["Pamięć obiektu niedostępna", "Object memory unavailable", "Objektspeicher nicht verfügbar"],
   objectFrameRoi: ["Wybierz wykrycie lub przeciągnij prostokąt na zatrzymanej klatce.", "Choose a detection or drag a rectangle on the frozen frame.", "Erkennung wählen oder Rechteck auf dem Standbild ziehen."],
   objectDetection: ["Wykrycie", "Detection", "Erkennung"],
   objectManualRoi: ["Ręczny obszar w pikselach", "Manual pixel region", "Manueller Pixelbereich"],

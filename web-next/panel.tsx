@@ -1,6 +1,7 @@
 "use client";
 
 import { UsbCamera, useUsbPreview } from "./usb-camera";
+import { ObjectMemory } from "./object-memory";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
@@ -403,6 +404,9 @@ function ObjectBrowser({ frame, t, request }: Readonly<{ frame?: Frame; t: Trans
           <li key={"empty-" + index} aria-hidden="true" />
         ))}
       </ul>
+      {snapshot && visible.map(item => item.association_status === "confirmed" && item.catalog_object_id
+        ? <ObjectMemory key={item.track_id + "/" + item.catalog_object_id} id={item.catalog_object_id} request={request} t={t} />
+        : null)}
       <ManualObjectLink frame={frame} t={t} request={request} />
       <div className={styles.objectPagination}>
         <button type="button" disabled={currentPage === 0} onClick={() => changePage(currentPage - 1)}>{t("previousPage")}</button>

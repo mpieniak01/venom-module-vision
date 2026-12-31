@@ -253,6 +253,18 @@ def candidate_suggestions(request: Request, response: Response):
     return _call(lambda: suggestions(_object_catalog(), _store(), **values))
 
 
+@router.get("/{object_id}/memory")
+def object_memory(object_id: str, request: Request, response: Response):
+    from ..room_memory import read_memory
+
+    _operator_only(request, response)
+    _query(request, set())
+    items = _call(lambda: read_memory(object_id=object_id))
+    if not items:
+        raise HTTPException(404, "object_not_found", headers=_NO_STORE)
+    return items[0]
+
+
 @router.get("/{object_id}")
 def get_object(object_id: str, request: Request, response: Response):
     _operator_only(request, response)
