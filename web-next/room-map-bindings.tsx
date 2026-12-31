@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, type Transport } from "./stream";
 import type { Translate } from "./messages";
 import type { MapRecord, Summary } from "./spatial-maps";
@@ -35,33 +35,57 @@ function zones(record: MapRecord, t: Translate): Zone[] {
 export function useRoomMapBindings(request: Transport["request"], enabled: boolean) {
   const [result, setResult] = useState<{request: Transport["request"]; data?: Snapshot}>();
   const [attempt, setAttempt] = useState(0);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<"conflict" | "failed">();
+  const [pending, setPending] = useState<Transport["request"]>();
+  const [failure, setFailure] = useState<{request: Transport["request"]; reason: "conflict" | "failed"}>();
+  const requestRef = useRef(request);
+  requestRef.current = request;
+  const mutation = useRef<{request: Transport["request"]} | undefined>(undefined);
+  const reading = useRef<AbortController | undefined>(undefined);
   const current = result?.request === request ? result : undefined;
   const snapshot = current?.data;
+  const busy = pending === request;
+  const error = failure?.request === request ? failure.reason : undefined;
   useEffect(() => {
     if (!enabled) return;
     const controller = new AbortController();
+    reading.current = controller;
     request<Snapshot>(path, {cache: "no-store", signal: controller.signal})
-      .then(data => {if (!controller.signal.aborted) setResult({request, data});})
+      .then(data => {
+        if (controller.signal.aborted) return;
+        setResult(previous => previous?.request === request && previous.data &&
+          previous.data.revision > data.revision ? previous : {request, data});
+      })
       .catch(() => {if (!controller.signal.aborted) setResult({request});});
     return () => controller.abort();
   }, [request, attempt, enabled]);
   function reload() {
     setResult(undefined);
-    setError(undefined);
+    setFailure(undefined);
     setAttempt(value => value + 1);
   }
   async function save(bindings: Binding[]) {
-    if (!snapshot || busy || error) return;
-    setBusy(true);
+    if (!snapshot || busy || error || mutation.current?.request === request) return;
+    reading.current?.abort();
+    const operation = {request};
+    mutation.current = operation;
+    setPending(() => request);
     try {
       const data = await request<Snapshot>(path, {method: "PUT", headers: {"Content-Type": "application/json"},
         body: JSON.stringify({expected_revision: snapshot.revision, bindings}), signal: AbortSignal.timeout(10000)});
-      setResult({request, data});
+      if (requestRef.current === request && mutation.current === operation) {
+        setResult(previous => previous?.request === request && previous.data &&
+          previous.data.revision > data.revision ? previous : {request, data});
+      }
     } catch (error) {
-      setError(typeof error === "object" && error !== null && "status" in error && error.status === 409 ? "conflict" : "failed");
-    } finally {setBusy(false);}
+      if (requestRef.current === request && mutation.current === operation) {
+        setFailure({request, reason: typeof error === "object" && error !== null && "status" in error && error.status === 409 ? "conflict" : "failed"});
+      }
+    } finally {
+      if (mutation.current === operation) {
+        mutation.current = undefined;
+        setPending(undefined);
+      }
+    }
   }
   return {snapshot, failed: current !== undefined && !snapshot, error, busy, reload, save};
 }
@@ -76,7 +100,7 @@ export function RoomMapContext({room, onRoom, filter, setFilter, state, t}: Read
     <div className={styles.scanActions}>
       <LocationFields value={room} onChange={onRoom} t={t} autoDefault disabled={state.busy}/>
       <label><input type="checkbox" checked={filter} onChange={event => setFilter(event.target.checked)}
-        disabled={!state.snapshot || !room.room || state.busy}/>{t("mapRoomOnly")}</label>
+        disabled={state.busy || (!filter && (!state.snapshot || !room.room))}/>{t("mapRoomOnly")}</label>
     </div>
     {(state.error || state.failed) && <p role="alert">{t(state.error === "conflict" ? "mapBindingConflict" : "mapBindingFailed")}
       {" "}<button onClick={state.reload}>{t("retry")}</button></p>}
