@@ -320,3 +320,36 @@ an explicit abstention or a separately declared fallback policy. No annotations,
 identity labels or calibration results enter the estimator. No images or
 masks are written to disk by this module, and the live decision policy,
 service, camera and robot settings are unaffected.
+
+### One W1 / F1 / F2 recording
+
+For a continuous offline recording, use
+`venom_module_vision.episode_export.export_episode`. Supply the frozen request
+and both native streams (Rider and Loona or Xiaomi), their calibrations, the
+same displayed host clock, separate per-camera candidate providers, the
+enrolled appearance reference and model revision. Store the last observed W1
+row and the W1 loss in `MemoryEvent` envelopes with the tracker frame sequence,
+capture time and separately recorded host receipt time. The envelope's row can
+be obtained with `MemoryRow.from_memory` from the tracker update. Use
+`missing=None` only for a camera-unavailable event with no loss row.
+
+Include the exact Rider native sighting in the recording and, for loss on a
+new frame, the immediately following native Rider frame. Their session,
+sequence, tracker profile and Pi capture timestamp must match the W1 envelopes. The native
+epoch and tracker-memory epoch describe different lifetimes; both are retained.
+The replay-derived sighting must place the same track in a qualified zone and
+provide a verified optical interval. Its upper bound initializes the F2 host
+sighting time. Loss on a frame requires a qualified optical interval on that
+frame too. The subsequent observations keep their own capture or publication
+clock; absent partner clock evidence leaves exposure unknown. Duplicate images,
+stream resets, changed bindings and out-of-window observations fail the
+recording. An optional cancellation timestamp preserves the decision window.
+
+The returned object contains the F2 `trial` metadata and the pre-loss
+observations and memory envelopes for audit. Serialize the trial as one JSONL
+line for F2; retain the rest as private provenance. The frame budget covers
+observations other than the two bound W1 frames. Supply physical identity
+labels separately to the evaluator. This function performs no device access
+or persistence and neither includes image bytes nor accepts evaluation truth.
+A fixture recording qualifies the export path only; physical measurements
+require independently annotated episodes.
