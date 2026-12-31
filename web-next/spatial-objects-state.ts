@@ -5,7 +5,7 @@ import { type MapHit } from "./spatial-geometry";
 import { validRecord, type MapRecord, type Summary } from "./spatial-maps";
 import { api, type Transport } from "./stream";
 import { endpoint,mapRef,mutationOptions,objectUrl,readOptions,refKey,sameMap,
-  type Category,type Geometry,type HistoryEvent,type ObjectObservation,type ObjectProposal,type ObjectRecord,type PlacementInput } from "./spatial-objects-contract";
+  type Category,type Geometry,type HistoryEvent,type MapRef,type ObjectObservation,type ObjectProposal,type ObjectRecord,type PlacementInput } from "./spatial-objects-contract";
 
 export type Draft = Pick<ObjectRecord,"display_name"|"category_id"|"room_id"|"building_id"|"level_id"|"mobility"|"aliases"> & {placement:PlacementInput|null};
 const blank = (map?:Pick<Summary,"building"|"level"|"room">):Draft => ({
@@ -23,11 +23,11 @@ const encode=encodeURIComponent;
 export const query=(params:Record<string,string>)=>"?" + new URLSearchParams(params).toString();
 
 export type ObjectProps = Transport & {
-  maps: Summary[]; selectedMap?: Summary; initialObject?: string; t:Translate;
-  onDirty:(dirty:boolean)=>void; onCamera?:(source:string,device?:string)=>void;
+  maps: Summary[]; selectedMap?: Summary; initialObject?: string; initialRoom?: string; onMapChange?: (map?: Summary, objectId?: string) => void; t:Translate;
+  onDirty:(dirty:boolean)=>void; onCamera?:(source:string,device:string | undefined,id:string,map?:MapRef)=>void;
 };
 
-export function useObjectEditor({request,uuid,maps,selectedMap,initialObject,t,onDirty}:ObjectProps) {
+export function useObjectEditor({request,uuid,maps,selectedMap,initialObject,t,onDirty,onMapChange}:ObjectProps) {
   const [mapSelection,setMapSelection]=useState(selectedMap?refKey(selectedMap):"");
   const mapSummary=maps.find(item=>refKey(item)===mapSelection);
   const [map,setMap]=useState<MapRecord>();
@@ -96,19 +96,19 @@ export function useObjectEditor({request,uuid,maps,selectedMap,initialObject,t,o
   }
   function open(record?:ObjectRecord) {
     if(!mayDiscard())return false;
-    initialLoaded.current=initialObject;
+    initialLoaded.current=onMapChange?record?.object_id:initialObject;
     setActive(record);
     const value=record?editable(record):blank(currentMap?.document ?? mapSummary);
     setDraft(value);setBase(value);setUndo([]);setRedo([]);setError(undefined);setHits([]);setSelectedHit(undefined);setHistoryMarker(null);
     setMode(null);
-    if(record?.current_placement){
-      const match=maps.find(item=>sameMap(item,record.current_placement!.map));
-      if(match)setMapSelection(refKey(match));
-    }
+    const match=record?.current_placement&&maps.find(item=>sameMap(item,record.current_placement!.map));
+    if(match)setMapSelection(refKey(match));
+    onMapChange?.(match||mapSummary,record?.object_id);
     return true;
   }
   function chooseMap(value:string) {
     if(!mayDiscard())return false;
+    onMapChange?.(maps.find(item=>refKey(item)===value),activeId);
     setMapSelection(value);setHits([]);setSelectedHit(undefined);setHistoryMarker(null);setMapFailed(false);
     restoreDraft();
     if (!active) {

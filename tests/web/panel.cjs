@@ -252,7 +252,7 @@ async function run() {
     const nativeFrame = { id: "native-grid", unit: "cell", handedness: "unknown", axes: ["image_right", "image_down", "normal"] };
     const metricFrame = { id: "quest-local", unit: "m", handedness: "right", axes: ["right", "up", "back"] };
     const localGrid = { kind: "grid", layer_id: "vacuum-grid", source_id: "h40", source_revision: "s1",
-      frame_id: nativeFrame.id, status: "pending", width: 2, height: 2, origin: null, step: null, cells: [-1, 0, 1, -1], raw_cells_base64: "AAH/AA==", legend: {"255": "vendor-code"} };
+      frame_id: nativeFrame.id, status: "pending", width: 2, height: 2, origin: null, step: null, cells: [-1, 0, 1, -1], raw_cells_base64: "AAH/AA==", legend: {"255": "vendor-code"}, metadata: {adapter: "xiaomi.h40", rooms: [{id:"z1",name:"Strefa dzienna"}]} };
     const baseLayer = { source_id: "quest", source_revision: "s2", frame_id: metricFrame.id, status: "validated" };
     const mapRecords = [
       { sha256: "a".repeat(64), document: { schema_version: 1, map_id: "vacuum", revision: "r1",
@@ -277,8 +277,40 @@ async function run() {
       {id: "home", name: "Dom", levels: [{id: "ground", name: "Parter", rooms: []}]},
       {id: "building-1", name: "Budynek 1", levels: [{id: "level-1", name: "Poziom 1", rooms: [{id: "salon", name: "Salon"}]}]},
     ]};
+    let roomBindings = {revision: 0, bindings: []};
+    let bindingConflict = false;
     await page.route("**/*", async (route) => {
       const req = route.request();
+      if (!origin && req.url() === base + "/api/vision/v1/room-map-bindings") {
+        if (req.method() === "PUT") {
+          const change = req.postDataJSON();
+          if (bindingConflict) { bindingConflict = false; return route.fulfill({status: 409}); }
+          assert.equal(change.expected_revision, roomBindings.revision);
+          roomBindings = {revision: roomBindings.revision + 1, bindings: change.bindings};
+        }
+        return route.fulfill({json: roomBindings});
+      }
+      if (!origin && req.url().startsWith(base + "/api/vision/v1/objects")) {
+        const path = new URL(req.url()).pathname.split("/api/vision/v1")[1];
+        const record = {object_id:"test-laptop",display_id:"OBJ-01",display_name:"Laptop służbowy",category_id:"unknown",aliases:[],
+          building_id:null,level_id:null,room_id:null,mobility:"movable",state:"active",revision:1,created_ms:123,updated_ms:123,merged_into:null,current_placement:null};
+        if (path === "/objects/categories") return route.fulfill({json:{categories:[{category_id:"unknown",labels:{pl:"Nieznany",en:"Unknown",de:"Unbekannt"},status:"active"}]}});
+        if (path === "/objects") return route.fulfill({json:{objects:[record],next_cursor:null}});
+        if (path === "/objects/test-laptop") return route.fulfill({json:record});
+        if (path === "/objects/test-laptop/history") return route.fulfill({json:{events:[],next_cursor:null}});
+        if (path === "/objects/test-laptop/memory") return route.fulfill({json:{
+          memory_version:2, object_id:"test-laptop",name:"Laptop służbowy",assigned_room:"Salon",last_seen_room:"Salon",
+          updated_at:123,confirmed_at:1800000001000,last_seen_at:1800000001000,captured_ms:123,capture_clock:"session_relative",
+          source_id:"quest",source_name:"Meta Quest 3",status:"confirmed",observed_at:null
+        }});
+        if (path === "/objects/proposals") return route.fulfill({json:{proposals:[],next_cursor:null}});
+        throw Error("Unexpected object request "+path);
+      }
+      if (!origin && req.url().startsWith(base + "/api/vision/v1/observations?")) {
+        assert.equal(req.method(),"GET");
+        return route.fulfill({json:{observations:[{observation_id:"ob1",decision_id:"d1",object_id:"test-laptop",association_status:"confirmed",
+          catalog_revision:1,created_ms:1800000001000,evidence:{frame_ref:{source_id:"quest",device_id:"disconnected-device",sequence:1}}}]}});
+      }
       if (!origin && req.url() === base + "/api/vision/v1/locations") {
         if (req.method() === "PUT") {
           const change = req.postDataJSON();
@@ -1181,10 +1213,36 @@ async function run() {
       assert.deepEqual(await page.getByLabel("Identyfikator").locator("option").allTextContents(), [
         "Odkurzacz H40 · vacuum", "Meta Quest 3 · WebXR · room", "USB · usb-room",
       ]);
+      await page.getByLabel("Budynek", {exact: true}).selectOption("building-1");
+      await page.getByLabel("Kondygnacja", {exact: true}).selectOption("level-1");
+      await page.getByLabel("Pomieszczenie", {exact: true}).selectOption("salon");
+      await page.getByLabel("Obszar skanu").selectOption({label: "Strefa dzienna"});
+      bindingConflict = true;
+      await click("Przypisz do pokoju");
+      await page.getByText("Przypisania zmieniły się.", {exact: false}).waitFor();
+      await click("Ponów");
+      await click("Przypisz do pokoju");
+      await page.getByText("Strefa dzienna · Budynek 1 / Poziom 1 / Salon główny").waitFor();
+      assert.deepEqual(roomBindings.bindings[0], {map:mapRef(mapRecords[0]),
+        room:{building_id:"building-1",level_id:"level-1",room_id:"salon"}, zone_layer_id:"vacuum-grid",zone_id:"z1"});
+      await page.getByLabel("Tylko skany przypisane do pokoju").check();
+      assert.equal(await page.getByLabel("Identyfikator").locator("option").count(), 1);
+      await page.getByLabel("Pomieszczenie", {exact: true}).selectOption("");
+      await page.getByText("Brak skanów przypisanych do wybranego pokoju.").waitFor();
+      await page.getByLabel("Tylko skany przypisane do pokoju").uncheck();
+      await page.getByLabel("Pomieszczenie", {exact: true}).selectOption("salon");
+      await click("Usuń przypisanie");
+      await page.getByText("Brak przypisania do pokoju").waitFor();
+      assert.equal(roomBindings.bindings.length, 0);
       await page.getByText("Brak kompletnego przeliczenia indeksów", { exact: false }).waitFor();
       assert.equal(await page.locator("[data-map-bounds]").textContent(), "kolumna [0 … 2] · wiersz [0 … 2]");
       await page.getByText("oczekuje na kwalifikację", { exact: true }).first().waitFor();
       await page.getByLabel("Identyfikator").selectOption({ value: JSON.stringify(["room", "r2"]) });
+      await page.locator("canvas[data-map-kind=polygon]").waitFor();
+      await page.getByText("Materiał testowy").waitFor();
+      await page.goBack();
+      await page.locator("canvas[data-map-kind=grid]").waitFor();
+      await page.goForward();
       await page.locator("canvas[data-map-kind=polygon]").waitFor();
       await page.getByLabel("Rzut 2D").selectOption({ label: "right / back" });
       assert.equal(await page.locator("[data-map-bounds]").textContent(), "right [-1 … 1] · back [-2 … 2]");
@@ -1577,6 +1635,47 @@ async function run() {
       const riderPreview = await riderCard.locator("[data-preview-viewport]").boundingBox();
       assert(Math.abs(xiaomiPreview.y - riderPreview.y) < 0.6, "robot controls must not offset previews on the same row");
       console.log("Robot camera control layout OK: aligned previews and controls below standard actions");
+      await page.evaluate(()=>{
+        const url=new URL(location.href);
+        url.searchParams.set("object","test-laptop");
+        url.searchParams.set("view","objects");
+        history.pushState(null,"",url);
+        window.dispatchEvent(new Event("vision-route"));
+        window.samePanelDocument = true;
+      });
+      const objectWorkspace=page.locator("[data-object-workspace]");
+      await objectWorkspace.getByRole("button",{name:"Pokaż źródło kamery"}).waitFor();
+      await objectWorkspace.getByRole("button",{name:"Pokaż źródło kamery"}).click();
+      await page.waitForURL(/view=live/);
+      assert.equal(new URL(page.url()).searchParams.get("object"),"test-laptop");
+      await page.locator("[data-object-memory]:visible").getByText("Miejsce ujęcia: Salon").waitFor();
+      await page.getByRole("link",{name:"Zobacz na mapie",exact:true}).click();
+      await objectWorkspace.getByRole("button",{name:"Pokaż źródło kamery"}).waitFor();
+      assert.equal(await page.evaluate(()=>window.samePanelDocument),true,"returning to object must stay in the same document");
+      await page.goBack();
+      await page.waitForURL(/view=live/);
+      await page.locator("[data-object-memory]:visible").getByText("Miejsce ujęcia: Salon").waitFor();
+      await page.goBack();
+      await objectWorkspace.getByRole("button",{name:"Pokaż źródło kamery"}).waitFor();
+      assert.equal(await objectWorkspace.locator("[data-catalog-object=test-laptop]").getAttribute("aria-pressed"),"true");
+      await page.getByRole("button",{name:"Na żywo",exact:true}).click();
+      assert.equal(new URL(page.url()).searchParams.get("view"),"live");
+      assert.equal(new URL(page.url()).searchParams.has("object"),false);
+      await page.goBack();
+      await objectWorkspace.getByRole("button",{name:"Pokaż źródło kamery"}).waitFor();
+      await page.goForward();
+      await page.getByRole("button",{name:"Na żywo",exact:true}).waitFor();
+      assert.equal(await page.getByRole("button",{name:"Na żywo",exact:true}).getAttribute("aria-pressed"),"true");
+      await page.getByRole("button",{name:"Mapy",exact:true}).click();
+      await objectWorkspace.getByRole("button",{name:"Pokaż źródło kamery"}).waitFor();
+      assert.equal(new URL(page.url()).searchParams.get("object"),"test-laptop");
+      await objectWorkspace.getByRole("button",{name:"Dodaj obiekt"}).click();
+      assert.equal(new URL(page.url()).searchParams.has("object"),false);
+      await page.goBack();
+      await objectWorkspace.getByRole("button",{name:"Pokaż źródło kamery"}).waitFor();
+      assert.equal(new URL(page.url()).searchParams.get("object"),"test-laptop");
+      console.log("Object and camera navigation OK: same object, unavailable source, link, Back/Forward, same document");
+
     }
     if (origin) {
       const code = "f".repeat(32);
@@ -1641,7 +1740,7 @@ async function run() {
     await page.getByRole("checkbox").uncheck();
     await source("xiaomi");
     await page.locator("[data-camera=xiaomi] img").waitFor();
-    await page.locator("input[type=file]").setInputFiles({
+    await page.locator('input[type=file][accept^="image/jpeg"]').setInputFiles({
       name: "test.png",
       mimeType: "image/png",
       buffer: Buffer.from(img.split(",")[1], "base64"),
@@ -1672,7 +1771,7 @@ async function run() {
           "1",
           path,
         ]);
-        await page.locator("input[type=file]").setInputFiles(path);
+        await page.locator('input[type=file][accept^="image/jpeg"]').setInputFiles(path);
         await page.getByText("Koniec nagrania").waitFor();
         const samples = requests.filter(
           (r) => r.session_id === requests.at(-1).session_id,
@@ -1690,7 +1789,7 @@ async function run() {
       }
     }
     fail = true;
-    await page.locator("select:not([data-profile])").selectOption("hog");
+    await page.locator("select:not([data-profile]):visible").selectOption("hog");
     await page.getByRole("alert").waitFor();
     fail = false;
     await click("Ponów");
