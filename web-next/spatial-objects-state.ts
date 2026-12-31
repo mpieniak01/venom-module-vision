@@ -5,7 +5,7 @@ import { type MapHit } from "./spatial-geometry";
 import { validRecord, type MapRecord, type Summary } from "./spatial-maps";
 import { api, type Transport } from "./stream";
 import { endpoint,mapRef,mutationOptions,objectUrl,readOptions,refKey,sameMap,
-  type Category,type Geometry,type HistoryEvent,type ObjectObservation,type ObjectProposal,type ObjectRecord,type PlacementInput } from "./spatial-objects-contract";
+  type Category,type Geometry,type HistoryEvent,type MapRef,type ObjectObservation,type ObjectProposal,type ObjectRecord,type PlacementInput } from "./spatial-objects-contract";
 
 export type Draft = Pick<ObjectRecord,"display_name"|"category_id"|"room_id"|"building_id"|"level_id"|"mobility"|"aliases"> & {placement:PlacementInput|null};
 const blank = (map?:Pick<Summary,"building"|"level"|"room">):Draft => ({
@@ -24,7 +24,7 @@ export const query=(params:Record<string,string>)=>"?" + new URLSearchParams(par
 
 export type ObjectProps = Transport & {
   maps: Summary[]; selectedMap?: Summary; initialObject?: string; initialRoom?: string; onMapChange?: (map?: Summary) => void; t:Translate;
-  onDirty:(dirty:boolean)=>void; onCamera?:(source:string,device?:string)=>void;
+  onDirty:(dirty:boolean)=>void; onCamera?:(source:string,device:string | undefined,id:string,map?:MapRef)=>void;
 };
 
 export function useObjectEditor({request,uuid,maps,selectedMap,initialObject,t,onDirty,onMapChange}:ObjectProps) {

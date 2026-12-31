@@ -46,7 +46,7 @@ import { QuestSensorControls } from "./quest-control";
 import { RobotCameraControls } from "./robot-camera-control";
 import { NativeImage, useNativeCameras, type NativeCamera, type PreviewState } from "./native-cameras";
 import styles from "./vision.module.css";
-import { CatalogNames, ObjectName, ManualObjectLink } from "./object-presentation";
+import { CatalogNames, ObjectName, ManualObjectLink, ObjectCardLink } from "./object-presentation";
 import { SpatialMaps } from "./spatial-maps";
 import { ActiveReplayPreview } from "./active-replay-preview";
 
@@ -405,7 +405,7 @@ function ObjectBrowser({ frame, t, request }: Readonly<{ frame?: Frame; t: Trans
         ))}
       </ul>
       {snapshot && visible.map(item => item.association_status === "confirmed" && item.catalog_object_id
-        ? <ObjectMemory key={item.track_id + "/" + item.catalog_object_id} id={item.catalog_object_id} request={request} t={t} />
+        ? <ObjectMemory key={[item.track_id,item.catalog_object_id,item.catalog_revision].join("/")} id={item.catalog_object_id} request={request} t={t} />
         : null)}
       <ManualObjectLink frame={frame} t={t} request={request} />
       <div className={styles.objectPagination}>
@@ -532,6 +532,7 @@ type WorkspaceProps = PanelProps & {
   checked: string;
   tab: "live" | "library" | "maps" | "calibration";
   setTab: (tab: "live" | "library" | "maps" | "calibration") => void;
+  cameraContext?: React.ReactNode;
 };
 const panels = [
   ["Smart Life", "/smart-life"],
@@ -1184,6 +1185,7 @@ function Workspace(props: Readonly<WorkspaceProps>) {
           </button>
         </div>
       </div>
+      {props.cameraContext}
       <div hidden={tab === "maps" || tab === "calibration"}>
         {tab !== "library" ? <LiveViews {...props} /> : <Library {...props} />}
       </div>
@@ -1328,17 +1330,79 @@ export default function VisionPanel(props: Readonly<PanelProps>) {
   const [attempt, setAttempt] = useState(0);
   const [checked, setChecked] = useState("");
   const [cameraNavigationError,setCameraNavigationError]=useState(false);
+  const [cameraTarget, setCameraTarget] = useState<{source:string;device?:string;object:string}>();
+  const cameraFocus = useRef<number | undefined>(undefined);
   const [refreshing, setRefreshing] = useState(false);
   const [tab, setTab] = useState<"live" | "library" | "maps" | "calibration">("live");
   useEffect(() => {
     function readRoute() {
       const params = new URLSearchParams(window.location.search);
-      if (params.has("object") || params.has("view") || (params.has("map") && params.has("revision"))) setTab("maps");
+      const object = params.get("object"), source = params.get("source");
+      if (params.get("view") === "live") {
+        setTab("live");
+        setCameraTarget(object && source ? {object, source, device: params.get("device") ?? undefined} : undefined);
+      } else {
+        setCameraTarget(undefined);
+        setCameraNavigationError(false);
+        if (object || params.has("view") || (params.has("map") && params.has("revision"))) setTab("maps");
+      }
     }
     readRoute();
     window.addEventListener("popstate", readRoute);
-    return () => window.removeEventListener("popstate", readRoute);
+    window.addEventListener("vision-route", readRoute);
+    return () => {
+      window.removeEventListener("popstate", readRoute);
+      window.removeEventListener("vision-route", readRoute);
+    };
   }, []);
+  function openObject(id:string) {
+    const url = new URL(window.location.href);
+    url.searchParams.set("object", id);
+    url.searchParams.set("view", "objects");
+    url.searchParams.delete("source");
+    url.searchParams.delete("device");
+    if (url.href !== window.location.href) window.history.pushState(null, "", url);
+    window.dispatchEvent(new Event("vision-route"));
+  }
+  function openCamera(source: string, device: string | undefined, id: string, map?: {map_id:string;revision:string}) {
+    const url = new URL(window.location.href);
+    url.searchParams.set("object", id);
+    url.searchParams.set("view", "objects");
+    if (map) {
+      url.searchParams.set("map", map.map_id);
+      url.searchParams.set("revision", map.revision);
+    } else {
+      url.searchParams.delete("map");
+      url.searchParams.delete("revision");
+    }
+    window.history.replaceState(null, "", url);
+    url.searchParams.set("source", source);
+    if (device) url.searchParams.set("device", device); else url.searchParams.delete("device");
+    url.searchParams.set("view", "live");
+    window.history.pushState(null, "", url);
+    window.dispatchEvent(new Event("vision-route"));
+  }
+  useEffect(() => {
+    if (!cameraTarget || tab !== "live" || !catalog) return;
+    cameraFocus.current = requestAnimationFrame(() => {
+      const slots = [...document.querySelectorAll<HTMLElement>("[data-slot]")]
+        .filter(element => element.dataset.slot === cameraTarget.source);
+      const exact = slots.find(element => cameraTarget.device && element.dataset.device === cameraTarget.device);
+      const fallback = slots.filter(element => !cameraTarget.device || !element.dataset.device);
+      const target = exact ?? (fallback.length === 1 ? fallback[0] : undefined);
+      setCameraNavigationError(!target);
+      if (target) {
+        target.setAttribute("tabindex", "-1");
+        target.focus({preventScroll:true});
+        target.scrollIntoView({block:"start"});
+      }
+    });
+    return () => {if (cameraFocus.current !== undefined) cancelAnimationFrame(cameraFocus.current);};
+  }, [cameraTarget, tab, catalog]);
+  function changeTab(next: typeof tab) {
+    setTab(next);
+    if (next !== "live") setCameraTarget(undefined);
+  }
   const refresh = useCallback(() => setAttempt((n) => n + 1), []);
   const { request } = props;
   useEffect(() => {
@@ -1366,7 +1430,7 @@ export default function VisionPanel(props: Readonly<PanelProps>) {
     return () => controller.abort();
   }, [request, attempt, props.language]);
   return (
-    <CatalogNames request={request} language={props.language}>
+    <CatalogNames request={request} language={props.language} onOpen={openObject}>
     <section className={styles.panel} lang={props.language}>
       {failed && (
         <div role="alert" className={styles.alert}>
@@ -1390,24 +1454,18 @@ export default function VisionPanel(props: Readonly<PanelProps>) {
           refreshing={refreshing}
           checked={checked}
           tab={tab}
-          setTab={setTab}
+          setTab={changeTab}
+          cameraContext={tab === "live" && cameraTarget ? <section className={styles.scanPane}>
+            <ObjectCardLink id={cameraTarget.object}>{t("objectOpen")}</ObjectCardLink>
+            <ObjectMemory id={cameraTarget.object} request={request} t={t}/>
+            {cameraNavigationError && <p role="status">{t("objectCameraUnavailable")}</p>}
+          </section> : undefined}
         />
       )}
       <div hidden={tab !== "maps"}>
-      <SpatialMaps request={request} uuid={props.uuid} t={t} lang={props.language} active={tab === "maps"} onCamera={(source,device)=>{
-        setTab("live");
-        requestAnimationFrame(() => {
-        const slots=Array.from(document.querySelectorAll<HTMLElement>("[data-slot]")).filter(element=>element.dataset.slot===source);
-        const exact=slots.find(element=>device&&element.dataset.device===device);
-        const fallback=slots.filter(element=>!device||!element.dataset.device);
-        const target=exact??(fallback.length===1?fallback[0]:undefined);
-        setCameraNavigationError(!target);
-        if(target){target.setAttribute("tabindex","-1");target.focus({preventScroll:true});target.scrollIntoView({block:"start"});}
-        });
-      }} />
+      <SpatialMaps request={request} uuid={props.uuid} t={t} lang={props.language} active={tab === "maps"} onCamera={openCamera}/>
       <ActiveReplayPreview t={t} />
       </div>
-      {cameraNavigationError&&<p role="status">{t("objectCameraUnavailable")}</p>}
     </section>
     </CatalogNames>
   );

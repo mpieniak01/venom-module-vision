@@ -7,6 +7,7 @@ import { boxEdges,geometryPoints,mapRef,refKey,sameMap,endpoint,readOptions,type
 import { useObjectEditor,type Draft,type ObjectProps } from "./spatial-objects-state";
 import styles from "./vision.module.css";
 import { LocationFields } from "./spatial-locations";
+import { ObjectCardLink } from "./object-presentation";
 import { ObjectMemory } from "./object-memory";
 
 function markerFor(id:string,label:string,geometry:Geometry,map:MapRecord,selected=false):EditorMarker|null {
@@ -87,7 +88,7 @@ export function SpatialObjects(props:Readonly<ObjectProps&{lang:Language}>) {
     }
     return result;
   },[currentMap,rows,activeId,placement,draft.display_name,historyMarker,selectedProposal,t]);
-  const latestDecisions=observations.filter((row,index)=>observations.findIndex(item=>item.observation_id===row.observation_id)===index);
+  const latestDecisions=observations.filter((row,index)=>row.object_id===activeId&&observations.findIndex(item=>item.observation_id===row.observation_id)===index);
   const lastObservation=latestDecisions.find(row=>row.association_status==="confirmed");
   const observationSource=lastObservation?.evidence.frame_ref.source_id;
   async function loadSuggestions(cursor?:string) {
@@ -233,12 +234,12 @@ export function SpatialObjects(props:Readonly<ObjectProps&{lang:Language}>) {
           {active&&<>
             <h4>{t("objectObservation")}</h4>
             {lastObservation?<>
-              {observationSource&&onCamera&&<button onClick={()=>onCamera(observationSource,lastObservation.evidence.frame_ref.device_id)}>{t("objectViewCamera")}</button>}
+              {observationSource&&onCamera&&<button onClick={()=>{if(mayDiscard()){restoreDraft();onCamera(observationSource,lastObservation.evidence.frame_ref.device_id,active.object_id,mapRefValue);}}}>{t("objectViewCamera")}</button>}
               <button disabled={pending} onClick={()=>{if(window.confirm(t("objectRevoke")))revokeObservation(lastObservation);}}>{t("objectRevoke")}</button>
               <button disabled={suggestionBusy} onClick={()=>void loadSuggestions()}>{t("objectSuggestions")}</button>
               {suggestionError&&<p role="alert">{t("objectError")}</p>}
               {suggestions.length>0&&<><p>{t("objectSuggestionsHelp")}</p><ul>{suggestions.map(item=><li key={item.object_id}>
-                <a href={"/vision?object="+encodeURIComponent(item.object_id)}>{item.display_name}</a> · {t(item.category==="compatible"?"objectCompatible":item.category==="conflict"?"objectIncompatible":"objectUnknown")}
+                <ObjectCardLink id={item.object_id}>{item.display_name}</ObjectCardLink> · {t(item.category==="compatible"?"objectCompatible":item.category==="conflict"?"objectIncompatible":"objectUnknown")}
               </li>)}</ul>{suggestionCursor&&<button disabled={suggestionBusy} onClick={()=>void loadSuggestions(suggestionCursor)}>{t("objectMore")}</button>}</>}
               </>:<p>{t("objectNone")}</p>}
             {observations.length>0&&<details><summary>{t("objectObservationHistory")}</summary><ul className={styles.objectList}>{observations.map(row=><li key={row.decision_id}>{row.evidence.frame_ref.source_id} · #{row.evidence.frame_ref.sequence} · {new Date(row.created_ms).toLocaleString(lang)} · {t(row.association_status==="confirmed"?"objectConfirmed":"objectRevoked")}</li>)}</ul></details>}

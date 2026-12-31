@@ -5,19 +5,22 @@ import { type Frame, type Transport, api } from "./stream";
 import { type Category, type ObjectRecord, endpoint, mutationOptions, readOptions, objectUrl } from "./spatial-objects-contract";
 import { type Language, type Translate } from "./messages";
 import styles from "./vision.module.css";
+import { LocationFields, LocationProvider, type LocationValue } from "./spatial-locations";
 import { ObjectMemory } from "./object-memory";
 
 type Item = Frame["objects"][number];
-const Names = createContext<{label:(item:Item)=>string;load:()=>void}>({label:item=>item.label,load:()=>{}});
-export function CatalogNames({children,request,language}:Readonly<{children:ReactNode;request:Transport["request"];language:Language}>) {
-  const [categories,setCategories]=useState<Category[]>([]);
-  const checked=useRef(false);
+const Names = createContext<{label:(item:Item)=>string;load:()=>void;open?:(id:string)=>void}>({label:item=>item.label,load:()=>{}});
+export function CatalogNames({children,request,language,onOpen}:Readonly<{children:ReactNode;request:Transport["request"];language:Language;onOpen?:(id:string)=>void}>) {
+  const [result,setResult]=useState<{request:Transport["request"];categories:Category[]}>();
+  const categories=result?.request===request?result.categories:[];
+  const checked=useRef<Transport["request"] | undefined>(undefined);
   const load=useCallback(()=>{
-    if(checked.current)return;
-    checked.current=true;
-    void request<{categories:Category[]}>(endpoint+"/categories",readOptions()).then(value=>setCategories(value.categories)).catch(()=>{});
+    if(checked.current===request)return;
+    checked.current=request;
+    void request<{categories:Category[]}>(endpoint+"/categories",readOptions())
+      .then(value=>{if(checked.current===request)setResult({request,categories:value.categories});}).catch(()=>{});
   },[request]);
-  return <Names.Provider value={{label:item=>item.category_labels?.[language]??(item.category_id!=="unknown"?categories.find(category=>category.category_id===item.category_id)?.labels[language]:undefined)??item.label,load}}>{children}</Names.Provider>;
+  return <Names.Provider value={{label:item=>item.category_labels?.[language]??(item.category_id!=="unknown"?categories.find(category=>category.category_id===item.category_id)?.labels[language]:undefined)??item.label,load,open:onOpen}}>{children}</Names.Provider>;
 }
 
 export function ObjectName({item,link}:Readonly<{item:Item;link?:string}>) {
@@ -25,11 +28,30 @@ export function ObjectName({item,link}:Readonly<{item:Item;link?:string}>) {
   useEffect(()=>{if(item.category_id&&!item.category_labels)names.load();},[item.category_id,item.category_labels,names.load]);
   const confirmed=item.association_status==="confirmed"&&item.catalog_object_id&&item.object_display_name&&Number.isInteger(item.catalog_revision);
   const label=confirmed?item.object_display_name:names.label(item);
-  return confirmed&&link?<a href={"/vision?object="+encodeURIComponent(item.catalog_object_id!)} title={link}>{label}</a>:<>{label}</>;
+  return confirmed&&link?<ObjectCardLink id={item.catalog_object_id!} title={link}>{label}</ObjectCardLink>:<>{label}</>;
 }
 
+export function ObjectCardLink({id, title, children}: Readonly<{id: string; title?: string; children: ReactNode}>) {
+  const {open} = useContext(Names);
+  return <a href={"/vision?object=" + encodeURIComponent(id)} title={title} onClick={event => {
+    if (!open || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    open(id);
+  }}>{children}</a>;
+}
+
+const emptyRoom: LocationValue = {building: "", level: "", room: ""};
 type BoundingBox=[number,number,number,number];
-export function ManualObjectLink({frame,t,request}:Readonly<{frame?:Frame;t:Translate;request:Transport["request"]}>) {
+type ManualProps = Readonly<{frame?:Frame;t:Translate;request:Transport["request"]}>;
+export function ManualObjectLink(props: ManualProps) {
+  const ref = props.frame?.frame_ref;
+  const [transport, setTransport] = useState({request:props.request, version:0});
+  if (transport.request !== props.request) setTransport({request:props.request, version:transport.version + 1});
+  const session = JSON.stringify([props.frame?.source_id, ref?.device_id, props.frame?.session_id, ref?.epoch, ref?.transport_epoch, transport.version]);
+  return <ManualLinkSession key={session} {...props}/>;
+}
+
+function ManualLinkSession({frame,t,request}: ManualProps) {
   const names=useContext(Names);
   const [frozen,setFrozen]=useState<Frame>();
   const [rows,setRows]=useState<ObjectRecord[]>([]);
@@ -41,6 +63,9 @@ export function ManualObjectLink({frame,t,request}:Readonly<{frame?:Frame;t:Tran
   const [busy,setBusy]=useState(false);
   const [message,setMessage]=useState<"objectLinkDone"|"objectLinkExpired"|"objectLinkConflict"|"objectError">();
   const [linkedId,setLinkedId]=useState<string>();
+  const [room,setRoom]=useState<LocationValue>(emptyRoom);
+  const completeRoom = !!(room.building && room.level && room.room);
+  const partialRoom = !!(room.building || room.level || room.room) && !completeRoom;
   const running=useRef(false);
   const ref=frozen?.frame_ref;
   const record=rows.find(row=>row.object_id===selected);
@@ -48,7 +73,7 @@ export function ManualObjectLink({frame,t,request}:Readonly<{frame?:Frame;t:Tran
     frame.frame_ref.width===frame.width&&frame.frame_ref.height===frame.height&&frame.frame_ref.sequence===frame.sequence&&
     frame.frame_ref.source_id===frame.source_id&&frame.frame_ref.session_id===frame.session_id&&!!frame.images.rgb;
   function reset(){
-    setFrozen(undefined);setTrack(null);setRoi(null);setStart(null);setSelected("");setRows([]);setCursor(null);setMessage(undefined);setLinkedId(undefined);
+    setFrozen(undefined);setTrack(null);setRoi(null);setStart(null);setSelected("");setRows([]);setCursor(null);setMessage(undefined);setLinkedId(undefined);setRoom(emptyRoom);
   }
   async function load(next?:string){
     const value=await request<{objects:ObjectRecord[];next_cursor:string|null}>(endpoint+(next?"?cursor="+encodeURIComponent(next):""),readOptions());
@@ -72,9 +97,9 @@ export function ManualObjectLink({frame,t,request}:Readonly<{frame?:Frame;t:Tran
     void action(()=>load());
   }
   function link(){
-    if(!ref||!record||(track===null&&!roi))return;
+    if(!ref||!record||partialRoom||(track===null&&!roi))return;
     void action(async()=>{
-      await request(api+"/observations/manual-link",mutationOptions({frame_ref:ref,object_id:record.object_id,catalog_revision:record.revision,...(track===null?{bbox:roi}:{track_id:track})}));
+      await request(api+"/observations/manual-link",mutationOptions({frame_ref:ref,object_id:record.object_id,catalog_revision:record.revision,...(completeRoom?{observed_room:{building_id:room.building,level_id:room.level,room_id:room.room}}:{}),...(track===null?{bbox:roi}:{track_id:track})}));
       setLinkedId(record.object_id);setMessage("objectLinkDone");
     });
   }
@@ -121,10 +146,19 @@ export function ManualObjectLink({frame,t,request}:Readonly<{frame?:Frame;t:Tran
       <option value="">{t("objectNone")}</option>{rows.map(row=><option value={row.object_id} key={row.object_id}>{row.display_name} · {row.display_id}</option>)}
     </select></label>
     {cursor&&<button disabled={busy} onClick={()=>void action(()=>load(cursor))}>{t("objectMore")}</button>}
-    <button disabled={busy||!record||(track===null&&(!roi||roi[0]>=roi[2]||roi[1]>=roi[3]))||message==="objectLinkDone"||message==="objectLinkConflict"} onClick={link}>{t("objectLink")}</button>
+    <details>
+      <summary>{t("objectObservedRoom")}</summary>
+      <LocationProvider request={request}>
+        <div className={styles.scanActions}>
+          <LocationFields value={room} onChange={setRoom} disabled={busy || message==="objectLinkDone"} t={t}/>
+          <button onClick={()=>setRoom(emptyRoom)} disabled={busy || message==="objectLinkDone"}>{t("objectClearRoom")}</button>
+        </div>
+      </LocationProvider>
+    </details>
+    <button disabled={busy||!record||partialRoom||(track===null&&(!roi||roi[0]>=roi[2]||roi[1]>=roi[3]))||message==="objectLinkDone"||message==="objectLinkConflict"} onClick={link}>{t("objectLink")}</button>
     {message&&<p role={message==="objectLinkDone"?"status":"alert"}>{t(message)}</p>}
     {message==="objectLinkConflict"&&<button disabled={busy} onClick={refreshRecord}>{t("objectReloadRecord")}</button>}
-    {message==="objectLinkDone"&&linkedId&&<a href={"/vision?object="+encodeURIComponent(linkedId)}>{t("objectOpen")}</a>}
+    {message==="objectLinkDone"&&linkedId&&<ObjectCardLink id={linkedId}>{t("objectOpen")}</ObjectCardLink>}
     {record&&<ObjectMemory key={[record.object_id,record.revision,linkedId].join("/")} id={record.object_id} request={request} t={t}/>}
   </section>;
 }

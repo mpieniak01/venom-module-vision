@@ -119,12 +119,17 @@ async function run(room=roomFixture()) {
         if(path==="/objects/obj-1")return objects[0];
         if(path==="/objects/obj-1/memory"){
           const confirmed=window.calls.some(call=>call.path==="/observations/manual-link");
+          const latest=window.calls.filter(call=>call.path==="/observations/manual-link").at(-1)?.body;
           return {object_id:"obj-1",name:objects[0].display_name,assigned_room:"Salon",updated_at:1800000000000,
-            last_seen_at:confirmed?1800000001000:null,source_id:confirmed?"quest":null,source_name:confirmed?"Meta Quest 3":null,status:confirmed?"confirmed":"catalog_only"};
+            last_seen_at:confirmed?1800000001000:null,source_id:latest?.frame_ref?.source_id??null,source_name:confirmed?(latest?.frame_ref?.source_id==="quest"?"Meta Quest 3":"Xiaomi"):null,status:confirmed?"confirmed":"catalog_only",
+            memory_version:2,confirmed_at:confirmed?1800000001000:null,observed_at:null,captured_ms:latest?.frame_ref.captured_ms??null,capture_clock:confirmed?"session_relative":null,last_seen_room:latest?.observed_room?"Salon":null};
         }
         if(path==="/objects/obj-1/history")return {events,next_cursor:null};
         if(path==="/observations")return {observations:[]};
-        if(path==="/observations/manual-link")return {object_id:body.object_id,association_status:"confirmed"};
+        if(path==="/observations/manual-link"){
+          if(window.delayLink)await new Promise(resolve=>window.releaseLink=resolve);
+          return {object_id:body.object_id,association_status:"confirmed"};
+        }
         throw Error(path);
       }
       function App(){
@@ -133,6 +138,10 @@ async function run(room=roomFixture()) {
           const next={...frameRef,sequence:2,captured_ms:456,width:640,height:360,sha256:"c".repeat(64)};
           const canvas=document.createElement("canvas");canvas.width=640;canvas.height=360;
           setCurrent({...frame,...next,frame_ref:next,images:{rgb:canvas.toDataURL()}});
+        };
+        window.nextSource=()=>{
+          const next={...frameRef,source_id:"xiaomi",session_id:"x-session",device_id:"x-device",epoch:"new",sequence:1};
+          setCurrent({...frame,...next,frame_ref:next});
         };
         return <CatalogNames request={request} language="pl"><main className={styles.panel}><SpatialMaps request={request} uuid={()=>crypto.randomUUID()} t={t}/><ObjectName item={frame.objects[0]}/><ManualObjectLink frame={current} t={t} request={request}/></main></CatalogNames>;
       }
@@ -199,6 +208,9 @@ async function run(room=roomFixture()) {
     const memory=linking.locator("[data-object-memory]");
     await memory.getByText("Potwierdzono na obrazie · Meta Quest 3",{exact:false}).waitFor();
     assert.equal(await memory.locator("time").getAttribute("datetime"),new Date(1800000001000).toISOString());
+    await memory.getByText("Czas ujęcia nieustalony").waitFor();
+    await memory.getByText("Miejsce ujęcia: nieustalone").waitFor();
+    assert(!("observed_room" in linked), "default catalogue room is not evidence");
     assert.equal(linked.track_id,4);
     assert.deepEqual(linked.frame_ref,await page.evaluate(()=>window.originalFrameRef));
     assert.equal(linked.catalog_revision,1);
@@ -207,6 +219,10 @@ async function run(room=roomFixture()) {
     await linking.getByRole("button",{name:"Wróć do podglądu"}).click();
     await page.locator("[data-object-freeze]").click();
     await linking.getByLabel("Nazwa obiektu").selectOption("obj-1");
+    await linking.getByText("Miejsce ujęcia (opcjonalne)").click();
+    await linking.getByLabel("Budynek",{exact:true}).selectOption("home");
+    await linking.getByLabel("Kondygnacja",{exact:true}).selectOption("ground");
+    await linking.getByLabel("Pomieszczenie",{exact:true}).selectOption("salon");
     const picture=linking.locator("img");
     const roi=await picture.boundingBox();
     await picture.scrollIntoViewIfNeeded();
@@ -220,7 +236,26 @@ async function run(room=roomFixture()) {
     const manual=await page.evaluate(()=>window.calls.filter(call=>call.path==="/observations/manual-link").at(-1).body);
     assert.deepEqual(manual.bbox,[160,90,320,180]);
     assert.equal(manual.frame_ref.sequence,2);
+    assert.deepEqual(manual.observed_room,{building_id:"home",level_id:"ground",room_id:"salon"});
+    await memory.getByText("Miejsce ujęcia: Salon").waitFor();
     assert(!("track_id" in manual));
+    await linking.getByRole("button",{name:"Wróć do podglądu"}).click();
+    await page.locator("[data-object-freeze]").click();
+    await linking.getByLabel("Wykrycie").selectOption("4");
+    await linking.getByLabel("Nazwa obiektu").selectOption("obj-1");
+    await page.evaluate(()=>window.delayLink=true);
+    await linking.getByRole("button",{name:"Powiąż obiekt",exact:true}).click();
+    await page.waitForFunction(()=>window.releaseLink);
+    await page.evaluate(()=>window.nextSource());
+    await page.locator("[data-object-freeze]").waitFor();
+    await page.evaluate(()=>{window.delayLink=false;window.releaseLink();});
+    assert.equal(await linking.count(),0,"late result from old source must not restore frozen session");
+    await page.locator("[data-object-freeze]").click();
+    await linking.getByLabel("Wykrycie").selectOption("4");
+    await linking.getByLabel("Nazwa obiektu").selectOption("obj-1");
+    await linking.getByRole("button",{name:"Powiąż obiekt",exact:true}).click();
+    await linking.getByText("Powiązanie zapisane.").waitFor();
+    await memory.getByText("Potwierdzono na obrazie · Xiaomi",{exact:false}).waitFor();
     await page.setViewportSize({width:375,height:800});
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"mobile catalog overflow");
     await checkReopenedRoom(page,bundle,room);

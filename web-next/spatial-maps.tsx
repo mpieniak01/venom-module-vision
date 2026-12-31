@@ -434,7 +434,7 @@ function StagedPreview({ url, refValue, request, t, pose }: Readonly<{
 function MapCatalog({ request, uuid, t, lang, initialSelection, initialObject, editor, onEdit, onDirty, onCamera, onSelect, room, onRoom, filter, setFilter }: Readonly<Transport & {
   t: Translate; lang:Language; initialSelection: string; initialObject?:string;editor:boolean;
   room: LocationValue; onRoom: (value: LocationValue) => void; filter: boolean; setFilter: (value: boolean) => void;
-  onSelect: (map?: Summary) => void; onEdit:(map:Summary)=>void;onDirty:(dirty:boolean)=>void;onCamera?:(source:string,device?:string)=>void;
+  onSelect: (map?: Summary) => void; onEdit:(map:Summary)=>void;onDirty:(dirty:boolean)=>void;onCamera?:(source:string,device:string | undefined,id:string,map?:MapRef)=>void;
 }>) {
   const [result, setResult] = useState<ReadResult<Summary[]>>();
   const bindings = useRoomMapBindings(request, !editor);
@@ -490,7 +490,7 @@ function MapCatalog({ request, uuid, t, lang, initialSelection, initialObject, e
 }
 
 export function SpatialMaps({ request, uuid, t, lang = "pl", objectId, onCamera, active = false }: Readonly<Transport & {
-  t:Translate;lang?:Language;objectId?:string;onCamera?:(source:string,device?:string)=>void;active?:boolean;
+  t:Translate;lang?:Language;objectId?:string;onCamera?:(source:string,device:string | undefined,id:string,map?:MapRef)=>void;active?:boolean;
 }>) {
   const [open, setOpen] = useState(Boolean(objectId));
   const [tab, setTab] = useState<"maps" | "scans" | "registration" | "spaces" | "objects" | "locations">(objectId?"objects":"maps");
@@ -517,7 +517,7 @@ export function SpatialMaps({ request, uuid, t, lang = "pl", objectId, onCamera,
     setTab(next);
     if (!push) return;
     const url = new URL(window.location.href);
-    for (const param of ["map", "revision", "object", "view"]) url.searchParams.delete(param);
+    for (const param of ["map", "revision", "object", "view", "source", "device"]) url.searchParams.delete(param);
     if (selected) {
       const [mapId, revision] = JSON.parse(selected);
       url.searchParams.set("map", mapId);
@@ -536,18 +536,22 @@ export function SpatialMaps({ request, uuid, t, lang = "pl", objectId, onCamera,
     setOpen(true);setTab("objects");setTargetObject(objectId);
   },[objectId]);
   useEffect(()=>{
-    function readRoute(event?: PopStateEvent) {
+    function readRoute(event?: Event) {
       const guard = routeGuard.current;
+      const params = new URLSearchParams(window.location.search);
+      const view = params.get("view");
+      if (view === "live") {
+        guard.href = window.location.href;
+        return;
+      }
       if (event && guard.dirty && !window.confirm(guard.t("objectDraft"))) {
         window.history.pushState(null, "", guard.href);
         return;
       }
       guard.href = window.location.href;
       if (event) setRouteEpoch(value => value + 1);
-      const params = new URLSearchParams(window.location.search);
       const id = params.get("object") ?? undefined;
       const map = params.get("map"), revision = params.get("revision");
-      const view = params.get("view");
       const next = id ? "objects" : view === "maps" || view === "objects" || view === "scans" ||
         view === "registration" || view === "spaces" || view === "locations" ? view : map && revision ? "objects" : "maps";
       setTargetObject(id);
@@ -560,7 +564,11 @@ export function SpatialMaps({ request, uuid, t, lang = "pl", objectId, onCamera,
     }
     readRoute();
     window.addEventListener("popstate", readRoute);
-    return () => window.removeEventListener("popstate", readRoute);
+    window.addEventListener("vision-route", readRoute);
+    return () => {
+      window.removeEventListener("popstate", readRoute);
+      window.removeEventListener("vision-route", readRoute);
+    };
   },[]);
   function openMap(ref: MapRef) {setFilter(false);navigate("maps", mapKey(ref));}
   function editMap(ref: Summary) {
