@@ -219,6 +219,7 @@ export function SpatialScans({ request, uuid, t, onOpenMap, renderPreview }: Rea
   const [preview, setPreview] = useState<{ id: string; source: SourceId }>();
   const [selectedSources, setSelectedSources] = useState<SourceId[]>([]);
   const [draftId, setDraftId] = useState("");
+  const [defaultEpoch, setDefaultEpoch] = useState(0);
   const [sessions, setSessions] = useState<{ request: Request; value?: Session[]; failed?: boolean }>();
   const [detail, setDetail] = useState<{ request: Request; id: string; value?: Session; failed?: boolean }>();
   const [selected, setSelected] = useState("");
@@ -305,7 +306,7 @@ export function SpatialScans({ request, uuid, t, onOpenMap, renderPreview }: Rea
       ...(level.trim() && { level_id: level.trim() }),
       ...(room && { room_id: room }),
       ...(selectedSources.includes("usb") && usbContribution === "observation" && { contributions: { usb: "observation" } }),
-    }))), id)) { setLabel(""); setBuilding(""); setLevel(""); setUsbContribution("geometry"); setScanKind("scene"); setSelectedSources([]); setDraftId(""); setConfirm(""); }
+    }))), id)) { setLabel(""); setBuilding(""); setLevel(""); setRoom(""); setDefaultEpoch(value => value + 1); setUsbContribution("geometry"); setScanKind("scene"); setSelectedSources([]); setDraftId(""); setConfirm(""); }
   }
   function sessionAction(command: "finish" | "cancel") {
     if (!session) return;
@@ -320,7 +321,7 @@ export function SpatialScans({ request, uuid, t, onOpenMap, renderPreview }: Rea
       <h3>{t("scanNew")}</h3>
       <label>{t("scanLabel")} <input value={label} maxLength={128} disabled={busy}
         onChange={event => { setLabel(event.target.value); setDraftId(""); }} /></label>
-      <LocationFields autoDefault t={t} disabled={busy} value={{building, level, room}} onChange={value => {
+      <LocationFields key={defaultEpoch} autoDefault={!draftId} t={t} disabled={busy} value={{building, level, room}} onChange={value => {
         setBuilding(value.building); setLevel(value.level); setRoom(value.room); setDraftId("");
       }}/>
       <label>{t("scanKind")} <select value={scanKind} disabled={busy} onChange={event => {

@@ -496,7 +496,7 @@ export function SpatialMaps({ request, uuid, t, lang = "pl", objectId, onCamera,
     }
   }, [active]);
   function switchTab(next:typeof tab){
-    if(tab==="objects"&&next!==tab&&dirty&&!window.confirm(t("objectDraft")))return;
+    if((tab==="objects"||tab==="locations")&&next!==tab&&dirty&&!window.confirm(t("objectDraft")))return;
     if(next!=="objects")setTargetObject(undefined);
     setTab(next);
   }
@@ -541,7 +541,7 @@ export function SpatialMaps({ request, uuid, t, lang = "pl", objectId, onCamera,
           <SpatialRegistration request={request} t={t} validateMap={validSummary} renderMap={summary => <RevisionView key={summary.sha256} summary={summary} request={request} t={t} />} />
         </>}
         {tab === "spaces" && <SpatialSpaces request={request} t={t} onOpenMap={openMap} />}
-        {tab === "locations" && <LocationManager uuid={uuid} t={t} />}
+        {tab === "locations" && <LocationManager uuid={uuid} t={t} onDirty={markDirty} />}
       </LocationProvider>}
     </details>
   );

@@ -1131,6 +1131,12 @@ async function run() {
       const roomEditor = page.locator("section").filter({has: page.getByRole("heading", {name: "Pomieszczenie", exact: true})}).last();
       await roomEditor.getByLabel("Zmień nazwę", {exact: true}).fill("Salon główny");
       await roomEditor.getByRole("button", {name: "Zmień nazwę", exact: true}).click();
+      page.once("dialog", dialog => dialog.dismiss());
+      await click("Zapisane mapy");
+      await page.getByRole("heading", {name: "Pomieszczenie", exact: true}).waitFor();
+      page.once("dialog", dialog => dialog.dismiss());
+      await click("Ponów");
+      assert.equal(await roomEditor.getByLabel("Zmień nazwę", {exact: true}).inputValue(), "Salon główny");
       await click("Zapisz lokalizacje");
       await page.getByText("Zapisano lokalizacje.", {exact: true}).waitFor();
       assert.equal(locations.buildings[1].levels[0].rooms[0].name, "Salon główny");

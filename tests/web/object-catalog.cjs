@@ -74,7 +74,7 @@ async function run(room=roomFixture()) {
       const t=translate("pl");
       const mapFrame={id:"grid",unit:"cell",handedness:"unknown",axes:["image_right","image_down","normal"]};
       const layer={kind:"grid",layer_id:"grid",source_id:"h40",source_revision:"s1",frame_id:"grid",status:"pending",origin:null,step:null,width:4,height:4,cells:Array(16).fill(-1)};
-      const map=window.room?.map.document??{map_id:"vacuum",revision:"r1",status:"pending",schema_version:1,frame:mapFrame,sources:[{source_id:"h40",revision:"s1"}],layers:[layer]};
+      const map=window.room?.map.document??{map_id:"vacuum",revision:"r1",status:"pending",schema_version:1,building:"imported-building",level:"imported-level",room:"imported-room",frame:mapFrame,sources:[{source_id:"h40",revision:"s1"}],layers:[layer]};
       const sha256=window.room?.map.sha256??"a".repeat(64);
       const ref={map_id:map.map_id,revision:map.revision,sha256};
       let objects=window.room?.objects??[];
@@ -100,7 +100,8 @@ async function run(room=roomFixture()) {
         const path=new URL(url,location.href).pathname.split("/api/vision/v1")[1];
         const body=init?.body?JSON.parse(init.body):null;
         window.calls.push({path,body,method:init?.method||"GET"});
-        if(path==="/maps")return {maps:[{...ref,status:map.status,frame:map.frame,layer_count:map.layers.length,sources:map.sources}]};
+        if(path==="/locations")return {buildings:[{id:"home",name:"Dom",is_default:true,levels:[{id:"ground",name:"I",is_default:true,rooms:[{id:"salon",name:"Salon",is_default:true}]}]}]};
+        if(path==="/maps")return {maps:[{...ref,status:map.status,frame:map.frame,layer_count:map.layers.length,sources:map.sources,building:map.building,level:map.level,room:map.room}]};
         if(path==="/maps/"+map.map_id+"/"+map.revision)return {document:map,sha256};
         if(path==="/objects/categories")return {categories};
         if(path==="/objects/proposals")return {proposals:[],next_cursor:null};
@@ -153,6 +154,8 @@ async function run(room=roomFixture()) {
     assert.deepEqual(geometry.hits.map(hit=>hit.layerId),["table","mesh","floor"]);
     const workspace=page.locator("[data-object-workspace]");
     await workspace.locator("canvas").waitFor();
+    assert.equal(await workspace.locator("aside").last().getByLabel("Budynek",{exact:true}).inputValue(),"imported-building");
+    assert.equal(await workspace.locator("aside").last().getByLabel("Pomieszczenie",{exact:true}).inputValue(),"imported-room");
     await workspace.getByLabel("Nazwa obiektu").fill("Moje krzesło");
     await workspace.locator("aside").last().getByLabel("Kategoria").selectOption("chair");
     await workspace.getByRole("button",{name:"Punkt",exact:true}).click();
@@ -166,6 +169,7 @@ async function run(room=roomFixture()) {
     await workspace.getByRole("button",{name:"Zapisz obiekt",exact:true}).first().click();
     await workspace.locator("[data-catalog-object=obj-1]").waitFor();
     const create=await page.evaluate(()=>window.calls.find(call=>call.path==="/objects"&&call.method==="POST").body);
+    assert.equal(create.room_id,"imported-room");
     assert.equal(create.initial_placement.geometry.kind,"point");
     assert.equal(create.initial_placement.geometry.point[0],1.25);
     assert.equal(create.initial_placement.geometry.point[2],0);

@@ -10,7 +10,7 @@ const identifier = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const digest = /^[a-f0-9]{64}$/;
 type Request = Transport["request"];
 type MapRef = { map_id: string; revision: string; sha256: string };
-type MapSummary = MapRef & { status: string; frame: { id: string; unit: string; handedness: string; axes: string[] } };
+type MapSummary = MapRef & { building?: string | null; level?: string | null; status: string; frame: { id: string; unit: string; handedness: string; axes: string[] } };
 type RegistrationStatus = "registered" | "pending" | "invalid";
 type Member = {
   reference: MapRef; frame_id: string; basis: string; layer_count: number;
@@ -227,7 +227,7 @@ function RevisionEditor({ catalogue, busy, onSave, t }: Readonly<{catalogue: Cat
   const options = target ? catalogue.registrations.filter(item => sameRef(item.target, target)) : [];
   const selected = options.filter(item => checked.includes(item.registration_id));
   const differentSources = new Set(selected.map(item => item.source.map_id)).size === selected.length;
-  const valid = [spaceId, revision, building, level].every(isId) && target && differentSources && selected.length <= 32;
+  const valid = [spaceId, revision, building, level].every(isId) && target && (!target.building || target.building === building) && (!target.level || target.level === level) && differentSources && selected.length <= 32;
   function save() {
     if (!valid || !target) return;
     const input = {schema_version: 1 as const, space_id: spaceId, revision, previous_revision:
@@ -251,7 +251,12 @@ function RevisionEditor({ catalogue, busy, onSave, t }: Readonly<{catalogue: Cat
       </select>
     </label>
     <label>{t("spaceTarget")}
-      <select aria-label={t("spaceTarget")} value={target ? targetKey : ""} disabled={busy} onChange={event => { setTargetKey(event.target.value); setChecked([]); }}>
+      <select aria-label={t("spaceTarget")} value={target ? targetKey : ""} disabled={busy} onChange={event => {
+        const next = catalogue.targets.find(item => mapKey(item) === event.target.value);
+        if (next?.building) setBuilding(next.building);
+        if (next?.level) setLevel(next.level);
+        setTargetKey(event.target.value); setChecked([]);
+      }}>
         <option value="">{t("spaceSelectTarget")}</option>
         {catalogue.targets.map(item => <option key={mapKey(item)} value={mapKey(item)}>{mapName(item)} · {item.sha256.slice(0, 12)}</option>)}
       </select>

@@ -1,5 +1,7 @@
 """Operator-defined location hierarchy, independent of map geometry."""
 
+import logging
+from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
 
@@ -10,7 +12,15 @@ from .sources import Contract
 from .spatial_map import Identifier, Label
 
 _lock = Lock()
+_logger = logging.getLogger(__name__)
 _MAX_BYTES = 256 * 1024
+_MAX_BUILDINGS = 64
+_MAX_LEVELS = 64
+_MAX_ROOMS = 128
+
+
+class LocationStorageError(RuntimeError):
+    """The existing dictionary could not be read for a conditional update."""
 
 
 class Location(Contract):
@@ -20,15 +30,15 @@ class Location(Contract):
 
 
 class Level(Location):
-    rooms: list[Location] = Field(default_factory=list, max_length=128)
+    rooms: list[Location] = Field(default_factory=list, max_length=_MAX_ROOMS)
 
 
 class Building(Location):
-    levels: list[Level] = Field(default_factory=list, max_length=64)
+    levels: list[Level] = Field(default_factory=list, max_length=_MAX_LEVELS)
 
 
 class Locations(Contract):
-    buildings: list[Building] = Field(default_factory=list, max_length=64)
+    buildings: list[Building] = Field(default_factory=list, max_length=_MAX_BUILDINGS)
 
     @model_validator(mode="after")
     def unique_siblings(self):
@@ -46,7 +56,62 @@ class Locations(Contract):
         return self
 
 
-def initial_locations(catalog: MapCatalog) -> Locations:
+@dataclass
+class _SeedBudget:
+    used: int
+    skipped: int = 0
+
+    def append(self, target: list, item: Location, limit: int) -> None:
+        # Compact JSON gains only the new entry and possibly one separator.
+        cost = len(item.model_dump_json().encode("utf-8")) + int(bool(target))
+        if len(target) >= limit or self.used + cost > _MAX_BYTES:
+            self.skipped += 1
+            return
+        target.append(item)
+        self.used += cost
+
+
+def _h40_rooms(raw_rooms) -> list[Location]:
+    rooms = {}
+    invalid = 0
+    for room in raw_rooms if isinstance(raw_rooms, list) else []:
+        try:
+            entry = Location(id=room["id"], name=room["name"])
+        except (KeyError, TypeError, ValueError):
+            invalid += 1
+            continue
+        rooms[entry.id] = entry
+    if invalid:
+        _logger.warning("Location seed skipped %d invalid H40 room entries", invalid)
+    # Two distinct H40 zones can share a name. Never guess which is preferred.
+    salons = [room for room in rooms.values() if room.name.casefold() == "salon"]
+    if len(salons) == 1:
+        rooms[salons[0].id] = salons[0].model_copy(update={"is_default": True})
+    return list(rooms.values())
+
+
+def _add_scope(buildings, budget, bid, lid, rid):
+    # Add a new subtree atomically so a rejected scope leaves no empty parents.
+    building = next((item for item in buildings if item.id == bid), None)
+    level = (
+        next((item for item in building.levels if item.id == lid), None)
+        if building
+        else None
+    )
+    if level:
+        if rid and not any(room.id == rid for room in level.rooms):
+            budget.append(level.rooms, Location(id=rid, name=rid), _MAX_ROOMS)
+        return
+    rooms = [Location(id=rid, name=rid)] if rid else []
+    level = Level(id=lid, name=lid, rooms=rooms)
+    if building:
+        budget.append(building.levels, level, _MAX_LEVELS)
+    else:
+        entry = Building(id=bid, name=bid, levels=[level])
+        budget.append(buildings, entry, _MAX_BUILDINGS)
+
+
+def _map_sources(catalog: MapCatalog):
     # The latest saved H40 map supplies names only, never metric qualification.
     latest = None
     scopes = set()
@@ -55,30 +120,24 @@ def initial_locations(catalog: MapCatalog) -> Locations:
         if document.building and document.level:
             scopes.add((document.building, document.level, document.room))
         for layer in document.layers:
-            if layer.metadata.get("adapter") == "xiaomi.h40" and (
-                latest is None or document.created_ms > latest[0]
-            ):
-                latest = (document.created_ms, document, layer.metadata)
-    rooms = {}
-    if latest:
-        raw_rooms = latest[2].get("rooms")
-        for room in raw_rooms if isinstance(raw_rooms, list) else []:
-            if not isinstance(room, dict):
+            if layer.metadata.get("adapter") != "xiaomi.h40":
                 continue
-            try:
-                entry = Location(
-                    id=room["id"],
-                    name=room["name"],
-                )
-            except (KeyError, ValueError):
-                continue
-            rooms[entry.id] = entry
-    # Two distinct H40 zones can share a name. Never guess which is preferred.
-    salons = [room for room in rooms.values() if room.name.casefold() == "salon"]
-    if len(salons) == 1:
-        rooms[salons[0].id] = salons[0].model_copy(update={"is_default": True})
-    building_id = latest[1].building if latest else None
-    level_id = latest[1].level if latest else None
+            key = (
+                document.created_ms,
+                document.map_id,
+                document.revision,
+                layer.layer_id,
+            )
+            if latest is None or key > latest[0]:
+                latest = (key, document, layer.metadata)
+    if latest is None:
+        return None, None, [], scopes
+    _, document, metadata = latest
+    return document.building, document.level, _h40_rooms(metadata.get("rooms")), scopes
+
+
+def initial_locations(catalog: MapCatalog) -> Locations:
+    building_id, level_id, rooms, scopes = _map_sources(catalog)
     building = Building(
         id=building_id or "home",
         name=building_id or "Dom",
@@ -88,25 +147,23 @@ def initial_locations(catalog: MapCatalog) -> Locations:
                 id=level_id or "level-unassigned",
                 name=level_id or "I",
                 is_default=True,
-                rooms=list(rooms.values()),
             )
         ],
     )
-    buildings = [building]
+    seed = Locations(buildings=[building])
+    budget = _SeedBudget(len(seed.model_dump_json().encode("utf-8")))
+    for room in rooms:
+        budget.append(building.levels[0].rooms, room, _MAX_ROOMS)
     for bid, lid, rid in sorted(
         scopes, key=lambda scope: (scope[0], scope[1], scope[2] or "")
     ):
-        entry = next((item for item in buildings if item.id == bid), None)
-        if entry is None:
-            entry = Building(id=bid, name=bid)
-            buildings.append(entry)
-        level = next((item for item in entry.levels if item.id == lid), None)
-        if level is None:
-            level = Level(id=lid, name=lid)
-            entry.levels.append(level)
-        if rid and not any(room.id == rid for room in level.rooms):
-            level.rooms.append(Location(id=rid, name=rid))
-    return Locations(buildings=buildings)
+        _add_scope(seed.buildings, budget, bid, lid, rid)
+    if budget.skipped:
+        _logger.warning(
+            "Location seed skipped %d entries due to hierarchy or size limits",
+            budget.skipped,
+        )
+    return seed
 
 
 def read_locations(path: Path, catalog: MapCatalog) -> Locations:
@@ -124,7 +181,11 @@ def save_locations(
     path: Path, catalog: MapCatalog, expected: Locations, updated: Locations
 ) -> Locations:
     with _lock:
-        if read_locations(path, catalog) != expected:
+        try:
+            current = read_locations(path, catalog)
+        except (OSError, ValueError) as exc:
+            raise LocationStorageError("location_catalog_unavailable") from exc
+        if current != expected:
             raise ValueError("location_catalog_conflict")
         data = updated.model_dump_json().encode("utf-8")
         if len(data) > _MAX_BYTES:

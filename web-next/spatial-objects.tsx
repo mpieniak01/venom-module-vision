@@ -197,7 +197,7 @@ export function SpatialObjects(props:Readonly<ObjectProps&{lang:Language}>) {
             <label>{t("objectCategory")} <select value={draft.category_id} onChange={event=>edit({...draft,category_id:event.target.value})}>
               {categories.map(value=><option key={value.category_id} value={value.category_id}>{value.labels[lang]}</option>)}
             </select></label>
-            <LocationFields key={activeId ?? "new"} autoDefault={!active} t={t} value={{building: draft.building_id ?? "", level: draft.level_id ?? "", room: draft.room_id ?? ""}}
+            <LocationFields key={activeId ?? ("new/"+mapSelection)} autoDefault={!active} disabled={pending} onDefault={editor.initializeLocation} t={t} value={{building: draft.building_id ?? "", level: draft.level_id ?? "", room: draft.room_id ?? ""}}
               onChange={value => edit({...draft, building_id: value.building || null, level_id: value.level || null, room_id: value.room || null})}/>
             <label>{t("objectAliases")} <input value={draft.aliases.join(",")} onChange={event=>edit({...draft,aliases:event.target.value.split(",")})}/></label>
             <label>{t("objectMobility")} <select value={draft.mobility} onChange={event=>edit({...draft,mobility:event.target.value as Draft["mobility"]})}>
