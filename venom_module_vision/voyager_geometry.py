@@ -9,7 +9,7 @@ from typing import Literal
 
 from .geometry import calibration_bytes
 from .map_catalog import MapCatalog, MapRef
-from .sources import Calibration, Contract, MAX_SKEW_MS, Millis, Pose
+from .sources import MAX_SKEW_MS, Calibration, Contract, Millis, Pose
 from .spatial_map import Identifier, MapDocument, canonical_json
 from .spatial_observation import Observation, ProjectionEvidence
 
@@ -171,15 +171,15 @@ def export(request: ExportRequest, catalog: MapCatalog, output: Path) -> None:
     source = record.document
     target = z_up_map(source)
     artifacts = {"map.json": target.encoded()}
-    provenance = dict(
-        source=ref.model_dump(mode="json"),
-        source_frame=source.frame.model_dump(mode="json"),
-        map_sha256=target.digest(),
-        frame_id=target.frame.id,
-        coordinates="x,-z,y" if source.frame.axes == QUEST else "x,y,z",
-        unit="m",
-        reference="visible_region_coordinate_median",
-    )
+    provenance = {
+        "source": ref.model_dump(mode="json"),
+        "source_frame": source.frame.model_dump(mode="json"),
+        "map_sha256": target.digest(),
+        "frame_id": target.frame.id,
+        "coordinates": "x,-z,y" if source.frame.axes == QUEST else "x,y,z",
+        "unit": "m",
+        "reference": "visible_region_coordinate_median",
+    }
     if sample := request.sample:
         artifacts["calibration.json"] = _verify(sample, source)
         row, pose = _prediction(sample, source, target)
