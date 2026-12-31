@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from ..locations import read_locations
+from ..locations import location_lock, read_locations, write_locations
 from ..object_observations import (
     ManualLink,
     ObservationBuffer,
@@ -98,14 +98,21 @@ async def manual_link(request: Request, response: Response):
 
 def _link(body):
     catalog = _catalog()
-    if body.observed_room:
+    if body.observed_room is None:
+        return buffer.link(body, _store(), catalog)
+    path = locations._path()
+    with location_lock(path):
         try:
-            directory = read_locations(locations._path(), catalog.maps)
+            directory = read_locations(path, catalog.maps)
         except (OSError, ValueError):
             raise OSError("location_catalog_unavailable") from None
         if not body.observed_room.exists(directory):
             raise ObservationError("unknown_observed_room")
-    return buffer.link(body, _store(), catalog)
+        if not path.exists():
+            # Preserve the selected seed room through later map import, just as
+            # when the operator creates a room-to-map binding.
+            write_locations(path, directory)
+        return buffer.link(body, _store(), catalog)
 
 
 @router.post("/{observation_id}/revoke")

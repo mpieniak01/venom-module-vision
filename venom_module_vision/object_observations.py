@@ -251,6 +251,9 @@ class ObservationStore:
             )
         ) as db:
             db.row_factory = sqlite3.Row
+            # Read the decisions, room metadata and competing confirmations from
+            # one snapshot, including when a confirmation is revoked concurrently.
+            db.execute("BEGIN")
             slots = ",".join("?" for _ in object_ids)
             rows = db.execute(
                 f"""
@@ -277,9 +280,8 @@ class ObservationStore:
                 ):
                     raise sqlite3.DatabaseError("corrupt observation")
                 ref = FrameRef.model_validate(evidence.get("frame_ref"))
-                candidates = rooms.get(row["object_id"], {})
+                distinct = rooms.get(row["object_id"], set())
                 observed_room = self._room_for(db, row["decision_id"])
-                distinct = set(candidates.values())
                 if observed_room is not None:
                     distinct.add(RoomRef.model_validate(observed_room).key())
                 result[row["object_id"]] = {
@@ -288,6 +290,7 @@ class ObservationStore:
                     "captured_ms": ref.captured_ms,
                     "observed_room": observed_room,
                     "room_conflict": len(distinct) > 1,
+                    "room_candidates": sorted(distinct),
                 }
             return result
 
@@ -313,17 +316,17 @@ class ObservationStore:
 
     @staticmethod
     def _confirmed_rooms(db, object_ids):
-        """Keep latest capture per clock; different device clocks are unordered."""
+        """Keep all latest captures per clock; different clocks are unordered."""
         if not ObservationStore._has_rooms_table(db):
             return {}
         slots = ",".join("?" for _ in object_ids)
         rows = db.execute(
             f"""
-            SELECT object_id, clock_key, room FROM (
-                SELECT d.object_id, r.clock_key, r.room,
-                       ROW_NUMBER() OVER (
+            SELECT object_id, room FROM (
+                SELECT d.object_id, r.room,
+                       DENSE_RANK() OVER (
                            PARTITION BY d.object_id, r.clock_key
-                           ORDER BY r.captured_ms DESC, d.serial DESC
+                           ORDER BY r.captured_ms DESC
                        ) AS rank
                 FROM decision d JOIN decision_room r USING(decision_id)
                 WHERE d.object_id IN ({slots})
@@ -338,7 +341,7 @@ class ObservationStore:
         )
         result = {}
         for row in rows:
-            result.setdefault(row["object_id"], {})[row["clock_key"]] = (
+            result.setdefault(row["object_id"], set()).add(
                 RoomRef.model_validate_json(row["room"]).key()
             )
         return result

@@ -5,7 +5,7 @@ from typing import Annotated
 
 from pydantic import Field, model_validator
 
-from .locations import Locations, _lock, read_locations
+from .locations import Locations, location_lock, read_locations, write_locations
 from .map_catalog import CatalogError, MapCatalog, MapRef, _write
 from .sources import Contract
 from .spatial_map import GridLayer, Identifier, PolygonLayer
@@ -79,50 +79,60 @@ def read_bindings(path: Path) -> BindingSnapshot:
         raise BindingReadError("room_map_bindings_unavailable") from exc
 
 
-def _check_zone(binding, document):
-    if binding.zone_layer_id is None:
-        return
+def _known_zone(zone, document):
+    layer_id, zone_id = zone
+    if layer_id is None:
+        return True
     layer = next(
-        (layer for layer in document.layers if layer.layer_id == binding.zone_layer_id),
+        (layer for layer in document.layers if layer.layer_id == layer_id),
         None,
     )
-    if isinstance(layer, PolygonLayer) and binding.zone_id is None:
-        return
+    if isinstance(layer, PolygonLayer) and zone_id is None:
+        return True
     if isinstance(layer, GridLayer) and layer.metadata.get("adapter") == "xiaomi.h40":
         rooms = layer.metadata.get("rooms")
-        if (
+        return (
             isinstance(rooms, list)
-            and binding.zone_id
+            and zone_id is not None
             and sum(
-                isinstance(room, dict) and room.get("id") == binding.zone_id
-                for room in rooms
+                isinstance(room, dict) and room.get("id") == zone_id for room in rooms
             )
             == 1
-        ):
-            return
-    raise ValueError("unknown_map_zone")
+        )
+    return False
+
+
+def _reference_and_zones(maps, key, requested):
+    # Keep only references and requested valid zones, never full map records.
+    record = maps.get(*key)
+    return record.reference(), {
+        zone for zone in requested if _known_zone(zone, record.document)
+    }
 
 
 def _validate_bindings(bindings, locations, maps):
     # A revision can represent a whole room or its individual zones. A zone
     # cannot identify two rooms. Multiple revisions can describe the same room.
-    map_documents = {}
+    requested = {}
+    for binding in bindings:
+        key = binding.map.map_id, binding.map.revision
+        requested.setdefault(key, set()).add((binding.zone_layer_id, binding.zone_id))
+    references = {}
     selected = {}
     for binding in bindings:
         if not binding.room.exists(locations):
             raise ValueError("unknown_room")
         ref = binding.map
         key = ref.map_id, ref.revision
-        if key not in map_documents:
-            record = maps.get(*key)
-            map_documents[key] = record
-        else:
-            record = map_documents[key]
-        if record.reference() != ref:
+        if key not in references:
+            references[key] = _reference_and_zones(maps, key, requested[key])
+        reference, known_zones = references[key]
+        if reference != ref:
             raise ValueError("invalid_map_reference")
-        _check_zone(binding, record.document)
-        zones = selected.setdefault(key, set())
         zone = binding.zone_layer_id, binding.zone_id
+        if zone not in known_zones:
+            raise ValueError("unknown_map_zone")
+        zones = selected.setdefault(key, set())
         if zone in zones or (None, None) in zones or (zone == (None, None) and zones):
             raise ValueError("ambiguous_map_binding")
         zones.add(zone)
@@ -133,7 +143,7 @@ def save_bindings(
 ) -> BindingSnapshot:
     # Use the same lock as directory edits so a room cannot disappear during a
     # validation/write. Room IDs remain stable across renames.
-    with _lock:
+    with location_lock(locations_path):
         current = read_bindings(path)
         if change.expected_revision != current.revision:
             raise BindingConflict("room_map_bindings_conflict")
@@ -155,5 +165,8 @@ def save_bindings(
         data = updated.model_dump_json().encode("utf-8")
         if len(data) > MAX_BINDING_BYTES:
             raise ValueError("room_map_bindings_too_large")
+        if change.bindings and not locations_path.exists():
+            # Pin the directory used for validation before its first binding.
+            write_locations(locations_path, locations)
         _write(path, data, replace=True)
         return updated

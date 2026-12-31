@@ -322,3 +322,38 @@ def test_room_observation_endpoint_validation_and_legacy_storage(memory, monkeyp
         memory.directory.write_text("{")
         assert client.post("/observations/manual-link", json=body).status_code == 503
     assert len(memory.store.history(item.object_id, 50)) == 2
+
+
+def test_conflicting_room_confirmations_same_frame_visible_in_both_rooms(memory):
+    rooms = _room_refs(memory)
+    item = create(memory.catalog)
+    tracked = _located(memory, item, 1, rooms["living"])
+    memory.buffer.link(tracked, memory.store, memory.catalog)
+    manual = ManualLink(
+        frame_ref=tracked.frame_ref,
+        object_id=item.object_id,
+        bbox=[0, 0, 1, 1],
+        observed_room=rooms["bed"],
+    )
+    second = memory.buffer.link(manual, memory.store, memory.catalog)
+    row = read_memory()[0]
+    assert row["room_conflict"] and row["status"] == "conflict"
+    assert read_memory(room="Salon") == read_memory(room="Sypialnia") == [row]
+    memory.buffer.revoke(second["observation_id"], second["decision_id"], memory.store)
+    assert read_memory(room="Sypialnia") == []
+    assert read_memory(room="Salon")[0]["last_seen_room"] == "Salon"
+
+
+def test_first_manual_room_confirmation_pins_seed_directory(memory):
+    memory.directory.unlink()
+    put(memory.catalog.maps)
+    item = create(memory.catalog)
+    room = {"building_id": "house", "level_id": "ground", "room_id": "living"}
+    request = _located(memory, item, 1, room)
+    decision = observations._link(request)
+    assert decision["observed_room"] == room
+    saved = Locations.model_validate_json(memory.directory.read_text())
+    assert read_memory()[0]["last_seen_room"] == "living"
+    put(memory.catalog.maps, revision="r2", room="bed")
+    assert locations.read_locations(memory.directory, memory.catalog.maps) == saved
+    assert read_memory()[0]["last_seen_room"] == "living"

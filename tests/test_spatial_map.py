@@ -1,7 +1,10 @@
 import json
 import sys
-from concurrent.futures import ThreadPoolExecutor
+import weakref
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from copy import deepcopy
+from functools import partial
+from subprocess import run
 from types import SimpleNamespace
 
 import pytest
@@ -737,6 +740,18 @@ def test_room_map_bindings_two_zones_and_revisions(grid, map_client, tmp_path):
     assert response.status_code == 200 and client.get(url).json() == response.json()
     assert response.json() == {"revision": 1, "bindings": rows}
     assert operations[-1]["operation_name"] == "save_room_map_bindings"
+    assert (
+        Locations.model_validate_json(
+            (tmp_path / "locations.json").read_bytes()
+        ).model_dump()
+        == directory
+    )
+    # A newer H40 import must not invalidate previously bound room IDs.
+    newer = deepcopy(grid)
+    newer.update(revision="r3", previous_revision="r2", created_ms=2000)
+    newer["layers"][0]["metadata"]["rooms"] = []
+    catalog.import_map(MapDocument.model_validate(newer))
+    assert client.get("/api/vision/v1/locations").json() == directory
     assert client.put(url, json=change).status_code == 409
     assert (
         client.put(url, json={**change, "expected_revision": 1}).json()
@@ -790,13 +805,21 @@ def test_room_map_bindings_two_zones_and_revisions(grid, map_client, tmp_path):
     assert client.put(url, json=change).status_code == 503
 
 
-def test_room_binding_polygon_and_concurrent_write(grid, tmp_path):
+def _write_binding_in_worker(path, locations, maps, change, _):
+    from venom_module_vision.room_map_bindings import BindingConflict, save_bindings
+
+    try:
+        return save_bindings(path, locations, maps, change)
+    except BindingConflict:
+        return None
+
+
+@pytest.mark.parametrize("executor", [ThreadPoolExecutor, ProcessPoolExecutor])
+def test_room_binding_polygon_and_concurrent_write(grid, tmp_path, executor):
     from venom_module_vision.room_map_bindings import (
-        BindingConflict,
         BindingUpdate,
         RoomMapBinding,
         read_bindings,
-        save_bindings,
     )
 
     polygon = {
@@ -820,13 +843,78 @@ def test_room_binding_polygon_and_concurrent_write(grid, tmp_path):
     )
     change = BindingUpdate(expected_revision=0, bindings=[binding])
 
-    def write(_):
-        try:
-            return save_bindings(path, locations, maps, change)
-        except BindingConflict:
-            return None
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    write = partial(_write_binding_in_worker, path, locations, maps, change)
+    with executor(max_workers=2) as pool:
         results = list(pool.map(write, (0, 1)))
     assert results.count(None) == 1
     assert read_bindings(path).bindings == [binding]
+
+
+def test_location_lock_is_shared_by_processes(tmp_path):
+    from venom_module_vision.locations import location_lock
+
+    path = tmp_path / "locations.json"
+    code = """
+from fcntl import LOCK_EX, LOCK_NB, flock
+from pathlib import Path
+import sys
+with Path(sys.argv[1]).open("a+b") as stream:
+    try:
+        flock(stream.fileno(), LOCK_EX | LOCK_NB)
+    except BlockingIOError:
+        sys.exit(7)
+"""
+    with location_lock(path):
+        assert (
+            run(
+                [sys.executable, "-c", code, str(path.with_suffix(".lock"))],
+                check=False,
+            ).returncode
+            == 7
+        )
+    assert (
+        run(
+            [sys.executable, "-c", code, str(path.with_suffix(".lock"))], check=False
+        ).returncode
+        == 0
+    )
+
+
+def test_binding_validation_keeps_only_needed_map_metadata(grid, tmp_path, monkeypatch):
+    from venom_module_vision.room_map_bindings import RoomMapBinding, _validate_bindings
+
+    maps = MapCatalog(tmp_path / "maps")
+    grid.update(building="home", level="ground", room="living")
+    original = maps.import_map(MapDocument.model_validate(grid)).reference()
+    grid.update(revision="r2", previous_revision="r1")
+    later = maps.import_map(MapDocument.model_validate(grid)).reference()
+    directory = initial_locations(maps)
+    room = {"building_id": "home", "level_id": "ground", "room_id": "living"}
+    bindings = [RoomMapBinding(map=ref, room=room) for ref in (original, later)]
+    get = maps.get
+    records = []
+
+    def checked_get(*key):
+        assert all(record() is None for record in records)
+        record = get(*key)
+        records.append(weakref.ref(record))
+        return record
+
+    monkeypatch.setattr(maps, "get", checked_get)
+    _validate_bindings(bindings, directory, maps)
+    assert len(records) == 2
+    assert all(record() is None for record in records)
+
+    # The first invalid entry determines the result, regardless of a later
+    # corrupted map or a repeated reference near the end of the request.
+    def corrupt_get(*key):
+        if key == (later.map_id, later.revision):
+            raise CatalogError("map_storage_corrupt")
+        return checked_get(*key)
+
+    monkeypatch.setattr(maps, "get", corrupt_get)
+    bad = bindings[0].model_copy(update={"zone_layer_id": "missing"})
+    with pytest.raises(ValueError, match="unknown_map_zone"):
+        _validate_bindings([bad, bindings[1], bindings[0]], directory, maps)
+    with pytest.raises(CatalogError, match="map_storage_corrupt"):
+        _validate_bindings([bindings[0], bindings[1], bad], directory, maps)
