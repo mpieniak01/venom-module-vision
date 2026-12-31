@@ -967,3 +967,182 @@ def test_room_selection_persists_to_published_map(tmp_path):
         "ground",
         "salon",
     )
+
+
+def test_quest_pairing_operator_approves_without_exposing_scan_token(
+    client, monkeypatch
+):
+    from venom_module_vision import quest_pairing
+
+    api, _, _ = client
+    pairing = quest_pairing.QuestPairing()
+    monkeypatch.setattr(scans, "_QUEST_PAIRING", pairing)
+    now = [1000]
+    monkeypatch.setattr(quest_pairing, "now_ms", lambda: now[0])
+    path = BASE + "/quest-pairing"
+
+    claim = "a" * 64
+    pending = api.post(path + "/request", json={"claim": claim, "device": "native"})
+    assert pending.status_code == 200 and pending.headers["cache-control"] == "no-store"
+    identifier = pending.json()["request_id"]
+    assert (
+        api.post(path + "/request", json={"claim": claim, "device": "native"}).json()
+        == pending.json()
+    )
+    poll = {"request_id": identifier, "claim": claim}
+    assert api.post(path + "/poll", json=poll).json() == {"status": "waiting"}
+    assert api.post(path + "/poll", json=poll | {"claim": "b" * 64}).status_code == 403
+    listed = api.get(path + "/requests").json()["requests"]
+    assert listed == [
+        {
+            "request_id": identifier,
+            "device": "native",
+            "created_ms": 1000,
+            "expires_ms": 1000 + quest_pairing.REQUEST_TTL_MS,
+        }
+    ]
+    assert api.post(BASE, json=request("quest").model_dump(mode="json")).is_success
+    approval = {"request_id": identifier, "session_id": "run_1"}
+    assert api.post(path + "/approve", json=approval).json() == {"status": "approved"}
+    assert api.post(path + "/approve", json=approval).json() == {"status": "approved"}
+    paired = api.post(path + "/poll", json=poll).json()
+    assert paired["session_id"] == "run_1" and paired["token"].startswith("smx2_")
+    assert api.get(path + "/requests").json() == {"requests": []}
+    transfer = api.get(
+        BASE + "/run_1/transfer?source=quest",
+        headers={"Authorization": "Bearer " + paired["token"]},
+    )
+    assert transfer.is_success
+    second = api.post(
+        path + "/request", json={"claim": "b" * 64, "device": "web"}
+    ).json()
+    assert (
+        api.post(
+            path + "/approve", json=approval | {"request_id": second["request_id"]}
+        ).status_code
+        == 409
+    )
+    now[0] += quest_pairing.REQUEST_TTL_MS
+    assert api.post(path + "/poll", json=poll).status_code == 403
+    assert api.get(path + "/requests").json() == {"requests": []}
+
+
+def test_quest_pairing_requires_operator_to_approve(client, monkeypatch):
+    api, _policy, _ = client
+    from venom_module_vision.quest_pairing import QuestPairing
+
+    monkeypatch.setattr(scans, "_QUEST_PAIRING", QuestPairing())
+    path = BASE + "/quest-pairing"
+    claim = "a" * 64
+    assert (
+        api.post(
+            path + "/request",
+            json={"claim": claim, "device": "web"},
+            headers={"Origin": "https://other.invalid"},
+        ).status_code
+        == 403
+    )
+    created = api.post(path + "/request", json={"claim": claim, "device": "web"}).json()
+    transport = sys.modules["venom_core.api.transport_access"]
+
+    def deny(_request):
+        raise HTTPException(403, "operator required")
+
+    monkeypatch.setattr(transport, "require_operator_request", deny)
+    assert api.get(path + "/requests").status_code == 403
+    assert (
+        api.post(
+            path + "/approve",
+            json={"request_id": created["request_id"], "session_id": "run_1"},
+        ).status_code
+        == 403
+    )
+    assert api.post(
+        path + "/poll", json={"request_id": created["request_id"], "claim": claim}
+    ).json() == {"status": "waiting"}
+
+
+def test_quest_pairing_limits_pending_requests_and_operator_dismisses(
+    client, monkeypatch
+):
+    from venom_module_vision.quest_pairing import PairRequest, QuestPairing
+
+    api, _, _ = client
+    pairing = QuestPairing()
+    monkeypatch.setattr(scans, "_QUEST_PAIRING", pairing)
+    path = BASE + "/quest-pairing"
+    first = api.post(
+        path + "/request", json={"claim": "a" * 64, "device": "native"}
+    ).json()
+    assert api.post(
+        path + "/request", json={"claim": "b" * 64, "device": "web"}
+    ).is_success
+    assert (
+        api.post(
+            path + "/request", json={"claim": "c" * 64, "device": "web"}
+        ).status_code
+        == 409
+    )
+    peer = pairing.request(PairRequest(claim="d" * 64, device="native"), "192.168.1.40")
+    assert len(api.get(path + "/requests").json()["requests"]) == 3
+    assert api.post(
+        path + "/dismiss", json={"request_id": first["request_id"]}
+    ).json() == {"status": "dismissed"}
+    assert (
+        api.post(
+            path + "/poll", json={"request_id": first["request_id"], "claim": "a" * 64}
+        ).status_code
+        == 403
+    )
+    assert api.post(
+        path + "/request", json={"claim": "c" * 64, "device": "web"}
+    ).is_success
+    assert any(item["request_id"] == peer["request_id"] for item in pairing.list())
+
+
+def test_quest_pairing_resets_stale_progress_and_rejects_rotated_token(
+    client, monkeypatch
+):
+    from venom_module_vision.quest_pairing import QuestPairing
+
+    api, _, _ = client
+    monkeypatch.setattr(scans, "_QUEST_PAIRING", QuestPairing())
+    path = BASE + "/quest-pairing"
+    url = BASE + "/run_1"
+    assert api.post(BASE, json=request("quest").model_dump(mode="json")).is_success
+    old = api.post(url + "/transfer-token", json={"source": "quest"}).json()["token"]
+    progress = {"seq": 0, "status": "paused"}
+    assert api.post(
+        url + "/progress?source=quest",
+        json=progress,
+        headers={"Authorization": "Bearer " + old},
+    ).is_success
+    first = api.post(
+        path + "/request", json={"claim": "a" * 64, "device": "web"}
+    ).json()
+    approval = {"request_id": first["request_id"], "session_id": "run_1"}
+    assert api.post(path + "/approve", json=approval).is_success
+    poll = {"request_id": first["request_id"], "claim": "a" * 64}
+    issued = api.post(path + "/poll", json=poll).json()["token"]
+    auth = {"Authorization": "Bearer " + issued}
+    assert (
+        api.get(url + "/transfer?source=quest", headers=auth).json()["progress"] is None
+    )
+    assert api.post(
+        url + "/progress?source=quest", json={"seq": 0, "status": "ready"}, headers=auth
+    ).is_success
+    assert api.post(url + "/transfer-token", json={"source": "quest"}).is_success
+    assert api.post(path + "/approve", json=approval).status_code == 403
+    assert api.post(path + "/poll", json=poll).status_code == 403
+    second = api.post(
+        path + "/request", json={"claim": "b" * 64, "device": "native"}
+    ).json()
+    assert api.post(
+        path + "/approve", json=approval | {"request_id": second["request_id"]}
+    ).is_success
+    assert (
+        api.post(
+            path + "/dismiss", json={"request_id": second["request_id"]}
+        ).status_code
+        == 409
+    )

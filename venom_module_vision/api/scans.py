@@ -10,6 +10,13 @@ from typing import BinaryIO
 from fastapi import APIRouter, HTTPException, Request, Response
 from starlette.concurrency import run_in_threadpool
 
+from ..quest_pairing import (
+    PairApproval,
+    PairDismissal,
+    PairPoll,
+    PairRequest,
+    QuestPairing,
+)
 from ..scan_sessions import (
     MAX_RECONSTRUCTION_BYTES,
     CaptureRequest,
@@ -37,6 +44,7 @@ _SMALL_BODY = 4096
 _UPLOADS = BoundedSemaphore(2)
 _TOKEN = re.compile(r"Bearer (smx2_[A-Za-z0-9_-]{43})", re.ASCII | re.IGNORECASE)
 _MAX_PROGRESS_BYTES = 8192
+_QUEST_PAIRING = QuestPairing()
 
 
 def _store() -> ScanStore:
@@ -158,6 +166,57 @@ async def create_scan(request: Request, response: Response) -> ScanSession:
     raw = await _read_json(request, _SMALL_BODY)
     return await run_in_threadpool(
         _invoke, lambda: _store().create(CreateScan.model_validate_json(raw))
+    )
+
+
+@router.post("/quest-pairing/request")
+async def request_quest_pairing(request: Request, response: Response):
+    _require_transport_context(request)
+    response.headers.update(_NO_STORE)
+    _invoke(_allow_mutation, "request_quest_pairing")
+    raw = await _read_json(request, _SMALL_BODY)
+    return await run_in_threadpool(
+        _invoke,
+        lambda: _QUEST_PAIRING.request(
+            PairRequest.model_validate_json(raw),
+            request.client.host if request.client else "unknown",
+        ),
+    )
+
+
+@router.post("/quest-pairing/poll")
+async def poll_quest_pairing(request: Request, response: Response):
+    _require_transport_context(request)
+    response.headers.update(_NO_STORE)
+    raw = await _read_json(request, _SMALL_BODY)
+    return await run_in_threadpool(
+        _invoke,
+        lambda: _QUEST_PAIRING.poll(PairPoll.model_validate_json(raw), _store()),
+    )
+
+
+@router.get("/quest-pairing/requests")
+def list_quest_pairing(request: Request, response: Response):
+    _operator_only(request, response)
+    return {"requests": _QUEST_PAIRING.list()}
+
+
+@router.post("/quest-pairing/dismiss")
+async def dismiss_quest_pairing(request: Request, response: Response):
+    _operator_only(request, response)
+    raw = await _read_json(request, _SMALL_BODY)
+    return await run_in_threadpool(
+        _invoke, lambda: _QUEST_PAIRING.dismiss(PairDismissal.model_validate_json(raw))
+    )
+
+
+@router.post("/quest-pairing/approve")
+async def approve_quest_pairing(request: Request, response: Response):
+    _mutation(request, response, "issue_scan_token")
+    raw = await _read_json(request, _SMALL_BODY)
+    return await run_in_threadpool(
+        _invoke,
+        lambda: _QUEST_PAIRING.approve(PairApproval.model_validate_json(raw), _store()),
     )
 
 

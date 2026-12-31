@@ -1086,18 +1086,22 @@ function LiveViews({
                       onClick={() => void togglePower(native)}>{powerLabel}</button>}
                   </div>
                 </header>
-                {powerError === id && <small role="alert">{t("cameraPowerError")}</small>}
-                {native?.robotControl && <RobotCameraControls state={native.robotControl} command={discovery.commandRobot} language={language} />}
-                {quest?.control && <QuestSensorControls control={quest.control} language={language}
-                  command={(sensors, expectedRevision) => request(api + "/quest/control", {
-                    method: "PUT", cache: "no-store", headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ ...sensors, expected_revision: expectedRevision }), signal: AbortSignal.timeout(6000),
-                  })} />}
                 <Viewer frame={frame} t={t} live={{ nativeImage, nativeReady: !!ready, preferNativeRgb: native?.source === "rgbd", standby, details, enlarge: (
                   <button type="button" disabled={!live && selected?.id !== id} onClick={() => setFocus(selected ? "" : id)}>
                     {t(selected ? "restore" : "enlarge")}
                   </button>
                 ) }} />
+                {(powerError === id || native?.robotControl || quest?.control) && (
+                  <div className={styles.cameraControls}>
+                    {powerError === id && <small role="alert">{t("cameraPowerError")}</small>}
+                    {native?.robotControl && <RobotCameraControls state={native.robotControl} command={discovery.commandRobot} language={language} />}
+                    {quest?.control && <QuestSensorControls control={quest.control} language={language}
+                      command={(sensors, expectedRevision) => request(api + "/quest/control", {
+                        method: "PUT", cache: "no-store", headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ ...sensors, expected_revision: expectedRevision }), signal: AbortSignal.timeout(6000),
+                      })} />}
+                  </div>
+                )}
               </article>
               {detail && (
                 <section id={detailId} className={`${styles.sources} ${styles.cameraDetails}`}

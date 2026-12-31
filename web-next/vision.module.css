@@ -434,6 +434,11 @@
   gap: 8px;
   margin-top: 12px;
 }
+.cameraControls {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+}
 .liveToolbar,
 .liveActions {
   display: grid;

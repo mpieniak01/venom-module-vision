@@ -653,6 +653,7 @@ class ScanStore:
         source: SourceKind,
         *,
         reset: bool = False,
+        require_empty: bool = False,
     ) -> TransferToken:
         self._validate_id(session_id)
         with self._connection(write=True) as connection:
@@ -660,6 +661,11 @@ class ScanStore:
             current = self._source(scan, source)
             if "chunk_transfer" not in current.capabilities:
                 raise ScanError("scan_contribution_mismatch")
+            if require_empty:
+                if scan.status != "open" or current.status in {"ready", "published"}:
+                    raise ScanError("scan_not_open")
+                if current.transfer.next_seq:
+                    raise ScanError("scan_transfer_conflict")
             if reset:
                 self._clear_transfer(connection, session_id, source)
                 current = current.model_copy(
