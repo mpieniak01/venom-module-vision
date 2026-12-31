@@ -125,11 +125,10 @@ function Coverage({ label, cells }: Readonly<{ label: string; cells: number[] }>
 }
 
 export function UsbCamera({ request, t }: Readonly<{ request: Request; t: Translate }>) {
-  const [open, setOpen] = useState(false);
-  return <details className={styles.sources} data-usb-camera onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary>{t("usbTitle")}</summary>
-    {open && <CameraControls request={request} t={t} />}
-  </details>;
+  return <section className={styles.sources}>
+    <h2>{t("usbTitle")}</h2>
+    <CameraControls request={request} t={t} />
+  </section>;
 }
 function CameraControls({ request, t }: Readonly<{ request: Request; t: Translate }>) {
   const [status, setStatus] = useState<UsbStatus>();

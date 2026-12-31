@@ -8,7 +8,60 @@ const { chromium } = fromHost("playwright");
 const { build } = fromHost("esbuild");
 const root = resolve(__dirname, "../..");
 
-async function run() {
+function roomFixture() {
+  const frame={id:"local",unit:"m",handedness:"right",axes:["right","up","back"]};
+  const ref={map_id:"room",revision:"r1",sha256:"d".repeat(64)};
+  const layer={kind:"polygon",layer_id:"floor",source_id:"quest",source_revision:"s1",frame_id:frame.id,
+    status:"pending",vertices:[[-2,0,-2],[2,0,-2],[2,0,2],[-2,0,2]]};
+  const document={map_id:ref.map_id,revision:ref.revision,status:"pending",schema_version:1,frame,
+    sources:[{source_id:"quest",revision:"s1"}],layers:[layer]};
+  const objects=["Krzesło niebieskie","Krzesło przy drzwiach","Stół","Laptop","Lampa"].map((display_name,i)=>({
+    object_id:"obj-"+i,display_id:"OBJ-"+i,display_name,category_id:["chair","chair","table","computer","lamp"][i],
+    aliases:[],room_id:"simulation",state:"active",revision:i===0?4:1,
+    current_placement:{map:ref,frame_id:frame.id,unit:frame.unit,axes:frame.axes,
+      geometry:{kind:"point",point:[i%3-1,0,Math.floor(i/3)-0.5]}},
+  }));
+  return {map:{document,sha256:ref.sha256},objects};
+}
+
+async function checkReopenedRoom(page,bundle,room) {
+  const {map_id,revision}=room.map.document;
+  await page.setViewportSize({width:1440,height:960});
+  await page.goto("http://127.0.0.1:12345/vision?"+new URLSearchParams({map:map_id,revision}));
+  await page.evaluate(data=>{
+    window.room=data;
+    window.labels=[];
+    const draw=CanvasRenderingContext2D.prototype.fillText;
+    CanvasRenderingContext2D.prototype.fillText=function(...args){
+      if(this.canvas.closest("[data-object-workspace]"))window.labels.push(args[0]);
+      return draw.apply(this,args);
+    };
+  },room);
+  for(const file of bundle.outputFiles) {
+    if(file.path.endsWith(".css"))await page.addStyleTag({content:file.text});
+    else await page.addScriptTag({content:file.text});
+  }
+  const workspace=page.locator("[data-object-workspace]");
+  await workspace.locator("canvas").waitFor();
+  for(const name of ["Widok 2D","Widok 3D","Widok 2D"]){
+    const button=workspace.getByRole("button",{name,exact:true});
+    if(await button.getAttribute("aria-pressed")!=="true"){
+      await page.evaluate(()=>window.labels=[]);
+      await button.click();
+    }
+    assert.equal(await button.getAttribute("aria-pressed"),"true");
+    await page.waitForFunction(()=>window.room.objects.every(row=>window.labels.includes(row.display_name)));
+    assert.equal(await workspace.locator("[data-catalog-object]").count(),5);
+    for(const row of room.objects){
+      const item=workspace.locator('[data-catalog-object="'+row.object_id+'"]');
+      assert.equal(await item.locator("strong").innerText(),row.display_name);
+      assert((await item.locator("small").innerText()).includes(row.display_id));
+    }
+  }
+  assert(await page.evaluate(()=>window.calls.every(call=>call.method==="GET")));
+}
+
+async function run(room=roomFixture()) {
   const bundle = await build({
     stdin: { contents: `
       import { createRoot } from "react-dom/client";
@@ -21,10 +74,10 @@ async function run() {
       const t=translate("pl");
       const mapFrame={id:"grid",unit:"cell",handedness:"unknown",axes:["image_right","image_down","normal"]};
       const layer={kind:"grid",layer_id:"grid",source_id:"h40",source_revision:"s1",frame_id:"grid",status:"pending",origin:null,step:null,width:4,height:4,cells:Array(16).fill(-1)};
-      const map={map_id:"vacuum",revision:"r1",status:"pending",schema_version:1,frame:mapFrame,sources:[{source_id:"h40",revision:"s1"}],layers:[layer]};
-      const sha256="a".repeat(64);
+      const map=window.room?.map.document??{map_id:"vacuum",revision:"r1",status:"pending",schema_version:1,frame:mapFrame,sources:[{source_id:"h40",revision:"s1"}],layers:[layer]};
+      const sha256=window.room?.map.sha256??"a".repeat(64);
       const ref={map_id:map.map_id,revision:map.revision,sha256};
-      let objects=[];
+      let objects=window.room?.objects??[];
       const events=[];
       window.calls=[];
       window.conflict=false;
@@ -47,8 +100,8 @@ async function run() {
         const path=new URL(url,location.href).pathname.split("/api/vision/v1")[1];
         const body=init?.body?JSON.parse(init.body):null;
         window.calls.push({path,body,method:init?.method||"GET"});
-        if(path==="/maps")return {maps:[{...ref,status:map.status,frame:mapFrame,layer_count:1,sources:map.sources}]};
-        if(path==="/maps/vacuum/r1")return {document:map,sha256};
+        if(path==="/maps")return {maps:[{...ref,status:map.status,frame:map.frame,layer_count:map.layers.length,sources:map.sources}]};
+        if(path==="/maps/"+map.map_id+"/"+map.revision)return {document:map,sha256};
         if(path==="/objects/categories")return {categories};
         if(path==="/objects/proposals")return {proposals:[],next_cursor:null};
         if(path==="/objects"&&!body)return {objects,next_cursor:null};
@@ -155,6 +208,7 @@ async function run() {
     assert(!("track_id" in manual));
     await page.setViewportSize({width:375,height:800});
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"mobile catalog overflow");
+    await checkReopenedRoom(page,bundle,room);
     assert.deepEqual(errors,[]);
     console.log("Object catalog OK: inverse map hit, ambiguity, deep-linked map, atomic point placement, undo/redo, conflict, exact frame association and mobile");
   } finally { await browser.close(); }

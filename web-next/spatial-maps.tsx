@@ -9,6 +9,7 @@ import { SpatialRegistration } from "./spatial-registration";
 import { EnvironmentQualification } from "./environment-qualification";
 import { SpatialSpaces } from "./spatial-spaces";
 import { SpatialObjects } from "./spatial-objects";
+import { LocationManager, LocationProvider } from "./spatial-locations";
 
 type Status = "pending" | "validated" | "invalid";
 type Point = [number, number, number];
@@ -478,16 +479,22 @@ function MapCatalog({ request, uuid, t, lang, initialSelection, initialObject, e
   );
 }
 
-export function SpatialMaps({ request, uuid, t, lang = "pl", objectId, onCamera }: Readonly<Transport & {
-  t:Translate;lang?:Language;objectId?:string;onCamera?:(source:string,device?:string)=>void;
+export function SpatialMaps({ request, uuid, t, lang = "pl", objectId, onCamera, active = false }: Readonly<Transport & {
+  t:Translate;lang?:Language;objectId?:string;onCamera?:(source:string,device?:string)=>void;active?:boolean;
 }>) {
   const [open, setOpen] = useState(Boolean(objectId));
-  const [tab, setTab] = useState<"maps" | "scans" | "registration" | "spaces" | "objects">(objectId?"objects":"maps");
+  const [tab, setTab] = useState<"maps" | "scans" | "registration" | "spaces" | "objects" | "locations">(objectId?"objects":"maps");
   const [selection, setSelection] = useState("");
   const [targetObject,setTargetObject] = useState(objectId);
   const [dirty,setDirty] = useState(false);
   const markDirty=useCallback((value:boolean)=>setDirty(value),[]);
   const section=useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    if (active && section.current) {
+      section.current.open = true;
+      setOpen(true);
+    }
+  }, [active]);
   function switchTab(next:typeof tab){
     if(tab==="objects"&&next!==tab&&dirty&&!window.confirm(t("objectDraft")))return;
     if(next!=="objects")setTargetObject(undefined);
@@ -515,13 +522,14 @@ export function SpatialMaps({ request, uuid, t, lang = "pl", objectId, onCamera 
       setOpen(event.currentTarget.open);
     }}>
       <summary><span className={styles.mapTitle}><Map size={18}/>{t("mapTitle")}</span></summary>
-      {open && <>
+      {open && <LocationProvider request={request}>
         <nav className={styles.scanActions}>
           <button aria-pressed={tab === "maps"} onClick={() => switchTab("maps")}>{t("mapSaved")}</button>
           <button aria-pressed={tab === "objects"} onClick={() => switchTab("objects")}>{t("objectCatalog")}</button>
           <button aria-pressed={tab === "scans"} onClick={() => switchTab("scans")}>{t("scanTitle")}</button>
           <button aria-pressed={tab === "registration"} onClick={() => switchTab("registration")}>{t("registrationTitle")}</button>
           <button aria-pressed={tab === "spaces"} onClick={() => switchTab("spaces")}>{t("spaceTitle")}</button>
+          <button aria-pressed={tab === "locations"} onClick={() => switchTab("locations")}>{t("locationTitle")}</button>
         </nav>
         {(tab === "maps"||tab==="objects") && <MapCatalog request={request} uuid={uuid} t={t} lang={lang}
           initialSelection={selection} initialObject={targetObject} editor={tab==="objects"} onEdit={editMap}
@@ -533,7 +541,8 @@ export function SpatialMaps({ request, uuid, t, lang = "pl", objectId, onCamera 
           <SpatialRegistration request={request} t={t} validateMap={validSummary} renderMap={summary => <RevisionView key={summary.sha256} summary={summary} request={request} t={t} />} />
         </>}
         {tab === "spaces" && <SpatialSpaces request={request} t={t} onOpenMap={openMap} />}
-      </>}
+        {tab === "locations" && <LocationManager uuid={uuid} t={t} />}
+      </LocationProvider>}
     </details>
   );
 }

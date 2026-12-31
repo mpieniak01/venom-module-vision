@@ -150,8 +150,8 @@ module.exports = async function testSharedSpace(page, base) {
     const editor = page.locator("section").filter({has: page.getByRole("heading", {name: "Nowa rewizja wspólnej przestrzeni", exact: true})}).last();
     await editor.getByLabel("Identyfikator przestrzeni", {exact: true}).fill("floor");
     await editor.getByLabel("Rewizja", {exact: true}).fill("r2");
-    await editor.getByLabel("Budynek", {exact: true}).fill("home");
-    await editor.getByLabel("Poziom", {exact: true}).fill("ground");
+    await editor.getByLabel("Budynek", {exact: true}).selectOption("home");
+    await editor.getByLabel("Poziom", {exact: true}).selectOption("ground");
     await editor.getByLabel("Poprzednia rewizja", {exact: true}).selectOption("r1");
     await editor.getByLabel("Mapa docelowa", {exact: true}).selectOption(JSON.stringify([target.map_id,target.revision,target.sha256]));
     assert.equal(await editor.getByRole("checkbox").count(), 2, "registration target bound exactly");

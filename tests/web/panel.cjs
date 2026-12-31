@@ -270,8 +270,20 @@ async function run() {
     ];
     const mapSummaries = mapRecords.map(({ sha256, document: { layers, schema_version, sources, ...doc } }) =>
       ({ ...doc, sha256, sources, layer_count: layers.length }));
+    let locations = {buildings: [
+      {id: "home", name: "Dom", levels: [{id: "ground", name: "Parter", rooms: []}]},
+      {id: "building-1", name: "Budynek 1", levels: [{id: "level-1", name: "Poziom 1", rooms: [{id: "salon", name: "Salon"}]}]},
+    ]};
     await page.route("**/*", async (route) => {
       const req = route.request();
+      if (!origin && req.url() === base + "/api/vision/v1/locations") {
+        if (req.method() === "PUT") {
+          const change = req.postDataJSON();
+          assert.deepEqual(change.expected, locations);
+          locations = change.updated;
+        }
+        return route.fulfill({json: locations});
+      }
       if (!origin && req.url().startsWith(base + "/api/vision/v1/usb-rgb-ir/")) {
         const name = new URL(req.url()).pathname.split("/usb-rgb-ir/")[1];
         if (name === "status") return route.fulfill({ json: usbStatus });
@@ -373,7 +385,7 @@ async function run() {
         scanRequests.push([req.method(), url.pathname, url.search]);
         if (!id && req.method() === "GET") return route.fulfill({ json: { sessions: [...scanSessions.values()] } });
         if (!id && req.method() === "POST") {
-          const { session_id, label, sources, contributions, building_id, level_id } = req.postDataJSON();
+          const { session_id, label, sources, contributions, building_id, level_id, room_id } = req.postDataJSON();
           const session = { schema_version: 1, session_id, label, status: "open", created_ms: 1, updated_ms: 1,
             sources: sources.map(source => ({ source, status: "waiting", error: null, map: null, input_map: null,
               layer_count: null, sample_count: null, point_count: null, input_kind: source === "usb" ? "reconstruction" : "map",
@@ -381,6 +393,7 @@ async function run() {
           if (label === "Direct scan") {
             assert.equal(building_id, "building-1");
             assert.equal(level_id, "level-1");
+            assert.equal(room_id, "salon");
             assert.deepEqual(contributions, {usb: "observation"});
             const quest = session.sources.find(source => source.source === "quest");
             Object.assign(quest, {contribution: "geometry", capabilities: ["map_upload", "chunk_transfer", "progress"], capture_status: "waiting"});
@@ -640,8 +653,9 @@ async function run() {
     assert.equal(requests.length, 0);
     assert.equal(await page.locator("[data-slot]").count(), 0);
     if (!origin) {
-      const usb = page.locator("details").filter({ has: page.getByText("USB RGB–IR · kamera i kalibracja", { exact: true }) });
-      await usb.locator("summary").click();
+      await page.getByRole("button", { name: "Kalibracja", exact: true }).click();
+      const usb = page.locator("section").filter({ has: page.getByRole("heading", { name: "USB RGB–IR · kamera i kalibracja", exact: true }) }).last();
+      assert.equal(await page.getByRole("button", { name: "Kalibracja", exact: true }).getAttribute("aria-pressed"), "true");
       await usb.getByRole("button", { name: "Uruchom RGB/IR" }).click();
       await usb.getByRole("img", { name: "RGB", exact: true }).waitFor();
       await usb.getByRole("img", { name: "IR", exact: true }).waitFor();
@@ -651,7 +665,7 @@ async function run() {
       assert(await usb.getByRole("button", { name: "Dopasuj profil" }).isDisabled());
       await usb.getByRole("button", { name: "Zatrzymaj RGB/IR" }).click();
       await usb.getByText("stopped", { exact: false }).waitFor();
-      await usb.locator("summary").click();
+      await page.getByRole("button", { name: "Na żywo", exact: true }).click();
       await page.locator("[data-live=rgbd]").waitFor({ state: "detached" });
       console.log("USB RGB/IR workspace OK: scoped view, paired images, guided progress and stop");
     }
@@ -1107,7 +1121,20 @@ async function run() {
       await page.getByRole("heading", { name: "Aktywne podglądy · 7" }).waitFor();
       assert.equal(mapRequests.length, 0, "maps are fetched only on demand");
       assert.equal(scanRequests.length, 0, "scans are fetched only on demand");
-      await page.getByText("Mapy przestrzeni", { exact: true }).click();
+      await page.getByRole("button", { name: "Mapy", exact: true }).click();
+      await page.getByText("Mapy przestrzeni", { exact: true }).waitFor();
+      await page.getByText("Brak zapisanych map.", { exact: true }).waitFor();
+      await click("Lokalizacje");
+      await page.getByLabel("Budynek", {exact: true}).selectOption("building-1");
+      await page.getByLabel("Kondygnacja", {exact: true}).selectOption("level-1");
+      await page.getByLabel("Pomieszczenie", {exact: true}).selectOption("salon");
+      const roomEditor = page.locator("section").filter({has: page.getByRole("heading", {name: "Pomieszczenie", exact: true})}).last();
+      await roomEditor.getByLabel("Zmień nazwę", {exact: true}).fill("Salon główny");
+      await roomEditor.getByRole("button", {name: "Zmień nazwę", exact: true}).click();
+      await click("Zapisz lokalizacje");
+      await page.getByText("Zapisano lokalizacje.", {exact: true}).waitFor();
+      assert.equal(locations.buildings[1].levels[0].rooms[0].name, "Salon główny");
+      await click("Zapisane mapy");
       await page.getByText("Brak zapisanych map.", { exact: true }).waitFor();
       assert.equal(await page.locator("[data-live] img").count(), 7);
       mapMode = "failed";
@@ -1327,8 +1354,9 @@ async function run() {
       await page.locator("canvas[data-map-kind=grid]").waitFor();
       await click("Kreator skanowania");
       await page.getByLabel("Nazwa skanu").fill("Direct scan");
-      await page.getByLabel("Budynek").fill("building-1");
-      await page.getByLabel("Kondygnacja").fill("level-1");
+      await page.getByLabel("Budynek").selectOption("building-1");
+      await page.getByLabel("Kondygnacja").selectOption("level-1");
+      await page.getByLabel("Pomieszczenie", {exact: true}).selectOption("salon");
       await page.getByLabel("Quest · geometria pomieszczenia").check();
       await page.getByLabel("USB RGB-D · rekonstrukcja głębi").check();
       await page.getByLabel("Rodzaj wkładu USB").selectOption("observation");
@@ -1373,6 +1401,7 @@ async function run() {
       await page.locator("canvas[data-map-kind=grid]").waitFor();
       await page.getByText("Mapy przestrzeni", { exact: true }).click();
       await page.locator("canvas[data-map-kind]").waitFor({ state: "detached" });
+      await page.getByRole("button", { name: "Na żywo", exact: true }).click();
       console.log("Scan wizard OK: on-demand sessions, H40 read/retry, Quest upload/retry, USB JSONL counts, recover finish, cancel, open saved map, registration and mobile");
       assert.equal(await page.locator("[data-live] img").count(), 7);
       assert(mapRequests.every(path => !path.endsWith("/active")));

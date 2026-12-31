@@ -6,6 +6,7 @@ import { type MapRecord } from "./spatial-maps";
 import { boxEdges,geometryPoints,mapRef,refKey,sameMap,endpoint,readOptions,type Geometry,type ObjectProposal,type ObjectRecord,type ObjectSuggestion } from "./spatial-objects-contract";
 import { useObjectEditor,type Draft,type ObjectProps } from "./spatial-objects-state";
 import styles from "./vision.module.css";
+import { LocationFields } from "./spatial-locations";
 
 function markerFor(id:string,label:string,geometry:Geometry,map:MapRecord,selected=false):EditorMarker|null {
   const layer=geometry.kind==="mesh_reference"?map.document.layers.find(layer=>layer.layer_id===geometry.layer_id):undefined;
@@ -196,9 +197,8 @@ export function SpatialObjects(props:Readonly<ObjectProps&{lang:Language}>) {
             <label>{t("objectCategory")} <select value={draft.category_id} onChange={event=>edit({...draft,category_id:event.target.value})}>
               {categories.map(value=><option key={value.category_id} value={value.category_id}>{value.labels[lang]}</option>)}
             </select></label>
-            <label>{t("objectBuilding")} <input value={draft.building_id??""} maxLength={128} onChange={event=>edit({...draft,building_id:event.target.value||null})}/></label>
-            <label>{t("objectLevel")} <input value={draft.level_id??""} maxLength={128} onChange={event=>edit({...draft,level_id:event.target.value||null})}/></label>
-            <label>{t("objectRoom")} <input value={draft.room_id??""} maxLength={128} onChange={event=>edit({...draft,room_id:event.target.value||null})}/></label>
+            <LocationFields key={activeId ?? "new"} autoDefault={!active} t={t} value={{building: draft.building_id ?? "", level: draft.level_id ?? "", room: draft.room_id ?? ""}}
+              onChange={value => edit({...draft, building_id: value.building || null, level_id: value.level || null, room_id: value.room || null})}/>
             <label>{t("objectAliases")} <input value={draft.aliases.join(",")} onChange={event=>edit({...draft,aliases:event.target.value.split(",")})}/></label>
             <label>{t("objectMobility")} <select value={draft.mobility} onChange={event=>edit({...draft,mobility:event.target.value as Draft["mobility"]})}>
               <option value="unknown">{t("objectUnknown")}</option><option value="fixed">{t("objectFixed")}</option><option value="movable">{t("objectMovable")}</option></select></label>

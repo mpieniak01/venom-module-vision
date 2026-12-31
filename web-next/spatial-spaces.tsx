@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, type Transport } from "./stream";
 import { type Translate } from "./messages";
 import styles from "./vision.module.css";
+import { LocationFields, useLocationNames } from "./spatial-locations";
 
 const path = api + "/spaces";
 const maxFile = 256 * 1024;
@@ -241,8 +242,8 @@ function RevisionEditor({ catalogue, busy, onSave, t }: Readonly<{catalogue: Cat
     <p>{t("spaceNewHelp")}</p>
     <label>{t("spaceId")} <input value={spaceId} maxLength={128} disabled={busy} onChange={event => setSpaceId(event.target.value)}/></label>
     <label>{t("mapRevision")} <input value={revision} maxLength={128} disabled={busy} onChange={event => setRevision(event.target.value)}/></label>
-    <label>{t("spaceBuilding")} <input value={building} maxLength={128} disabled={busy} onChange={event => setBuilding(event.target.value)}/></label>
-    <label>{t("spaceLevel")} <input value={level} maxLength={128} disabled={busy} onChange={event => setLevel(event.target.value)}/></label>
+    <LocationFields autoDefault t={t} room={false} levelLabel={t("spaceLevel")} disabled={busy}
+      value={{building, level, room: ""}} onChange={value => {setBuilding(value.building); setLevel(value.level);}}/>
     <label>{t("spacePrevious")}
       <select aria-label={t("spacePrevious")} value={earlier.some(item => item.record.request.revision === previous) ? previous : ""} disabled={busy} onChange={event => setPrevious(event.target.value)}>
         <option value="">{t("spaceNoPrevious")}</option>
@@ -272,6 +273,7 @@ function RevisionEditor({ catalogue, busy, onSave, t }: Readonly<{catalogue: Cat
 }
 
 export function SpatialSpaces({request, t, onOpenMap}: Readonly<{request: Request; t: Translate; onOpenMap: (ref: MapRef) => void}>) {
+  const locationName = useLocationNames();
   const [catalogueData, setCatalogueData] = useState<{request: Request; value: Catalogue}>();
   const [detailData, setDetailData] = useState<{request: Request; value: RegistrationDetail}>();
   const [selected, setSelected] = useState("");
@@ -358,7 +360,7 @@ export function SpatialSpaces({request, t, onOpenMap}: Readonly<{request: Reques
             </select>
           </label>
           <div data-space-status={current.record.status}>
-            <p>{stateLabel(t, current.record.status)} · {current.record.request.building_id} / {current.record.request.level_id}</p>
+            <p>{stateLabel(t, current.record.status)} · {locationName(current.record.request.building_id, current.record.request.level_id)}</p>
             <p>SHA-256 {current.sha256}</p>
             <JsonDownload value={current} filename={"space-" + current.sha256 + ".json"} t={t}/>
             {current.record.request.previous_revision && <p>{t("spacePrevious")} {current.record.request.previous_revision}</p>}

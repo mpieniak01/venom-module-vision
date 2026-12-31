@@ -526,6 +526,8 @@ type WorkspaceProps = PanelProps & {
   refresh: () => void;
   refreshing: boolean;
   checked: string;
+  tab: "live" | "library" | "maps" | "calibration";
+  setTab: (tab: "live" | "library" | "maps" | "calibration") => void;
 };
 const panels = [
   ["Smart Life", "/smart-life"],
@@ -1145,7 +1147,7 @@ function LiveViews({
 function Workspace(props: Readonly<WorkspaceProps>) {
   const { language } = props;
   const t = translate(language);
-  const [live, setLive] = useState(true);
+  const { tab, setTab } = props;
 
   return (
     <>
@@ -1154,23 +1156,30 @@ function Workspace(props: Readonly<WorkspaceProps>) {
           <h1>
             <Aperture size={28} /> Venom Vision
           </h1>
-          <p>{t(live ? "liveHint" : "info")}</p>
+          {(tab === "live" || tab === "library") && <p>{t(tab === "live" ? "liveHint" : "info")}</p>}
         </div>
         <div className={styles.layers}>
-          <button aria-pressed={live} onClick={() => setLive(true)}>
+          <button aria-pressed={tab === "live"} onClick={() => setTab("live")}>
             <Video size={16} /> {t("live")}
           </button>
           <button
-            aria-pressed={!live}
-            onClick={() => {
-              setLive(false);
-            }}
+            aria-pressed={tab === "library"}
+            onClick={() => setTab("library")}
           >
             <FileVideo size={16} /> {t("library")}
           </button>
+          <button aria-pressed={tab === "maps"} onClick={() => setTab("maps")}>
+            <Layers size={16} /> {t("mapsTab")}
+          </button>
+          <button aria-pressed={tab === "calibration"} onClick={() => setTab("calibration")}>
+            <Focus size={16} /> {t("calibrationTab")}
+          </button>
         </div>
       </div>
-      {live ? <><LiveViews {...props} /><UsbCamera request={props.request} t={t} /></> : <Library {...props} />}
+      <div hidden={tab === "maps" || tab === "calibration"}>
+        {tab !== "library" ? <LiveViews {...props} /> : <Library {...props} />}
+      </div>
+      {tab === "calibration" && <UsbCamera request={props.request} t={t} />}
     </>
   );
 }
@@ -1312,6 +1321,11 @@ export default function VisionPanel(props: Readonly<PanelProps>) {
   const [checked, setChecked] = useState("");
   const [cameraNavigationError,setCameraNavigationError]=useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [tab, setTab] = useState<"live" | "library" | "maps" | "calibration">("live");
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.has("object") || (params.has("map") && params.has("revision"))) setTab("maps");
+  }, []);
   const refresh = useCallback(() => setAttempt((n) => n + 1), []);
   const { request } = props;
   useEffect(() => {
@@ -1362,18 +1376,25 @@ export default function VisionPanel(props: Readonly<PanelProps>) {
           refresh={refresh}
           refreshing={refreshing}
           checked={checked}
+          tab={tab}
+          setTab={setTab}
         />
       )}
-      <SpatialMaps request={request} uuid={props.uuid} t={t} lang={props.language} onCamera={(source,device)=>{
-        const slots=Array.from(document.querySelectorAll<HTMLElement>("[data-slot],[data-usb-camera]")).filter(element=>element.dataset.slot===source||(source==="rgbd"&&element.hasAttribute("data-usb-camera")));
+      <div hidden={tab !== "maps"}>
+      <SpatialMaps request={request} uuid={props.uuid} t={t} lang={props.language} active={tab === "maps"} onCamera={(source,device)=>{
+        setTab("live");
+        requestAnimationFrame(() => {
+        const slots=Array.from(document.querySelectorAll<HTMLElement>("[data-slot]")).filter(element=>element.dataset.slot===source);
         const exact=slots.find(element=>device&&element.dataset.device===device);
         const fallback=slots.filter(element=>!device||!element.dataset.device);
         const target=exact??(fallback.length===1?fallback[0]:undefined);
         setCameraNavigationError(!target);
         if(target){target.setAttribute("tabindex","-1");target.focus({preventScroll:true});target.scrollIntoView({block:"start"});}
+        });
       }} />
-      {cameraNavigationError&&<p role="status">{t("objectCameraUnavailable")}</p>}
       <ActiveReplayPreview t={t} />
+      </div>
+      {cameraNavigationError&&<p role="status">{t("objectCameraUnavailable")}</p>}
     </section>
     </CatalogNames>
   );

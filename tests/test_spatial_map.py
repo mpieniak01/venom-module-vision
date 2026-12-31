@@ -503,3 +503,36 @@ def test_registration_endpoint_uses_catalogue_and_operator_policy(grid, map_clie
     ]
     payload["target"]["sha256"] = "0" * 64
     assert client.post(url, json=payload).status_code == 422
+
+
+def test_location_dictionary_from_saved_h40_map(grid, map_client, tmp_path):
+    client, policy, operations = map_client
+    policy.resolve_module_state_path = lambda **kwargs: tmp_path / kwargs["file_name"]
+    grid["layers"][0]["metadata"] = {
+        "adapter": "xiaomi.h40",
+        "rooms": [
+            {"id": "bedroom", "name": "Sypialnia"},
+            {"id": "bathroom", "name": "Łazienka"},
+        ],
+    }
+    catalog = MapCatalog(tmp_path / "spatial-maps")
+    original = catalog.import_map(MapDocument.model_validate(grid))
+    url = "/api/vision/v1/locations"
+    initial = client.get(url).json()
+    level = initial["buildings"][0]["levels"][0]
+    assert [room["name"] for room in level["rooms"]] == ["Sypialnia", "Łazienka"]
+    assert not (tmp_path / "locations.json").exists()
+    updated = deepcopy(initial)
+    updated["buildings"][0]["levels"][0]["name"] = "Parter"
+    updated["buildings"][0]["levels"][0]["rooms"][0]["name"] = "Sypialnia główna"
+    assert (
+        client.put(url, json={"expected": initial, "updated": updated}).json()
+        == updated
+    )
+    assert client.get(url).json() == updated
+    assert (
+        client.put(url, json={"expected": initial, "updated": initial}).status_code
+        == 409
+    )
+    assert catalog.get(original.document.map_id, original.document.revision) == original
+    assert operations[-1]["operation_name"] == "save_locations"
