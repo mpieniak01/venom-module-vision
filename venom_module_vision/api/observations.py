@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
+from ..locations import location_lock, read_locations, write_locations
 from ..object_observations import (
     ManualLink,
     ObservationBuffer,
@@ -15,6 +16,7 @@ from ..object_observations import (
     Revoke,
 )
 from ..spatial_map import Identifier
+from . import locations
 from .maps import _allow_mutation, _operator_view
 
 router = APIRouter(prefix="/observations")
@@ -73,6 +75,7 @@ def _invoke(action):
         statuses = {
             "observation_not_found": 404,
             "observation_bbox_invalid": 422,
+            "unknown_observed_room": 422,
             "observation_capacity_reached": 507,
         }
         raise HTTPException(statuses.get(code, 409), code) from None
@@ -90,9 +93,26 @@ async def manual_link(request: Request, response: Response):
     _operator_view(request, response)
     _invoke(lambda: _allow_mutation("object_observation_link"))
     body = await _body(request, ManualLink)
-    return await run_in_threadpool(
-        _invoke, lambda: buffer.link(body, _store(), _catalog())
-    )
+    return await run_in_threadpool(_invoke, lambda: _link(body))
+
+
+def _link(body):
+    catalog = _catalog()
+    if body.observed_room is None:
+        return buffer.link(body, _store(), catalog)
+    path = locations._path()
+    with location_lock(path):
+        try:
+            directory = read_locations(path, catalog.maps)
+        except (OSError, ValueError):
+            raise OSError("location_catalog_unavailable") from None
+        if not body.observed_room.exists(directory):
+            raise ObservationError("unknown_observed_room")
+        if not path.exists():
+            # Preserve the selected seed room through later map import, just as
+            # when the operator creates a room-to-map binding.
+            write_locations(path, directory)
+        return buffer.link(body, _store(), catalog)
 
 
 @router.post("/{observation_id}/revoke")
