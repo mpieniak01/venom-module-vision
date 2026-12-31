@@ -13,11 +13,19 @@ type Memory = {
   last_seen_at: number | null;
   source_id: string | null;
   source_name: string | null;
+  memory_version?: number;
+  confirmed_at?: number | null;
+  observed_at?: number | null;
+  captured_ms?: number | null;
+  capture_clock?: "session_relative" | null;
+  last_seen_room?: string | null;
+  room_conflict?: boolean;
   status: "catalog_only" | "confirmed" | "recent" | "conflict";
 };
 
 function timestamp(ms: number) {
   const date = new Date(ms);
+  if (!Number.isFinite(date.getTime())) return null;
   return <time dateTime={date.toISOString()}>{date.toLocaleString(undefined, {
     dateStyle: "short", timeStyle: "short",
   })}</time>;
@@ -28,24 +36,33 @@ function timestamp(ms: number) {
 export function ObjectMemory({ id, request, t }: Readonly<{
   id: string; request: Transport["request"]; t: Translate;
 }>) {
-  const [value, setValue] = useState<Memory | null>();
+  const [result, setResult] = useState<{id:string; request:Transport["request"]; value:Memory | null}>();
+  const value = result?.id === id && result.request === request ? result.value : undefined;
   useEffect(() => {
     const abort = new AbortController();
     void request<Memory>(objectUrl(id) + "/memory", readOptions(abort.signal))
       .then(record => {
-        if (!abort.signal.aborted) setValue(record?.object_id === id ? record : null);
+        if (!abort.signal.aborted) setResult({id, request, value: record?.object_id === id ? record : null});
       })
-      .catch(() => { if (!abort.signal.aborted) setValue(null); });
+      .catch(() => { if (!abort.signal.aborted) setResult({id, request, value: null}); });
     return () => abort.abort();
   }, [id, request]);
   if (value === undefined) return null;
   if (!value || value.object_id !== id) return <small>{t("memoryUnavailable")}</small>;
+  const confirmedAt = value.memory_version === 2 ? value.confirmed_at : value.last_seen_at;
   return <div data-object-memory>
     <strong>{value.name}</strong> · {t("memoryAssigned")} {value.assigned_room ?? t("memoryNoRoom")}
     <br />
-    {value.last_seen_at !== null && value.source_id ?
-      <span>{t("memoryConfirmed")} · {value.source_name ?? value.source_id} · {timestamp(value.last_seen_at)}</span> :
+    {confirmedAt != null && value.source_id ?
+      <>
+        <span>{t("memoryConfirmed")} · {value.source_name ?? value.source_id} · {t("memoryConfirmationTime")} {timestamp(confirmedAt)}</span>
+        <br/><span>{t("memoryObservedRoom")} {value.last_seen_room ?? t("memoryUnknownRoom")}</span>
+        <br/><small>{value.observed_at != null ? <>{t("memoryCaptureTime")} {timestamp(value.observed_at)}</> : t("memoryCaptureUnknown")}</small>
+        {value.capture_clock === "session_relative" && value.captured_ms != null && <details>
+          <summary>{t("mapTechnical")}</summary><small>{t("memorySessionClock")} {value.captured_ms} ms</small>
+        </details>}
+      </> :
       <span>{t("memoryEntry")} · {timestamp(value.updated_at)} · {t("memoryNoView")}</span>}
-    {value.status === "conflict" && <p>{t("memoryConflict")}</p>}
+    {value.room_conflict ? <p>{t("memoryRoomConflict")}</p> : value.status === "conflict" && <p>{t("memoryConflict")}</p>}
   </div>;
 }
