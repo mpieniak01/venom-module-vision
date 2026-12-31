@@ -233,6 +233,7 @@ async function run() {
     const wifiState = () => wifiConfigured ? [{ entity_id: "switch.camera", active: sharedPreviewActive, ...(wifiManaged ? {available: true, enabled: wifiEnabled, streaming: sharedPreviewActive} : {}) }] : [];
     let robotsActive = false;
     let robotsAvailable = false;
+    let robotControlsAvailable = false;
     let failRiderSnapshot = false;
     const loonaId = "12345678-1234-1234-1234-123456789abc";
     const scans = [];
@@ -385,6 +386,14 @@ async function run() {
         const url = new URL(req.url());
         const [id, command] = url.pathname.substring("/api/vision/v1/scans".length).split("/").filter(Boolean);
         scanRequests.push([req.method(), url.pathname, url.search]);
+        if (id === "quest-pairing" && command === "requests") return route.fulfill({json: {requests: [
+          {request_id: "a".repeat(32), device: "native", created_ms: Date.now(), expires_ms: Date.now() + 60000}
+        ]}});
+        if (id === "quest-pairing" && command === "approve") {
+          assert.equal(req.postDataJSON().request_id, "a".repeat(32));
+          assert(scanSessions.has(req.postDataJSON().session_id));
+          return route.fulfill({json: {status: "approved"}});
+        }
         if (!id && req.method() === "GET") return route.fulfill({ json: { sessions: [...scanSessions.values()] } });
         if (!id && req.method() === "POST") {
           const { session_id, label, sources, contributions, building_id, level_id, room_id } = req.postDataJSON();
@@ -507,6 +516,16 @@ async function run() {
         wifiEnabled = req.postDataJSON().state === "on";
         if (!wifiEnabled) sharedPreviewActive = false;
         return route.fulfill({ json: { ok: true } });
+      }
+      if (!origin && robotControlsAvailable && new URL(req.url()).pathname === "/api/v1/rider/camera/power") {
+        assert.equal(req.method(), "GET");
+        return route.fulfill({ json: { available: true, enabled: true, streaming: true, reason: "live", controllable: false } });
+      }
+      if (!origin && robotControlsAvailable && req.url() === base + "/api/loona/v1/camera/control") {
+        assert.equal(req.method(), "GET");
+        return route.fulfill({ json: { available: true, enabled: true, streaming: true, reason: "live", controllable: true,
+          reservation_generation: 2, media_id: loonaId, frame_age_seconds: 0.1,
+          controls: { camera: true, microphone: true, voice_interaction: true, ai_draw: true } } });
       }
       if (!origin && req.url() === base + "/api/v1/rider/camera/pipeline") {
         scans.push("rider");
@@ -1380,6 +1399,10 @@ async function run() {
       await quest.locator("[data-capture-status=waiting]").waitFor();
       assert.equal(await usb.locator("input[type=file]").count(), 0);
       assert.match(await quest.getByRole("link", {name: "Otwórz skaner XR"}).getAttribute("href"), /^\/xr\?session=[^&]+$/);
+      assert.equal(await quest.getByLabel("Token skanera").isVisible(), false);
+      await quest.getByRole("button", {name: "Połącz ze skanem"}).click();
+      await quest.getByText("Połączono. Mapa pojawi się po zakończeniu skanu.").waitFor();
+      await quest.getByText("Połączenie awaryjne", {exact: true}).click();
       await quest.getByRole("button", {name: "Wygeneruj token sesji"}).click();
       await quest.getByLabel("Token skanera").waitFor();
       assert.equal(await quest.getByLabel("Token skanera").inputValue(), "test-pairing-token");
@@ -1532,6 +1555,27 @@ async function run() {
       console.log(
         "Camera wall OK: 5 tabs + 2 codes, focus, mobile, isolation, expiry, frozen feed recovery, Quest STOP and legacy rollback",
       );
+      wifiConfigured = true;
+      sharedPreviewActive = true;
+      robotsActive = true;
+      robotControlsAvailable = true;
+      await click("Odśwież kamery");
+      await page.locator("[data-live=xiaomi]").waitFor();
+      const riderCard = page.locator("[data-slot=rider]");
+      const loonaCard = page.locator("[data-slot=loona]");
+      await loonaCard.getByRole("checkbox", { name: /Rysowanie AI/ }).waitFor();
+      await riderCard.getByRole("checkbox", { name: /Kamera/ }).waitFor();
+      for (const card of [riderCard, loonaCard]) {
+        const preview = await card.locator("[data-preview-viewport]").boundingBox();
+        const settings = await card.locator("[data-camera-settings]").boundingBox();
+        const cameras = await card.getByRole("checkbox", { name: /Kamera/ }).boundingBox();
+        assert(cameras.y > preview.y + preview.height, "robot controls must follow the preview");
+        assert(cameras.y > settings.y + settings.height, "robot controls must follow the standard actions");
+      }
+      const xiaomiPreview = await page.locator("[data-slot=xiaomi] [data-preview-viewport]").boundingBox();
+      const riderPreview = await riderCard.locator("[data-preview-viewport]").boundingBox();
+      assert(Math.abs(xiaomiPreview.y - riderPreview.y) < 0.6, "robot controls must not offset previews on the same row");
+      console.log("Robot camera control layout OK: aligned previews and controls below standard actions");
     }
     if (origin) {
       const code = "f".repeat(32);

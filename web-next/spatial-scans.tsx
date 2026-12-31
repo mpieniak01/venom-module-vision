@@ -70,6 +70,62 @@ function errorMessage(error: unknown): Message {
 type Mutate = (operation: (signal: AbortSignal) => Promise<Session>, id?: string) => Promise<boolean>;
 type Device = { entity_id: string; name: string };
 
+type QuestPairRequest = { request_id: string; device: "native" | "web"; created_ms: number; expires_ms: number };
+
+function QuestPairRequests({ session, request, t }: Readonly<{ session: Session; request: Request; t: Translate }>) {
+  const [pending, setPending] = useState<QuestPairRequest[]>([]);
+  const [approved, setApproved] = useState(false);
+  const [failure, setFailure] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const approval = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function refresh() {
+      try {
+        const result = await request<{ requests: QuestPairRequest[] }>(path + "/quest-pairing/requests", read(controller.signal));
+        if (!controller.signal.aborted) {
+          setPending(result.requests.filter(item =>
+            /^[a-f0-9]{32}$/.test(item.request_id) && ["native", "web"].includes(item.device) &&
+            Number.isFinite(item.created_ms) && item.expires_ms > Date.now()));
+        }
+      } catch {
+        if (!controller.signal.aborted) setPending([]);
+      } finally {
+        if (!controller.signal.aborted) timer = setTimeout(() => void refresh(), 2500);
+      }
+    }
+    void refresh();
+    return () => { controller.abort(); clearTimeout(timer); approval.current?.abort(); };
+  }, [request]);
+  async function accept(item: QuestPairRequest) {
+    if (busy) return;
+    const controller = new AbortController();
+    approval.current = controller;
+    setBusy(true);
+    setFailure(false);
+    try {
+      const result = await request<{status: string}>(path + "/quest-pairing/approve",
+        post(controller.signal, JSON.stringify({ request_id: item.request_id, session_id: session.session_id })));
+      if (result.status !== "approved") throw new Error("quest_pairing");
+      if (!controller.signal.aborted) setApproved(true);
+    } catch {
+      if (!controller.signal.aborted) setFailure(true);
+    } finally {
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+  return <section aria-label={t("scanQuestPairing")}>
+    {approved && <p role="status">{t("scanQuestApproved")}</p>}
+      {!approved && !pending.length && <p role="status">{t("scanQuestWaiting")}</p>}
+      {pending.map(item => <div key={item.request_id} className={styles.scanActions}>
+        <span>{t(item.device === "native" ? "scanQuestNative" : "scanQuestWeb")} · {new Date(item.created_ms).toLocaleTimeString()}</span>
+        <button disabled={busy} onClick={() => void accept(item)}>{t("scanQuestApprove")}</button>
+      </div>)}
+      {failure && <p role="alert">{t("scanActionError")}</p>}
+  </section>;
+}
+
 function SourceEditor({ session, source, request, mutate, busy, onOpenMap, onPreview, t }: Readonly<{
   session: Session; source: Source; request: Request; mutate: Mutate; busy: boolean;
   onOpenMap: (ref: MapRef) => void; onPreview: (source: SourceId) => void; t: Translate;
@@ -171,12 +227,16 @@ function SourceEditor({ session, source, request, mutate, busy, onOpenMap, onPre
         <p>{t("scanQuestHelp")}</p>
         {source.capabilities?.includes("chunk_transfer") && <>
           <a href={"/xr?session=" + encodeURIComponent(session.session_id)}>{t("scanOpenXR")}</a>
+          {source.status !== "ready" && source.status !== "published" && <QuestPairRequests key={session.session_id} session={session} request={request} t={t} />}
+          <details>
+          <summary>{t("scanQuestAdvanced")}</summary>
           <div className={styles.scanActions}>
             <button disabled={busy || pairingBusy} onClick={() => void pairQuest()}>{t("scanPair")}</button>
             {pairing && <label>{t("scanPairToken")} <input readOnly value={pairing.token} onFocus={event => event.target.select()} /></label>}
           </div>
           {pairing && <p>{t("scanPairUntil")} {new Date(pairing.expires_ms).toLocaleTimeString()}</p>}
           {pairingError && <p role="alert">{t("scanActionError")}</p>}
+          </details>
         </>}
       </>}
       {source.source === "usb" && <p>{t(source.contribution === "observation" ? "scanUsbObservationHelp" : "scanUsbHelp")}</p>}
