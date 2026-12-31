@@ -145,9 +145,10 @@ def test_adjacent_steps_cannot_accumulate_an_impossible_jump(ledger):
     assert ledger(2, "observe", scene=scene).reason == "impossible_displacement"
 
 
-def test_legacy_state_still_uses_prior_cell_for_displacement():
+@pytest.mark.parametrize("exclude", [{"bounds"}, {"bounds": {"history"}}])
+def test_legacy_state_still_uses_prior_cell_for_displacement(exclude):
     reserved = _advance(FleetState(), event())
-    old = FleetState.model_validate_json(reserved.model_dump_json(exclude={"bounds"}))
+    old = FleetState.model_validate_json(reserved.model_dump_json(exclude=exclude))
     assert _advance(old, event(1, "observe")).bounds is not None
     scene = example("dispatch")
     scene["members"][0]["start"]["x"] = 5
@@ -155,3 +156,36 @@ def test_legacy_state_still_uses_prior_cell_for_displacement():
         _advance(old, event(1, "observe", scene=scene)).reason
         == "impossible_displacement"
     )
+
+
+@pytest.mark.parametrize("uncertainty,expected", [(0, "held"), (13, "reserved")])
+def test_owner_diagonal_displacement_uses_persisted_history(
+    tmp_path, uncertainty, expected
+):
+    scene = example("dispatch")
+    scene.update(grid=["." * 11] * 11, goal=dict(x=9, y=9), passage=[])
+    owner, peer = scene["members"]
+    owner["profile"]["speed_m_s"] = 2.5
+    peer["ready"] = False
+    path = tmp_path / "diagonal.db"
+    for i in range(5):
+        owner["start"].update(x=i + 1, y=i + 1, heading=1)
+        result = coordinate(
+            path,
+            event(
+                i,
+                "observe" if i else "reserve",
+                scene=scene,
+                now_ms=100 * i + 120,
+                uncertainty_ms=uncertainty,
+            ),
+        )
+        assert result.status == (expected if i == 4 else "reserved")
+    if expected == "held":
+        assert result.reason == "impossible_displacement"
+
+
+def test_stationary_samples_keep_only_latest_constraint_for_each_cell(ledger):
+    for i in range(1, 5):
+        state = ledger(i, "observe")
+        assert state.bounds.history == [(1, 2, i * 100 + 88)]

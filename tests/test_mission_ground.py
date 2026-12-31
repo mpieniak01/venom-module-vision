@@ -109,6 +109,20 @@ def test_horizon_and_reflection():
     assert np.linalg.det(rot) == pytest.approx(1)
 
 
+@pytest.mark.parametrize(
+    "yaw, expected",
+    [
+        ([-179, -179, 179, 179], -180),
+        ([181, 181, 179, 179], -180),
+        ([179, -179, -179], -179),
+        ([359, 1, 1, 359], 0),
+    ],
+)
+def test_stable_imu_yaw_wraps_across_the_boundary(yaw, expected):
+    frames = [dict(yaw_deg=y, pitch_deg=3, roll_deg=-2) for y in yaw]
+    assert cli._imu_median(frames) == dict(yaw=expected, pitch=3, roll=-2)
+
+
 def test_cli_checks_provenance(tmp_path, setup, monkeypatch, capsys):
     review, ref, labels, lines = setup
     samples, _ = _burst(tmp_path)
@@ -154,6 +168,7 @@ def test_cli_checks_provenance(tmp_path, setup, monkeypatch, capsys):
         g["pair_count"] == 3
         and g["layers_sha256"] == sha256((tmp_path / "out").read_bytes()).hexdigest()
     )
+    assert g["imu_median_deg"] == dict(yaw=179.5, pitch=2, roll=1)
     lines["xiaomi_sha256"] = "0" * 64
     (tmp_path / "l").write_text(json.dumps(lines))
     with pytest.raises(ValueError, match="wrong_reference_frame"):

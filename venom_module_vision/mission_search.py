@@ -343,6 +343,9 @@ def decide_search(request: SearchRequest, costs: dict[str, float]) -> SearchResu
         for candidate, strength in evidence:
             earliest, latest = empty.get(candidate.region, (-1, -1))
             if earliest > upper:
+                # The inspection rules out this location. It does not revive
+                # any earlier sighting, even one from another region.
+                uncertain_until = max(uncertain_until, upper)
                 continue
             relevant += 1
             clues[candidate.region] = max(clues.get(candidate.region, -1), lower)

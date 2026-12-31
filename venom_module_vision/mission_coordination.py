@@ -198,12 +198,18 @@ def _advance(state: FleetState, event: FleetEvent) -> FleetState:
     previous = None
     if state.status in ("reserved", "verifying") and continuous:
         previous = state.bounds
-        if previous is None:
-            # Older ledgers recorded only the last pose and its earliest time.
+        if previous is None or not previous.history:
+            # Seed both legacy ledger formats from the last observed cell.
+            # Preserve the running rectangle if it was already recorded.
             before = next(m for m in state.scene.members if m.robot == state.owner)
-            previous = reachable(
-                None, before.start, state.earliest_ms, state.earliest_ms, rate
-            )
+            if previous is None:
+                previous = reachable(
+                    None, before.start, state.earliest_ms, state.earliest_ms, rate
+                )
+            else:
+                previous = previous.model_copy(
+                    update={"history": [(*before.start.xy, state.earliest_ms)]}
+                )
     bounds = reachable(previous, owner.start, lower, upper, rate)
     if bounds is None:
         return hold("impossible_displacement")

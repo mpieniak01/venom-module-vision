@@ -58,8 +58,8 @@ def test_bad_exposure_vetoes_even_unanimous_predictions(rgb, semantic, level):
 def test_clipped_strip_splits_connected_candidates(rgb, semantic):
     rgb[:, 30:34] = 255
     result = assess_floor(rgb, semantic)
-    assert result.candidate_fraction == 2 * result.largest_candidate_fraction
-    assert result.candidate_fraction < 36 / 64
+    assert result.candidate_fraction == 33 / 64
+    assert result.largest_candidate_fraction == 33 / 128
 
 
 @pytest.mark.parametrize("fault", ["shape", "nan", "label", "range", "taxonomy"])
@@ -129,6 +129,15 @@ def test_archived_rgb_has_no_exposure_clock_claim(
 def test_rejects_unreliable_archive_inputs(tmp_path, archive, change, reason):
     with pytest.raises(ValueError, match=reason):
         mission_reference._rgb(tmp_path, {**archive, **change})
+
+
+def test_archive_name_collision_fails_before_analysis(monkeypatch, capsys):
+    monkeypatch.setattr("sys.argv", ["mission_reference", "a/burst", "b/burst"])
+    monkeypatch.setattr(mission_reference, "analyze", lambda _: pytest.fail("analysis"))
+    with pytest.raises(SystemExit) as exc:
+        mission_reference.main()
+    assert exc.value.code == 2
+    assert "duplicate archive name" in capsys.readouterr().err
 
 
 def test_verify_whole_window_before_reporting_quartile_sample(

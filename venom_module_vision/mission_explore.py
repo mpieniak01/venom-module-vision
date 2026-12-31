@@ -248,7 +248,7 @@ def _candidate(row, obj, region, observed, catalog):
     )
 
 
-def _inspect(row, search, memory, catalog, previous_assessment):
+def _inspect(row, search, memory, catalog, previous_assessment, target):
     ref = row.frame_ref
     states = memory.update(
         sequence=ref.sequence,
@@ -275,6 +275,7 @@ def _inspect(row, search, memory, catalog, previous_assessment):
         search.model_copy(update={"now_ms": row.assessed_ms}), frame
     )
     candidates = []
+    partial = set()
     coverage = []
     for region in row.regions:
         x, y, u, v = region.bbox
@@ -286,6 +287,13 @@ def _inspect(row, search, memory, catalog, previous_assessment):
                 continue
             if not _inside(obj.bbox, region.bbox):
                 checked = False
+                # A cut-off object can reopen a region but has no reliable
+                # location. Do not emit it as a candidate for either side.
+                if (
+                    _evidence(target, _candidate(row, obj, region, False, catalog))
+                    != "irrelevant"
+                ):
+                    partial.add(region.id)
                 continue
             # An uncertain frame can invalidate an old claim, never verify one.
             candidates.append(
@@ -302,13 +310,63 @@ def _inspect(row, search, memory, catalog, previous_assessment):
                 checked=checked,
             )
         )
-    return Observation(
-        view_id=row.view_id,
-        frame_ref=ref,
-        qualified=qualified,
-        observed_tracks=observed,
-        candidates=candidates,
-    ), coverage
+    return (
+        Observation(
+            view_id=row.view_id,
+            frame_ref=ref,
+            qualified=qualified,
+            observed_tracks=observed,
+            candidates=candidates,
+        ),
+        coverage,
+        partial,
+    )
+
+
+def _active_frames(request, frames, last_exclusion, sightings):
+    search = request.mission.search
+    assert search is not None
+    # Remember the time of discarded evidence, never its position. Replacing
+    # a camera frame or clearing a region cannot revive a prior location.
+    retained = {i for i, _ in frames.values()}
+    disputed_until = -1
+    for i, region_id in sightings:
+        if region_id and i in retained and last_exclusion.get(region_id, -1) <= i:
+            continue
+        row = request.observations[i]
+        captured = row.frame_ref.captured_ms
+        if search.now_ms - captured <= search.max_age_ms:
+            end = (
+                search.now_ms
+                if row.uncertainty_ms is None
+                else captured + row.uncertainty_ms
+            )
+            disputed_until = max(disputed_until, end)
+
+    active = []
+    for i, frame in frames.values():
+        newer = (
+            frame.uncertainty_ms is not None
+            and frame.frame_ref.captured_ms - frame.uncertainty_ms > disputed_until
+        )
+        candidates = [
+            c if newer else c.model_copy(update={"verified": False})
+            for c in frame.candidates
+            if last_exclusion.get(c.region, -1) <= i
+        ]
+        active.append(
+            frame.model_copy(
+                update={
+                    "checked_regions": [
+                        r
+                        for r in frame.checked_regions
+                        if last_exclusion.get(r, -1) <= i
+                    ],
+                    "candidates": candidates,
+                }
+            )
+        )
+    return active
 
 
 def explore(request: ExploreRequest) -> ExploreResult:
@@ -323,6 +381,7 @@ def explore(request: ExploreRequest) -> ExploreResult:
     memory = {}
     frames = {}
     last_exclusion = {}
+    sightings = []
     observations = []
     coverage = []
     history = []
@@ -337,12 +396,13 @@ def explore(request: ExploreRequest) -> ExploreResult:
                 profile=row.profile,
                 epoch=ref.epoch,
             )
-        observation, measured = _inspect(
+        observation, measured, partial = _inspect(
             row,
             search,
             memory[ref.source_id],
             catalog,
             history[-1].checked_ms if history else None,
+            target,
         )
         observations.append(observation)
         coverage.extend(measured)
@@ -361,10 +421,15 @@ def explore(request: ExploreRequest) -> ExploreResult:
                 cleared[region.region] = i
         # A previous hit is a hint, never a current match or a negative search.
         confirmed = set()
+        for region_id in partial:
+            cleared.pop(region_id, None)
+        if partial:
+            sightings.append((i, None))
         for candidate in observation.candidates:
             strength = _evidence(target, candidate)
             if strength != "irrelevant":
                 cleared.pop(candidate.region, None)
+                sightings.append((i, candidate.region))
             if strength == "confirmed":
                 confirmed.add(candidate.region)
                 hint = candidate.region
@@ -378,21 +443,7 @@ def explore(request: ExploreRequest) -> ExploreResult:
         )
         for i, visit in enumerate(history)
     ]
-    # A missing or uncertain sighting invalidates an older location, including
-    # through an occlusion. Keep independent positive claims for conflict checks.
-    active = [
-        frame.model_copy(
-            update={
-                "checked_regions": [
-                    r for r in frame.checked_regions if last_exclusion.get(r, -1) <= i
-                ],
-                "candidates": [
-                    c for c in frame.candidates if last_exclusion.get(c.region, -1) <= i
-                ],
-            }
-        )
-        for i, frame in frames.values()
-    ]
+    active = _active_frames(request, frames, last_exclusion, sightings)
     mission_search = SearchRequest.model_validate(
         {
             **search.model_dump(),

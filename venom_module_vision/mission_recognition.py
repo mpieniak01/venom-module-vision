@@ -440,6 +440,8 @@ def recognize(
             continue
         matrix = _refine(target, reduced, seed)
         if ratio < 1:
+            # Fallback can alias the reduced seed used by _projective_match.
+            matrix = matrix.copy()
             matrix[:, 2] = (
                 matrix[:, 2] + (0.5 * ratio - 0.5) * (matrix[:, :2].sum(axis=1) - 1)
             ) / ratio

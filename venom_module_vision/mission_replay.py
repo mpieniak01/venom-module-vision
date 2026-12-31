@@ -5,7 +5,7 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
-from .mission import Mission, Robot, Row, Start, _locate
+from .mission import Index, Mission, Robot, Row, Start, _locate
 from .mission_pose import MAX_AGE_MS, TagId, View
 from .mission_route import Route, plan_route
 from .sources import Contract, Id, Millis
@@ -19,6 +19,11 @@ class Reachable(Contract):
     top: float
     right: float
     bottom: float
+    # Latest lower exposure bound per observed cell. An earlier visit
+    # to the same cell always permits at least as much travel.
+    history: list[tuple[Index, Index, float]] = Field(
+        default_factory=list, max_length=64 * 64
+    )
 
 
 def reachable(
@@ -39,7 +44,18 @@ def reachable(
     x, y = pose.xy
     left, top = x - 0.5 - pad, y - 0.5 - pad
     right, bottom = x + 0.5 + pad, y + 0.5 + pad
+    history = [(x, y, lower)]
     if previous:
+        # A rectangle expanded along both axes overestimates diagonal
+        # reach. Check the minimum Euclidean distance between whole cells
+        # using the longest possible interval for each observation pair.
+        for px, py, earliest in previous.history:
+            if (px, py) == (x, y):
+                continue
+            distance = hypot(max(0, abs(x - px) - 1), max(0, abs(y - py) - 1))
+            if distance > (upper - earliest) * cells_per_ms + 1e-10:
+                return None
+            history.append((px, py, earliest))
         travel = (upper - previous.upper_ms) * cells_per_ms
         dx = max(0, previous.left - x - 0.5, x - 0.5 - previous.right)
         dy = max(0, previous.top - y - 0.5, y - 0.5 - previous.bottom)
@@ -50,7 +66,9 @@ def reachable(
             min(right, previous.right + travel),
             min(bottom, previous.bottom + travel),
         )
-    return Reachable(upper_ms=upper, left=left, top=top, right=right, bottom=bottom)
+    return Reachable(
+        upper_ms=upper, left=left, top=top, right=right, bottom=bottom, history=history
+    )
 
 
 class Observation(Contract):

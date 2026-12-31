@@ -310,3 +310,71 @@ def test_overlapping_camera_exposures_cannot_prove_disappearance(data):
     result = run(data)
     assert not result.coverage[-1].checked
     assert result.preview.search.status == "incomplete"
+
+
+def test_partial_target_reopens_previously_checked_region(data):
+    row = data["observations"][-1]
+    data["observations"].insert(
+        1,
+        row
+        | {
+            "frame_ref": row["frame_ref"] | {"captured_ms": 1500},
+            "objects": [],
+            "reviews": [],
+            "assessed_ms": 1550,
+        },
+    )
+    row["frame_ref"]["sequence"] = 3
+    row["objects"][0]["bbox"] = [90, 120, 160, 230]
+    result = run(data)
+    assert result.coverage[1].checked and not result.coverage[2].checked
+    assert not result.observations[-1].candidates
+    assert result.preview.search.status == "incomplete"
+    assert result.preview.search.unseen_regions == ["okno"]
+
+
+@pytest.mark.parametrize(
+    "kind", ["low_light", "unverified", "confirmed", "partial", "missing_clock"]
+)
+def test_empty_frame_after_possible_move_cannot_restore_an_old_location(data, kind):
+    table, window = data["observations"]
+    table["frame_ref"].update(source_id="xiaomi", captured_ms=1600)
+    table.update(assessed_ms=1650, objects=window["objects"], reviews=window["reviews"])
+    window["frame_ref"].update(captured_ms=1800)
+    window.update(assessed_ms=1850)
+    if kind == "low_light":
+        window["quality"] = {"state": "low_light"}
+    elif kind == "unverified":
+        window["reviews"] = []
+    elif kind == "missing_clock":
+        window["uncertainty_ms"] = None
+    elif kind == "partial":
+        window["objects"] = [window["objects"][0] | {"bbox": [90, 120, 160, 230]}]
+    assert run(data).preview.search.match is None
+    data["observations"].append(
+        window
+        | {
+            "frame_ref": window["frame_ref"] | {"sequence": 3, "captured_ms": 1950},
+            "quality": {"state": "ok"},
+            "assessed_ms": 1980,
+            "objects": [],
+            "reviews": [],
+        }
+    )
+    result = run(data).preview.search
+    assert result.status == "unconfirmed" and result.match is None
+    data["mission"]["search"]["now_ms"] = 2100
+    data["observations"].append(
+        table
+        | {
+            "frame_ref": table["frame_ref"]
+            | {"sequence": 2, "captured_ms": 2030, "sha256": "4" * 64},
+            "assessed_ms": 2060,
+        }
+    )
+    result = run(data).preview.search
+    if kind == "missing_clock":
+        # No bound on the disputed exposure means one cannot prove order.
+        assert result.status == "unconfirmed" and result.match is None
+    else:
+        assert result.status == "found" and result.match.frame_ref.captured_ms == 2030

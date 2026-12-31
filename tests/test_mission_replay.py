@@ -126,3 +126,34 @@ def test_rapid_adjacent_steps_cannot_accumulate_a_teleport(log):
         observation.update(captured_ms=100 * i + 90, now_ms=100 * i + 100)
     result = run(log)
     assert (result.status, result.reason) == ("halted", "impossible_displacement")
+
+
+@pytest.mark.parametrize("step_ms", [100, 142])
+def test_diagonal_progress_respects_euclidean_speed_over_multiple_cells(log, step_ms):
+    mission = log["mission"]
+    mission.update(
+        grid=["." * 11] * 11, start=dict(x=1, y=1, heading=1), goal=dict(x=9, y=9)
+    )
+    mission["profile"]["speed_m_s"] = 2.5  # 0.01 cells/ms
+    frames = log["observations"][:10]
+    log["observations"] = frames
+    for i, frame in enumerate(frames):
+        pos = min(i + 1, 9)
+        frame.update(
+            captured_ms=i * step_ms,
+            now_ms=i * step_ms + 10,
+            uncertainty_ms=0,
+            observed=dict(x=pos, y=pos, heading=1),
+            stopped=pos == 9,
+            grid=None,
+        )
+    result = run(log)
+    if step_ms == 100:
+        # Cells 1 and 5 are at least 3*sqrt(2) apart in only four cell times.
+        assert (result.status, result.reason, result.last_index) == (
+            "halted",
+            "impossible_displacement",
+            4,
+        )
+    else:
+        assert result.status == "arrived"

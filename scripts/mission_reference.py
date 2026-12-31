@@ -138,6 +138,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archives", type=Path, nargs="+")
     args = parser.parse_args()
+    counts = Counter(path.name for path in args.archives)
+    for name, count in counts.items():
+        if count > 1:
+            parser.error(f"duplicate archive name: {name!r}")
     cv2.setNumThreads(2)
     report = {
         "model": "@".join(_MODELS["segformer"]),

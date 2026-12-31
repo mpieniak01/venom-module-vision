@@ -394,17 +394,34 @@ def test_missing_clock_bound_cannot_establish_a_later_observation(negative):
     assert result.status == "unconfirmed" and result.match is None
 
 
-def test_later_negative_does_not_restore_location_before_disputed_move():
-    req = request(
-        views=[SECOND],
-        history=[
-            VISIT | {"view_id": "b", "checked_regions": ["window"], "checked_ms": 1950}
-        ],
-        frames=[
-            frame(item(), captured=1700),
+@pytest.mark.parametrize(
+    "qualified,verified", [(False, True), (True, True), (True, False)]
+)
+@pytest.mark.parametrize("reverse", [True, False])
+def test_later_negative_does_not_restore_location_before_disputed_move(
+    qualified, verified, reverse
+):
+    def lookup(time):
+        frames = [
+            frame(item(), captured=time),
             frame(
-                item(region="window"), captured=1850, source="loona", qualified=False
+                item(region="window", verified=verified),
+                captured=1850,
+                source="loona",
+                qualified=qualified,
             ),
-        ],
-    )
-    assert decide_search(req, {}).status == "unconfirmed"
+        ]
+        req = request(
+            views=[SECOND],
+            history=[
+                VISIT
+                | {"view_id": "b", "checked_regions": ["window"], "checked_ms": 1950}
+            ],
+            frames=frames[::-1] if reverse else frames,
+        )
+        return decide_search(req, {})
+
+    assert lookup(1700).status == "unconfirmed"
+    assert lookup(1890).status == "unconfirmed"
+    result = lookup(1975)
+    assert result.status == "found" and result.match.frame_ref.captured_ms == 1975

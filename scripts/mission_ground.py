@@ -13,6 +13,17 @@ from venom_module_vision.mission_ground import ground_review
 from venom_module_vision.mission_range import RangeReference
 
 
+def _imu_median(frames):
+    # Stable yaw samples lie on a short arc, possibly across the ±180° seam.
+    origin = frames[0]["yaw_deg"]
+    delta = median((f["yaw_deg"] - origin + 180) % 360 - 180 for f in frames)
+    return {
+        "pitch": median(f["pitch_deg"] for f in frames),
+        "roll": median(f["roll_deg"] for f in frames),
+        "yaw": (origin + delta + 180) % 360 - 180,
+    }
+
+
 def analyze(manifest, report, layers, posture, lines):
     joint = json.loads(report)
     digest = sha256(manifest).hexdigest()
@@ -52,10 +63,7 @@ def analyze(manifest, report, layers, posture, lines):
         lines_sha256=sha256(lines).hexdigest(),
         pair_count=len(pairs),
         posture_verified=False,
-        imu_median_deg={
-            k: median(f[k + "_deg"] for f in check["posture"]["frames"])
-            for k in ("pitch", "roll", "yaw")
-        },
+        imu_median_deg=_imu_median(check["posture"]["frames"]),
     )
     return result, arrays
 

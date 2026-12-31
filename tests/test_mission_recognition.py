@@ -6,6 +6,7 @@ import cv2
 import numpy as np
 import pytest
 
+from venom_module_vision import mission_recognition
 from venom_module_vision.mission_recognition import recognize
 
 BOX = (30, 25, 126, 97)
@@ -142,6 +143,27 @@ def test_thin_selection_is_unsupported():
 def test_tiny_current_image(reference):
     result = recognize(reference, reference[:8, :8], BOX)
     assert result["status"] == "lost" and result["bbox"] is None
+
+
+def test_affine_fallback_preserves_reduced_seed_for_perspective(monkeypatch):
+    patch = texture((256, 192))
+    scene = np.zeros((320, 384, 3), np.uint8)
+    pose = np.float64([[1, 0, 24], [0, 1, 16]])
+    seen = []
+
+    def fail_ecc(*args):
+        raise cv2.error("no convergence")
+
+    def perspective(target, reduced, seed):
+        assert target.shape == (96, 128)
+        assert reduced.shape == (160, 192)
+        seen.append(seed.copy())
+
+    monkeypatch.setattr(mission_recognition, "_proposals", lambda *_: [pose.copy()])
+    monkeypatch.setattr(cv2, "findTransformECC", fail_ecc)
+    monkeypatch.setattr(mission_recognition, "_perspective", perspective)
+    recognize(patch, scene, (0, 0, 256, 192))
+    np.testing.assert_array_equal(seen, [pose])
 
 
 def test_native_noise_duplicates_on_different_grid_phases():
