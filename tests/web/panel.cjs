@@ -1721,7 +1721,7 @@ async function run() {
     await page.getByRole("checkbox").uncheck();
     await source("xiaomi");
     await page.locator("[data-camera=xiaomi] img").waitFor();
-    await page.locator("input[type=file]").setInputFiles({
+    await page.locator('input[type=file][accept^="image/jpeg"]').setInputFiles({
       name: "test.png",
       mimeType: "image/png",
       buffer: Buffer.from(img.split(",")[1], "base64"),
@@ -1752,7 +1752,7 @@ async function run() {
           "1",
           path,
         ]);
-        await page.locator("input[type=file]").setInputFiles(path);
+        await page.locator('input[type=file][accept^="image/jpeg"]').setInputFiles(path);
         await page.getByText("Koniec nagrania").waitFor();
         const samples = requests.filter(
           (r) => r.session_id === requests.at(-1).session_id,
@@ -1770,7 +1770,7 @@ async function run() {
       }
     }
     fail = true;
-    await page.locator("select:not([data-profile])").selectOption("hog");
+    await page.locator("select:not([data-profile]):visible").selectOption("hog");
     await page.getByRole("alert").waitFor();
     fail = false;
     await click("Ponów");
