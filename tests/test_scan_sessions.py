@@ -1028,7 +1028,7 @@ def test_quest_pairing_operator_approves_without_exposing_scan_token(
 
 
 def test_quest_pairing_requires_operator_to_approve(client, monkeypatch):
-    api, policy, _ = client
+    api, _policy, _ = client
     from venom_module_vision.quest_pairing import QuestPairing
 
     monkeypatch.setattr(scans, "_QUEST_PAIRING", QuestPairing())

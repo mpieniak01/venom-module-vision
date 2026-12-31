@@ -10,6 +10,7 @@ from typing import BinaryIO
 from fastapi import APIRouter, HTTPException, Request, Response
 from starlette.concurrency import run_in_threadpool
 
+from ..quest_pairing import PairApproval, PairPoll, PairRequest, QuestPairing
 from ..scan_sessions import (
     MAX_RECONSTRUCTION_BYTES,
     CaptureRequest,
@@ -29,7 +30,6 @@ from ..scan_transport import (
     TransferToken,
 )
 from ..spatial_map import MAX_MAP_BYTES
-from ..quest_pairing import PairApproval, PairPoll, PairRequest, QuestPairing
 from .maps import _allow_mutation, _catalog, _operator_view, _require_transport_context
 
 router = APIRouter(prefix="/scans")
