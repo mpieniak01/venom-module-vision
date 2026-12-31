@@ -19,7 +19,7 @@ _MAX_LEVELS = 64
 _MAX_ROOMS = 128
 
 
-class LocationStorageError(RuntimeError):
+class LocationReadError(RuntimeError):
     """The existing dictionary could not be read for a conditional update."""
 
 
@@ -184,7 +184,7 @@ def save_locations(
         try:
             current = read_locations(path, catalog)
         except (OSError, ValueError) as exc:
-            raise LocationStorageError("location_catalog_unavailable") from exc
+            raise LocationReadError("location_catalog_unavailable") from exc
         if current != expected:
             raise ValueError("location_catalog_conflict")
         data = updated.model_dump_json().encode("utf-8")

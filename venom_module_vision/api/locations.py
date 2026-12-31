@@ -3,7 +3,7 @@
 from fastapi import APIRouter, HTTPException, Request, Response
 from starlette.concurrency import run_in_threadpool
 
-from ..locations import LocationStorageError, Locations, read_locations, save_locations
+from ..locations import LocationReadError, Locations, read_locations, save_locations
 from ..sources import Contract
 from .maps import _allow_mutation, _catalog, _operator_view, _read_json_body
 
@@ -46,5 +46,5 @@ async def put_locations(request: Request, response: Response):
         if str(exc) == "location_catalog_conflict":
             raise HTTPException(409, "location_catalog_conflict") from None
         raise HTTPException(422, "invalid_locations") from None
-    except (OSError, LocationStorageError):
+    except (OSError, LocationReadError):
         raise HTTPException(503, "location_catalog_unavailable") from None
