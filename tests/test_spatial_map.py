@@ -536,3 +536,41 @@ def test_location_dictionary_from_saved_h40_map(grid, map_client, tmp_path):
     )
     assert catalog.get(original.document.map_id, original.document.revision) == original
     assert operations[-1]["operation_name"] == "save_locations"
+    invalid = deepcopy(updated)
+    invalid["buildings"].append(invalid["buildings"][0])
+    assert (
+        client.put(url, json={"expected": updated, "updated": invalid}).status_code
+        == 422
+    )
+    (tmp_path / "locations.json").write_bytes(b" " * (256 * 1024 + 1))
+    assert client.get(url).status_code == 503
+
+
+def test_location_defaults_require_one_unambiguous_salon(grid, tmp_path):
+    from venom_module_vision.locations import initial_locations
+
+    catalog = MapCatalog(tmp_path / "maps")
+    grid["layers"][0]["metadata"] = {
+        "adapter": "xiaomi.h40",
+        "rooms": [
+            {"id": "a", "name": "Salon"},
+            {"id": "b", "name": "salon"},
+            {"id": "incomplete"},
+            4,
+        ],
+    }
+    catalog.import_map(MapDocument.model_validate(grid))
+    first = initial_locations(catalog).buildings[0]
+    assert first.is_default and first.levels[0].is_default
+    assert [room.is_default for room in first.levels[0].rooms] == [False, False]
+    grid.update(revision="r2", created_ms=2000)
+    grid["layers"][0]["metadata"]["rooms"] = [{"id": "a", "name": "Salon"}]
+    catalog.import_map(MapDocument.model_validate(grid))
+    grid.update(
+        map_id="second", revision="r1", building="annex", level="top", room="loft"
+    )
+    grid["layers"][0]["metadata"] = {}
+    catalog.import_map(MapDocument.model_validate(grid))
+    primary, secondary = initial_locations(catalog).buildings
+    assert primary.levels[0].rooms[0].is_default
+    assert secondary.levels[0].rooms[0].id == "loft"

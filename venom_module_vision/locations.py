@@ -55,9 +55,10 @@ def initial_locations(catalog: MapCatalog) -> Locations:
         if document.building and document.level:
             scopes.add((document.building, document.level, document.room))
         for layer in document.layers:
-            if layer.metadata.get("adapter") == "xiaomi.h40":
-                if latest is None or document.created_ms > latest[0]:
-                    latest = (document.created_ms, document, layer.metadata)
+            if layer.metadata.get("adapter") == "xiaomi.h40" and (
+                latest is None or document.created_ms > latest[0]
+            ):
+                latest = (document.created_ms, document, layer.metadata)
     rooms = {}
     if latest:
         raw_rooms = latest[2].get("rooms")
@@ -68,11 +69,14 @@ def initial_locations(catalog: MapCatalog) -> Locations:
                 entry = Location(
                     id=room["id"],
                     name=room["name"],
-                    is_default=room["name"].casefold() == "salon",
                 )
             except (KeyError, ValueError):
                 continue
             rooms[entry.id] = entry
+    # Two distinct H40 zones can share a name. Never guess which is preferred.
+    salons = [room for room in rooms.values() if room.name.casefold() == "salon"]
+    if len(salons) == 1:
+        rooms[salons[0].id] = salons[0].model_copy(update={"is_default": True})
     building_id = latest[1].building if latest else None
     level_id = latest[1].level if latest else None
     building = Building(
