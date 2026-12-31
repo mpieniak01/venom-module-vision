@@ -10,7 +10,7 @@ from .sources import Calibration, Intrinsics, Pose
 MAX_LOCAL_COORDINATE_M = 10000
 
 
-def calibration_digest(calibration: Calibration, width: int, height: int) -> str:
+def calibration_bytes(calibration: Calibration, width: int, height: int) -> bytes:
     """Bind the attestation to the registered camera intrinsics and image dimensions."""
     document = {
         "calibration": calibration.model_dump(mode="json"),
@@ -20,7 +20,11 @@ def calibration_digest(calibration: Calibration, width: int, height: int) -> str
     encoded = json.dumps(
         document, sort_keys=True, separators=(",", ":"), allow_nan=False
     )
-    return sha256(encoded.encode("utf-8")).hexdigest()
+    return encoded.encode("utf-8")
+
+
+def calibration_digest(calibration: Calibration, width: int, height: int) -> str:
+    return sha256(calibration_bytes(calibration, width, height)).hexdigest()
 
 
 def image_digest(encoded: str) -> str:
