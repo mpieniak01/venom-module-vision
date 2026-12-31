@@ -48,6 +48,8 @@ import { NativeImage, useNativeCameras, type NativeCamera, type PreviewState } f
 import styles from "./vision.module.css";
 import { CatalogNames, ObjectName, ManualObjectLink, ObjectCardLink } from "./object-presentation";
 import { SpatialMaps } from "./spatial-maps";
+import { MissionPreview } from "./mission-preview";
+import { MissionTimeline } from "./mission-timeline";
 import { ActiveReplayPreview } from "./active-replay-preview";
 
 const icons = {
@@ -526,6 +528,7 @@ type PanelProps = Transport & {
 };
 
 type WorkspaceProps = PanelProps & {
+  missionFrames: React.RefObject<Frame[]>;
   catalog: Catalog;
   refresh: () => void;
   refreshing: boolean;
@@ -690,6 +693,7 @@ function StereoControls({ config, request, t, onApplied }: Readonly<{
 }
 
 function LiveViews({
+  missionFrames,
   riderMode,
   startCamera,
   refresh,
@@ -859,6 +863,11 @@ function LiveViews({
         id: "idle-" + source.id,
       })),
   ];
+  useEffect(() => {
+    missionFrames.current = allSlots.flatMap(({ frame, source }) =>
+      frame && frame.source_id === source.id && ["xiaomi", "rider", "loona"].includes(source.id) ? [frame] : []);
+    return () => { missionFrames.current = []; };
+  });
   const selected = allSlots.find(slot => slot.id === focus);
   const activeCount = displayedFeeds.filter(slot => slot.ready || (slot.frame && Object.keys(slot.frame.images).length > 0)).length;
   function toggleDetails(id: string, view: DetailView) {
@@ -1329,6 +1338,7 @@ export default function VisionPanel(props: Readonly<PanelProps>) {
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [checked, setChecked] = useState("");
+  const missionFrames = useRef<Frame[]>([]);
   const [cameraNavigationError,setCameraNavigationError]=useState(false);
   const [cameraTarget, setCameraTarget] = useState<{source:string;device?:string;object:string}>();
   const cameraFocus = useRef<number | undefined>(undefined);
@@ -1464,6 +1474,7 @@ export default function VisionPanel(props: Readonly<PanelProps>) {
         <Workspace
           {...props}
           catalog={catalog}
+          missionFrames={missionFrames}
           refresh={refresh}
           refreshing={refreshing}
           checked={checked}
@@ -1478,6 +1489,8 @@ export default function VisionPanel(props: Readonly<PanelProps>) {
       )}
       <div hidden={tab !== "maps"}>
       <SpatialMaps request={request} uuid={props.uuid} t={t} lang={props.language} active={tab === "maps"} onCamera={openCamera}/>
+      <MissionPreview frames={() => missionFrames.current} request={request} t={t} lang={props.language} />
+      <MissionTimeline request={request} t={t} lang={props.language} />
       <ActiveReplayPreview t={t} />
       </div>
     </section>

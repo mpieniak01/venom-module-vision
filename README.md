@@ -4,6 +4,10 @@ Requires a Venom host with module ABI 1.12.0 (introduced by the Vision integrati
 
 [Polski](README_PL.md) · [Adapters](docs/adapters.md) · [Models](docs/models.md) · [Motion](docs/motion.md) · [Benchmarks](docs/performance.md) · [USB RGB + IR](docs/usb-ir.md) · [Camera2 depth](docs/calibration.md#native-quest-3-capture) · [Xiaomi](docs/providers.md#xiaomi-through-smart-life)
 
+[Mission planner, live object matching and floor grid](docs/missions.md)
+
+Mission previews include footprint-aware Quest and H40 corridor hypotheses for Rider Pi and Loona, with independent source frames and a hypothetical H40 scale. See the [implementation status](docs/missions.md#implementation-and-deployment-status) for field qualification.
+
 Venom Vision is an optional module for local object detection, semantic segmentation, depth and motion analysis. The Simulation and files tab compares up to four sources, steps through a sequence and accepts JPEG, PNG, MP4 and WebM files that the browser can decode. The browser samples video every 200 ms of media time and sends only selected frames to the configured Venom API. Playback slows down when analysis takes longer.
 
 The eight source profiles cover Xiaomi C500 Pro, USB RGB, USB RGB-D with infrared, Meta Quest stereo, Rider-Pi, Loona, decoded IP video and recordings. Profile buttons generate synthetic frames. A profile describes an input contract and does not indicate that a device is online. Vision can manage the local USB RGB/IR provider and request camera power through Smart Life. It does not scan networks or open robot pilot sessions. Smart Life owns PTZ, XR owns headset capture, and the respective robot modules own robot motion. Providers can import the adapters or submit already acquired frames to the API.

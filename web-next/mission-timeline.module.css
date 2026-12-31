@@ -1,0 +1,45 @@
+.controls, .legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+}
+.controls { margin-top: 12px; }
+.controls [role="alert"] { color: #ffcf70; }
+.controls .file {
+  position: relative;
+  min-height: 38px;
+  color: var(--teal);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.file:focus-within { outline: 2px solid var(--teal); }
+.file input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+
+.chart {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  margin-top: 16px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.axis {
+  display: grid;
+  grid-template-columns: minmax(92px, 22%) minmax(0, 1fr);
+  gap: 5px 12px;
+  align-items: center;
+  color: var(--text);
+  font-size: 12px;
+}
+.scale { grid-column: 2; display: flex; justify-content: space-between; gap: 6px; }
+.scale span:last-child { text-align: right; }
+.axis svg { width: 100%; height: 15px; background: #193049; }
+.axis .states { height: 26px; }
+.lane { display: contents; }
+.legend i { display: inline-block; margin-right: 6px; width: 10px; height: 10px; border-radius: 2px; }
+.stats { overflow-x: auto; }
+.stats table { width: 100%; border-collapse: collapse; }
+.stats :is(th, td) { padding: 6px; text-align: right; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.stats th { color: var(--text); font-weight: 500; }
+.stats th:first-child { text-align: left; white-space: normal; }

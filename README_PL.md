@@ -4,6 +4,10 @@
 
 [English](README.md) · [Adaptery](docs/adapters.md) · [Modele](docs/models.md) · [Śledzenie](docs/motion.md) · [Wydajność](docs/performance.md) · [USB RGB + IR](docs/usb-ir.md) · [Pomiar z Questa](docs/calibration.md#native-quest-3-capture) · [Xiaomi](docs/providers.md#xiaomi-through-smart-life)
 
+[Planowanie misji, rozpoznawanie przedmiotu i mapa wycinka na żywo](docs/missions.md)
+
+Podgląd misji obejmuje korytarze Ridera Pi i Loony z modeli Quest i H40, rozpoznawanie z kilku ujęć oraz aktualizację siatki obrazu. [Stan realizacji i odbioru](docs/missions.md#implementation-and-deployment-status) przedstawia dostępne funkcje i pozostałe próby na urządzeniach.
+
 Moduł rozpoznaje obiekty, dzieli obraz na obszary, analizuje głębię i uwzględnia ruch kamery. W symulacji można porównać do czterech źródeł, zatrzymać odtwarzanie i przechodzić klatka po klatce. Otwiera zdjęcia JPG i PNG oraz pliki MP4 i WebM obsługiwane przez przeglądarkę. Przeglądarka pobiera próbki co 200 ms nagrania i przesyła wybrane klatki do skonfigurowanego API Venoma.
 
 W zakładce **Symulacja i pliki** przyciski źródeł uruchamiają symulację. Dostępne są Xiaomi C500 Pro, USB RGB, USB RGB-D z podczerwienią, stereo Questa, Rider-Pi, Loona, zdekodowany obraz IP i nagrania. Adaptery przyjmują gotowe klatki w pamięci. Smart Life obsługuje obrót kamery, XR dostęp do kamer gogli, a moduły robotów odpowiadają za napęd. Vision nie wysyła poleceń ruchu.

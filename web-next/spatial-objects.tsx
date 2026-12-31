@@ -2,7 +2,7 @@ import { useMemo, useRef, useState } from "react";
 import { type Language, type Translate } from "./messages";
 import { OrbitPreview, type EditorMarker } from "./spatial-orbit";
 import { frameAxes, type Point3 } from "./spatial-geometry";
-import { type MapRecord } from "./spatial-maps";
+import { type MapRecord, type Summary } from "./spatial-maps";
 import { boxEdges,geometryPoints,mapRef,refKey,sameMap,endpoint,readOptions,type Geometry,type ObjectProposal,type ObjectRecord,type ObjectSuggestion } from "./spatial-objects-contract";
 import { useObjectEditor,type Draft,type ObjectProps } from "./spatial-objects-state";
 import styles from "./vision.module.css";
@@ -31,8 +31,8 @@ function VectorFields({label,value,onChange,axes,positive=false}:Readonly<{
   </fieldset>;
 }
 
-export function SpatialObjects(props:Readonly<ObjectProps&{lang:Language}>) {
-  const {maps,lang,t,onCamera}=props;
+export function SpatialObjects(props:Readonly<ObjectProps&{lang:Language; preliminaryMaps?: Summary[]}>) {
+  const {maps,lang,t,onCamera,preliminaryMaps=[]}=props;
   const editor=useObjectEditor(props);
   const {mapSelection,mapSummary,currentMap,mapFailed,categories,rows,cursor,active,activeId,draft,dirty,
     undo,redo,history,historyCursor,historyMarker,setHistoryMarker,observations,mode,hits,selectedHit,pending,error,pickMiss,
@@ -117,9 +117,12 @@ export function SpatialObjects(props:Readonly<ObjectProps&{lang:Language}>) {
         if(chooseMap(event.target.value))setSelectedProposal(undefined);
       }}>
         <option value="">{t("objectNoMap")}</option>
-        {maps.map(item=><option key={refKey(item)} value={refKey(item)}>{item.room?item.room+" · ":""}{item.map_id} / {item.revision}</option>)}
+        {maps.map(item=><option key={refKey(item)} value={refKey(item)}>{item.room?item.room+" · ":""}{item.map_id} / {item.revision}
+          {preliminaryMaps.some(reference=>sameMap(reference,item))?" · "+t("mapPreliminaryAccepted"):""}</option>)}
       </select></label>
-      {doc&&<span>{t(doc.status==="validated"?"mapValidated":doc.status==="invalid"?"mapInvalid":"mapPending")}</span>}
+      {doc && mapSummary && preliminaryMaps.some(reference => sameMap(reference, mapSummary))
+        ? <span className={styles.mapAccepted}>{t("mapPreliminaryAccepted")}</span>
+        : doc && <span>{t(doc.status==="validated"?"mapValidated":doc.status==="invalid"?"mapInvalid":"mapPending")}</span>}
       <button onClick={undoLocal} disabled={pending||!undo.length}>{t("objectUndo")}</button>
       <button onClick={redoLocal} disabled={pending||!redo.length}>{t("objectRedo")}</button>
       <button onClick={save} disabled={pending||!canSave||(!dirty&&Boolean(active))}>{t("objectSave")}</button>

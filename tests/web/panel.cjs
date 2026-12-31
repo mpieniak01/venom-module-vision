@@ -1225,6 +1225,26 @@ async function run() {
       await page.getByText("Strefa dzienna · Budynek 1 / Poziom 1 / Salon główny").waitFor();
       assert.deepEqual(roomBindings.bindings[0], {map:mapRef(mapRecords[0]),
         room:{building_id:"building-1",level_id:"level-1",room_id:"salon"}, zone_layer_id:"vacuum-grid",zone_id:"z1"});
+      await page.getByText("Wstępnie zaakceptowana", {exact: true}).waitFor();
+      mapSummaries.push(mapSummaries.shift());
+      await click("Odśwież mapy");
+      await page.getByText("Wstępnie zaakceptowana", {exact: true}).waitFor();
+      assert.equal(await page.getByLabel("Identyfikator").locator("option").first().textContent(),
+        "Odkurzacz H40 · vacuum · Wstępnie zaakceptowana");
+      assert.equal(await page.getByLabel("Identyfikator").inputValue(), JSON.stringify(["vacuum", "r1"]));
+      mapSummaries.unshift(mapSummaries.pop());
+      // A second tab removes the assignment, without changing the map revision.
+      const savedBindings = roomBindings.bindings;
+      roomBindings = {revision: roomBindings.revision + 1, bindings: []};
+      await click("Odśwież mapy");
+      await page.getByText("Brak przypisania do pokoju").waitFor();
+      await page.getByText("oczekuje na kwalifikację", {exact: true}).first().waitFor();
+      assert.equal(await page.getByText("Wstępnie zaakceptowana", {exact: true}).count(), 0);
+      assert.equal(await page.getByLabel("Identyfikator").locator("option").first().textContent(),
+        "Odkurzacz H40 · vacuum");
+      roomBindings = {revision: roomBindings.revision + 1, bindings: savedBindings};
+      await click("Odśwież mapy");
+      await page.getByText("Wstępnie zaakceptowana", {exact: true}).waitFor();
       await page.getByLabel("Tylko skany przypisane do pokoju").check();
       assert.equal(await page.getByLabel("Identyfikator").locator("option").count(), 1);
       await page.getByLabel("Pomieszczenie", {exact: true}).selectOption("");
