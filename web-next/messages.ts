@@ -186,6 +186,7 @@ const messages = {
   mapIdentifier: ["Identyfikator", "Identifier", "Kennung"],
   mapTechnical: ["Szczegóły techniczne", "Technical details", "Technische Details"],
   mapWhole: ["Cały skan", "Entire scan", "Gesamter Scan"],
+  mapRoomEmpty: ["Brak skanów przypisanych do wybranego pokoju.", "No scans assigned to the selected room.", "Keine Scans dem gewählten Raum zugeordnet."],
   mapRoomOnly: ["Tylko skany przypisane do pokoju", "Only scans assigned to room", "Nur dem Raum zugeordnete Scans"],
   mapBindingZone: ["Obszar skanu", "Scan area", "Scanbereich"],
   mapBindRoom: ["Przypisz do pokoju", "Assign to room", "Raum zuordnen"],

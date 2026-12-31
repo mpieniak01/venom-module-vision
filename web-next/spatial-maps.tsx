@@ -457,7 +457,7 @@ function MapCatalog({ request, uuid, t, lang, initialSelection, initialObject, e
       });
     return () => controller.abort();
   }, [request, attempt]);
-  const visible = maps && filter ? roomMaps(bindings, room, maps) : maps;
+  const visible = maps && filter ? bindings.snapshot && roomMaps(bindings, room, maps) : maps;
   const current = initialSelection ? visible?.find(item => mapKey(item) === initialSelection) : visible?.[0];
   if(editor && maps) return <SpatialObjects maps={maps} request={request} uuid={uuid} t={t} lang={lang}
     initialObject={initialObject} selectedMap={maps.find(item=>mapKey(item)===initialSelection)}
@@ -471,7 +471,8 @@ function MapCatalog({ request, uuid, t, lang, initialSelection, initialObject, e
       {!failed && !maps && <p role="status">{t("loading")}</p>}
       {maps?.length === 0 && <p role="status">{t("mapEmpty")}</p>}
       {maps && maps.length > 0 && <RoomMapContext room={room} onRoom={onRoom} filter={filter} setFilter={setFilter} state={bindings} t={t}/>}
-      {visible && initialSelection && !current && <p role="status">{t("mapSelectionMissing")}</p>}
+      {visible && filter && visible.length === 0 && <p role="status">{t("mapRoomEmpty")}</p>}
+      {visible && initialSelection && !current && (!filter || visible.length > 0) && <p role="status">{t("mapSelectionMissing")}</p>}
       {!!visible?.length && <label>{t("mapIdentifier")}
           <select aria-label={t("mapIdentifier")} value={current ? mapKey(current) : ""} onChange={event => onSelect(visible.find(item => mapKey(item) === event.target.value))}>
             {!current && <option value="">{t("locationSelect")}</option>}

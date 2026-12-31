@@ -154,17 +154,15 @@ class RoomMemory:
                 )
                 recent = self.buffer.recent_decisions()
                 for item in items:
-                    row = self._describe(item, decisions.get(item.object_id), recent)
-                    observed = row["observed_room"]
-                    observed_key = (
-                        RoomRef.model_validate(observed).key() if observed else None
-                    )
+                    decision = decisions.get(item.object_id)
+                    row = self._describe(item, decision, recent)
+                    candidates = decision.get("room_candidates", []) if decision else []
                     if (
                         scope is None
                         or name is not None
                         or object_id is not None
                         or self._scope(item) == scope
-                        or observed_key == scope
+                        or scope in candidates
                     ):
                         result.append(row)
         return result

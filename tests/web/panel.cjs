@@ -1227,7 +1227,10 @@ async function run() {
         room:{building_id:"building-1",level_id:"level-1",room_id:"salon"}, zone_layer_id:"vacuum-grid",zone_id:"z1"});
       await page.getByLabel("Tylko skany przypisane do pokoju").check();
       assert.equal(await page.getByLabel("Identyfikator").locator("option").count(), 1);
+      await page.getByLabel("Pomieszczenie", {exact: true}).selectOption("");
+      await page.getByText("Brak skanów przypisanych do wybranego pokoju.").waitFor();
       await page.getByLabel("Tylko skany przypisane do pokoju").uncheck();
+      await page.getByLabel("Pomieszczenie", {exact: true}).selectOption("salon");
       await click("Usuń przypisanie");
       await page.getByText("Brak przypisania do pokoju").waitFor();
       assert.equal(roomBindings.bindings.length, 0);
