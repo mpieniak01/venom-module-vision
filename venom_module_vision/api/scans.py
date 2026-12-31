@@ -10,7 +10,13 @@ from typing import BinaryIO
 from fastapi import APIRouter, HTTPException, Request, Response
 from starlette.concurrency import run_in_threadpool
 
-from ..quest_pairing import PairApproval, PairPoll, PairRequest, QuestPairing
+from ..quest_pairing import (
+    PairApproval,
+    PairDismissal,
+    PairPoll,
+    PairRequest,
+    QuestPairing,
+)
 from ..scan_sessions import (
     MAX_RECONSTRUCTION_BYTES,
     CaptureRequest,
@@ -170,7 +176,11 @@ async def request_quest_pairing(request: Request, response: Response):
     _invoke(_allow_mutation, "request_quest_pairing")
     raw = await _read_json(request, _SMALL_BODY)
     return await run_in_threadpool(
-        _invoke, lambda: _QUEST_PAIRING.request(PairRequest.model_validate_json(raw))
+        _invoke,
+        lambda: _QUEST_PAIRING.request(
+            PairRequest.model_validate_json(raw),
+            request.client.host if request.client else "unknown",
+        ),
     )
 
 
@@ -180,7 +190,8 @@ async def poll_quest_pairing(request: Request, response: Response):
     response.headers.update(_NO_STORE)
     raw = await _read_json(request, _SMALL_BODY)
     return await run_in_threadpool(
-        _invoke, lambda: _QUEST_PAIRING.poll(PairPoll.model_validate_json(raw))
+        _invoke,
+        lambda: _QUEST_PAIRING.poll(PairPoll.model_validate_json(raw), _store()),
     )
 
 
@@ -188,6 +199,15 @@ async def poll_quest_pairing(request: Request, response: Response):
 def list_quest_pairing(request: Request, response: Response):
     _operator_only(request, response)
     return {"requests": _QUEST_PAIRING.list()}
+
+
+@router.post("/quest-pairing/dismiss")
+async def dismiss_quest_pairing(request: Request, response: Response):
+    _operator_only(request, response)
+    raw = await _read_json(request, _SMALL_BODY)
+    return await run_in_threadpool(
+        _invoke, lambda: _QUEST_PAIRING.dismiss(PairDismissal.model_validate_json(raw))
+    )
 
 
 @router.post("/quest-pairing/approve")

@@ -387,7 +387,7 @@ async function run() {
         const [id, command] = url.pathname.substring("/api/vision/v1/scans".length).split("/").filter(Boolean);
         scanRequests.push([req.method(), url.pathname, url.search]);
         if (id === "quest-pairing" && command === "requests") return route.fulfill({json: {requests: [
-          {request_id: "a".repeat(32), device: "native", created_ms: Date.now(), expires_ms: Date.now() + 60000}
+          {request_id: "a".repeat(32), device: "native", created_ms: 1000, expires_ms: 61000}
         ]}});
         if (id === "quest-pairing" && command === "approve") {
           assert.equal(req.postDataJSON().request_id, "a".repeat(32));
@@ -1400,6 +1400,7 @@ async function run() {
       assert.equal(await usb.locator("input[type=file]").count(), 0);
       assert.match(await quest.getByRole("link", {name: "Otwórz skaner XR"}).getAttribute("href"), /^\/xr\?session=[^&]+$/);
       assert.equal(await quest.getByLabel("Token skanera").isVisible(), false);
+      await quest.getByText("AAAAAAAA", {exact: true}).waitFor();
       await quest.getByRole("button", {name: "Połącz ze skanem"}).click();
       await quest.getByText("Połączono. Mapa pojawi się po zakończeniu skanu.").waitFor();
       await quest.getByText("Połączenie awaryjne", {exact: true}).click();

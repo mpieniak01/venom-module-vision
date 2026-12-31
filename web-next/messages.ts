@@ -253,6 +253,7 @@ const messages = {
   scanQuestWaiting: ["Uruchom skaner w Quest. Tutaj pojawi się prośba o połączenie.", "Open the scanner on Quest. A connection request will appear here.", "Scanner auf Quest öffnen. Hier erscheint eine Verbindungsanfrage."],
   scanQuestNative: ["Quest 3 · skaner natywny", "Quest 3 · native scanner", "Quest 3 · nativer Scanner"],
   scanQuestWeb: ["Quest 3 · skaner przeglądarkowy", "Quest 3 · browser scanner", "Quest 3 · Browser-Scanner"],
+  scanQuestDismiss: ["Odrzuć", "Dismiss", "Ablehnen"],
   scanQuestApprove: ["Połącz ze skanem", "Connect to scan", "Mit Scan verbinden"],
   scanQuestApproved: ["Połączono. Mapa pojawi się po zakończeniu skanu.", "Connected. The map will appear after the scan.", "Verbunden. Die Karte erscheint nach dem Scan."],
   scanQuestAdvanced: ["Połączenie awaryjne", "Recovery connection", "Notfallverbindung"],

@@ -76,6 +76,7 @@ function QuestPairRequests({ session, request, t }: Readonly<{ session: Session;
   const [pending, setPending] = useState<QuestPairRequest[]>([]);
   const [approved, setApproved] = useState(false);
   const [failure, setFailure] = useState(false);
+  const [listFailure, setListFailure] = useState<Message>();
   const [busy, setBusy] = useState(false);
   const approval = useRef<AbortController | null>(null);
   useEffect(() => {
@@ -87,10 +88,11 @@ function QuestPairRequests({ session, request, t }: Readonly<{ session: Session;
         if (!controller.signal.aborted) {
           setPending(result.requests.filter(item =>
             /^[a-f0-9]{32}$/.test(item.request_id) && ["native", "web"].includes(item.device) &&
-            Number.isFinite(item.created_ms) && item.expires_ms > Date.now()));
+            Number.isFinite(item.created_ms) && Number.isFinite(item.expires_ms) && item.expires_ms > item.created_ms));
+          setListFailure(undefined);
         }
-      } catch {
-        if (!controller.signal.aborted) setPending([]);
+      } catch (error) {
+        if (!controller.signal.aborted) { setPending([]); setListFailure(errorMessage(error)); }
       } finally {
         if (!controller.signal.aborted) timer = setTimeout(() => void refresh(), 2500);
       }
@@ -98,17 +100,20 @@ function QuestPairRequests({ session, request, t }: Readonly<{ session: Session;
     void refresh();
     return () => { controller.abort(); clearTimeout(timer); approval.current?.abort(); };
   }, [request]);
-  async function accept(item: QuestPairRequest) {
+  async function act(item: QuestPairRequest, action: "approve" | "dismiss") {
     if (busy) return;
     const controller = new AbortController();
     approval.current = controller;
     setBusy(true);
     setFailure(false);
     try {
-      const result = await request<{status: string}>(path + "/quest-pairing/approve",
-        post(controller.signal, JSON.stringify({ request_id: item.request_id, session_id: session.session_id })));
-      if (result.status !== "approved") throw new Error("quest_pairing");
-      if (!controller.signal.aborted) setApproved(true);
+      const result = await request<{status: string}>(path + "/quest-pairing/" + action,
+        post(controller.signal, JSON.stringify(action === "approve" ? { request_id: item.request_id, session_id: session.session_id } : { request_id: item.request_id })));
+      if (result.status !== (action === "approve" ? "approved" : "dismissed")) throw new Error("quest_pairing");
+      if (!controller.signal.aborted) {
+        setPending(items => items.filter(value => value.request_id !== item.request_id));
+        if (action === "approve") setApproved(true);
+      }
     } catch {
       if (!controller.signal.aborted) setFailure(true);
     } finally {
@@ -117,11 +122,13 @@ function QuestPairRequests({ session, request, t }: Readonly<{ session: Session;
   }
   return <section aria-label={t("scanQuestPairing")}>
     {approved && <p role="status">{t("scanQuestApproved")}</p>}
-      {!approved && !pending.length && <p role="status">{t("scanQuestWaiting")}</p>}
+      {!approved && !listFailure && !pending.length && <p role="status">{t("scanQuestWaiting")}</p>}
       {pending.map(item => <div key={item.request_id} className={styles.scanActions}>
-        <span>{t(item.device === "native" ? "scanQuestNative" : "scanQuestWeb")} · {new Date(item.created_ms).toLocaleTimeString()}</span>
-        <button disabled={busy} onClick={() => void accept(item)}>{t("scanQuestApprove")}</button>
+        <span>{t(item.device === "native" ? "scanQuestNative" : "scanQuestWeb")} · {new Date(item.created_ms).toLocaleTimeString()} · <strong>{item.request_id.slice(0, 8).toUpperCase()}</strong></span>
+        <button disabled={busy} onClick={() => void act(item, "approve")}>{t("scanQuestApprove")}</button>
+        <button disabled={busy} onClick={() => void act(item, "dismiss")}>{t("scanQuestDismiss")}</button>
       </div>)}
+      {listFailure && <p role="alert">{t(listFailure)}</p>}
       {failure && <p role="alert">{t("scanActionError")}</p>}
   </section>;
 }
