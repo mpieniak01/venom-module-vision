@@ -342,3 +342,18 @@ def test_conflicting_room_confirmations_same_frame_visible_in_both_rooms(memory)
     memory.buffer.revoke(second["observation_id"], second["decision_id"], memory.store)
     assert read_memory(room="Sypialnia") == []
     assert read_memory(room="Salon")[0]["last_seen_room"] == "Salon"
+
+
+def test_first_manual_room_confirmation_pins_seed_directory(memory):
+    memory.directory.unlink()
+    put(memory.catalog.maps)
+    item = create(memory.catalog)
+    room = {"building_id": "house", "level_id": "ground", "room_id": "living"}
+    request = _located(memory, item, 1, room)
+    decision = observations._link(request)
+    assert decision["observed_room"] == room
+    saved = Locations.model_validate_json(memory.directory.read_text())
+    assert read_memory()[0]["last_seen_room"] == "living"
+    put(memory.catalog.maps, revision="r2", room="bed")
+    assert locations.read_locations(memory.directory, memory.catalog.maps) == saved
+    assert read_memory()[0]["last_seen_room"] == "living"
