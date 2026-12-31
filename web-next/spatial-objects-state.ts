@@ -23,7 +23,7 @@ const encode=encodeURIComponent;
 export const query=(params:Record<string,string>)=>"?" + new URLSearchParams(params).toString();
 
 export type ObjectProps = Transport & {
-  maps: Summary[]; selectedMap?: Summary; initialObject?: string; initialRoom?: string; onMapChange?: (map?: Summary) => void; t:Translate;
+  maps: Summary[]; selectedMap?: Summary; initialObject?: string; initialRoom?: string; onMapChange?: (map?: Summary, objectId?: string) => void; t:Translate;
   onDirty:(dirty:boolean)=>void; onCamera?:(source:string,device:string | undefined,id:string,map?:MapRef)=>void;
 };
 
@@ -96,20 +96,19 @@ export function useObjectEditor({request,uuid,maps,selectedMap,initialObject,t,o
   }
   function open(record?:ObjectRecord) {
     if(!mayDiscard())return false;
-    initialLoaded.current=initialObject;
+    initialLoaded.current=onMapChange?record?.object_id:initialObject;
     setActive(record);
     const value=record?editable(record):blank(currentMap?.document ?? mapSummary);
     setDraft(value);setBase(value);setUndo([]);setRedo([]);setError(undefined);setHits([]);setSelectedHit(undefined);setHistoryMarker(null);
     setMode(null);
-    if(record?.current_placement){
-      const match=maps.find(item=>sameMap(item,record.current_placement!.map));
-      if(match)setMapSelection(refKey(match));
-    }
+    const match=record?.current_placement&&maps.find(item=>sameMap(item,record.current_placement!.map));
+    if(match)setMapSelection(refKey(match));
+    onMapChange?.(match||mapSummary,record?.object_id);
     return true;
   }
   function chooseMap(value:string) {
     if(!mayDiscard())return false;
-    onMapChange?.(maps.find(item=>refKey(item)===value));
+    onMapChange?.(maps.find(item=>refKey(item)===value),activeId);
     setMapSelection(value);setHits([]);setSelectedHit(undefined);setHistoryMarker(null);setMapFailed(false);
     restoreDraft();
     if (!active) {

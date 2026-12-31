@@ -1666,6 +1666,11 @@ async function run() {
       await page.getByRole("button",{name:"Mapy",exact:true}).click();
       await objectWorkspace.getByRole("button",{name:"Pokaż źródło kamery"}).waitFor();
       assert.equal(new URL(page.url()).searchParams.get("object"),"test-laptop");
+      await objectWorkspace.getByRole("button",{name:"Dodaj obiekt"}).click();
+      assert.equal(new URL(page.url()).searchParams.has("object"),false);
+      await page.goBack();
+      await objectWorkspace.getByRole("button",{name:"Pokaż źródło kamery"}).waitFor();
+      assert.equal(new URL(page.url()).searchParams.get("object"),"test-laptop");
       console.log("Object and camera navigation OK: same object, unavailable source, link, Back/Forward, same document");
 
     }

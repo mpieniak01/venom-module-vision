@@ -434,7 +434,7 @@ function StagedPreview({ url, refValue, request, t, pose }: Readonly<{
 function MapCatalog({ request, uuid, t, lang, initialSelection, initialObject, editor, onEdit, onDirty, onCamera, onSelect, room, onRoom, filter, setFilter }: Readonly<Transport & {
   t: Translate; lang:Language; initialSelection: string; initialObject?:string;editor:boolean;
   room: LocationValue; onRoom: (value: LocationValue) => void; filter: boolean; setFilter: (value: boolean) => void;
-  onSelect: (map?: Summary) => void; onEdit:(map:Summary)=>void;onDirty:(dirty:boolean)=>void;onCamera?:(source:string,device:string | undefined,id:string,map?:MapRef)=>void;
+  onSelect: (map?: Summary, objectId?: string) => void; onEdit:(map:Summary)=>void;onDirty:(dirty:boolean)=>void;onCamera?:(source:string,device:string | undefined,id:string,map?:MapRef)=>void;
 }>) {
   const [result, setResult] = useState<ReadResult<Summary[]>>();
   const bindings = useRoomMapBindings(request, !editor);
@@ -580,7 +580,7 @@ export function SpatialMaps({ request, uuid, t, lang = "pl", objectId, onCamera,
     }
     navigate("objects", mapKey(ref));
   }
-  function selectMap(map?: Summary) {navigate(tab, map ? mapKey(map) : "", targetObject);}
+  function selectMap(map?: Summary, id?: string) {navigate(tab, map ? mapKey(map) : "", id);}
   return (
     <details ref={section} className={styles.sources} onToggle={event=>{
       if(!event.currentTarget.open&&dirty&&!window.confirm(t("objectDraft"))){event.currentTarget.open=true;return;}
