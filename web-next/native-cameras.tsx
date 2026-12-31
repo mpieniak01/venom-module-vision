@@ -159,6 +159,7 @@ export function NativeImage({ camera, startCamera, analyze, report, hidden, name
       const address = new URL(url, globalThis.location.href);
       address.searchParams.set("vision_refresh", String(revision));
       if (attempt) address.searchParams.set("retry", String(attempt));
+      element.removeAttribute("src");
       element.src = address.href;
     }
     return () => { if (retry.current) clearTimeout(retry.current); retry.current = null; };
@@ -208,7 +209,9 @@ export function NativeImage({ camera, startCamera, analyze, report, hidden, name
     let expiry: ReturnType<typeof setTimeout>;
     const stop = startCamera({
       source,
-      getFrame: () => image.current,
+      deviceId: source === "xiaomi" ? id : undefined,
+      transportEpoch: source === "xiaomi" ? Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-") : undefined,
+      getFrame: () => image.current?.getAttribute("src") ? image.current : null,
       onResult: result => {
         const frame = result as unknown as Frame | null;
         if (frame && validFrame(frame)) {
@@ -219,7 +222,7 @@ export function NativeImage({ camera, startCamera, analyze, report, hidden, name
       },
     });
     return () => { clearTimeout(expiry); stop(); report(id, { frame: undefined, session: undefined }); };
-  }, [id, source, startCamera, analyze, report]);
+  }, [id, source, startCamera, analyze, report, url, revision, attempt]);
 
   return (
     // eslint-disable-next-line @next/next/no-img-element -- same-origin live camera or bounded snapshot
