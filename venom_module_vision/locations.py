@@ -1,9 +1,10 @@
 """Operator-defined location hierarchy, independent of map geometry."""
 
 import logging
+from contextlib import contextmanager
 from dataclasses import dataclass
+from fcntl import LOCK_EX, flock
 from pathlib import Path
-from threading import Lock
 
 from pydantic import Field, model_validator
 
@@ -11,7 +12,6 @@ from .map_catalog import MapCatalog, _write
 from .sources import Contract
 from .spatial_map import Identifier, Label
 
-_lock = Lock()
 _logger = logging.getLogger(__name__)
 _MAX_BYTES = 256 * 1024
 _MAX_BUILDINGS = 64
@@ -177,18 +177,33 @@ def read_locations(path: Path, catalog: MapCatalog) -> Locations:
     return Locations.model_validate_json(data)
 
 
+@contextmanager
+def location_lock(path: Path):
+    """Serialize directory and binding writes across workers and threads."""
+    lock_path = path.with_suffix(".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    # The lock file is never replaced with the atomically published state.
+    with lock_path.open("a+b") as stream:
+        flock(stream.fileno(), LOCK_EX)
+        yield
+
+
+def write_locations(path: Path, locations: Locations) -> None:
+    data = locations.model_dump_json().encode("utf-8")
+    if len(data) > _MAX_BYTES:
+        raise ValueError("location_catalog_too_large")
+    _write(path, data, replace=True)
+
+
 def save_locations(
     path: Path, catalog: MapCatalog, expected: Locations, updated: Locations
 ) -> Locations:
-    with _lock:
+    with location_lock(path):
         try:
             current = read_locations(path, catalog)
         except (OSError, ValueError) as exc:
             raise LocationReadError("location_catalog_unavailable") from exc
         if current != expected:
             raise ValueError("location_catalog_conflict")
-        data = updated.model_dump_json().encode("utf-8")
-        if len(data) > _MAX_BYTES:
-            raise ValueError("location_catalog_too_large")
-        _write(path, data, replace=True)
+        write_locations(path, updated)
         return updated
