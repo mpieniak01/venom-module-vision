@@ -5,7 +5,6 @@ from hashlib import sha256
 import numpy as np
 import pytest
 
-from test_observation_replay import lines, sample, setup
 from venom_module_vision.episode_export import (
     MemoryEvent,
     MemoryRow,
@@ -19,6 +18,8 @@ from venom_module_vision.object_memory import ObjectMemory
 
 
 def _record(config, code, sequence, box, **changes):
+    from test_observation_replay import sample
+
     record = sample(config, code=code, seq=sequence, **changes)
     rgb = decode(record["jpeg"], "rgb")
     x, y, u, v = box
@@ -31,6 +32,8 @@ def _record(config, code, sequence, box, **changes):
 
 
 def _episode():
+    from test_observation_replay import setup
+
     configs = {source: setup(source) for source in ("rider", "loona")}
     box = [35, 40, 85, 105]
     partner_box = [235, 40, 285, 105]
@@ -112,6 +115,8 @@ def _episode():
 
 
 def _export(args, rider, partner):
+    from test_observation_replay import lines
+
     return export_episode(
         **args, streams={"rider": lines(*rider), "loona": lines(*partner)}
     )
