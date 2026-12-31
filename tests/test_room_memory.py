@@ -322,3 +322,23 @@ def test_room_observation_endpoint_validation_and_legacy_storage(memory, monkeyp
         memory.directory.write_text("{")
         assert client.post("/observations/manual-link", json=body).status_code == 503
     assert len(memory.store.history(item.object_id, 50)) == 2
+
+
+def test_conflicting_room_confirmations_same_frame_visible_in_both_rooms(memory):
+    rooms = _room_refs(memory)
+    item = create(memory.catalog)
+    tracked = _located(memory, item, 1, rooms["living"])
+    memory.buffer.link(tracked, memory.store, memory.catalog)
+    manual = ManualLink(
+        frame_ref=tracked.frame_ref,
+        object_id=item.object_id,
+        bbox=[0, 0, 1, 1],
+        observed_room=rooms["bed"],
+    )
+    second = memory.buffer.link(manual, memory.store, memory.catalog)
+    row = read_memory()[0]
+    assert row["room_conflict"] and row["status"] == "conflict"
+    assert read_memory(room="Salon") == read_memory(room="Sypialnia") == [row]
+    memory.buffer.revoke(second["observation_id"], second["decision_id"], memory.store)
+    assert read_memory(room="Sypialnia") == []
+    assert read_memory(room="Salon")[0]["last_seen_room"] == "Salon"
