@@ -252,7 +252,7 @@ async function run() {
     const nativeFrame = { id: "native-grid", unit: "cell", handedness: "unknown", axes: ["image_right", "image_down", "normal"] };
     const metricFrame = { id: "quest-local", unit: "m", handedness: "right", axes: ["right", "up", "back"] };
     const localGrid = { kind: "grid", layer_id: "vacuum-grid", source_id: "h40", source_revision: "s1",
-      frame_id: nativeFrame.id, status: "pending", width: 2, height: 2, origin: null, step: null, cells: [-1, 0, 1, -1], raw_cells_base64: "AAH/AA==", legend: {"255": "vendor-code"} };
+      frame_id: nativeFrame.id, status: "pending", width: 2, height: 2, origin: null, step: null, cells: [-1, 0, 1, -1], raw_cells_base64: "AAH/AA==", legend: {"255": "vendor-code"}, metadata: {adapter: "xiaomi.h40", rooms: [{id:"z1",name:"Strefa dzienna"}]} };
     const baseLayer = { source_id: "quest", source_revision: "s2", frame_id: metricFrame.id, status: "validated" };
     const mapRecords = [
       { sha256: "a".repeat(64), document: { schema_version: 1, map_id: "vacuum", revision: "r1",
@@ -277,8 +277,19 @@ async function run() {
       {id: "home", name: "Dom", levels: [{id: "ground", name: "Parter", rooms: []}]},
       {id: "building-1", name: "Budynek 1", levels: [{id: "level-1", name: "Poziom 1", rooms: [{id: "salon", name: "Salon"}]}]},
     ]};
+    let roomBindings = {revision: 0, bindings: []};
+    let bindingConflict = false;
     await page.route("**/*", async (route) => {
       const req = route.request();
+      if (!origin && req.url() === base + "/api/vision/v1/room-map-bindings") {
+        if (req.method() === "PUT") {
+          const change = req.postDataJSON();
+          if (bindingConflict) { bindingConflict = false; return route.fulfill({status: 409}); }
+          assert.equal(change.expected_revision, roomBindings.revision);
+          roomBindings = {revision: roomBindings.revision + 1, bindings: change.bindings};
+        }
+        return route.fulfill({json: roomBindings});
+      }
       if (!origin && req.url() === base + "/api/vision/v1/locations") {
         if (req.method() === "PUT") {
           const change = req.postDataJSON();
@@ -1181,10 +1192,36 @@ async function run() {
       assert.deepEqual(await page.getByLabel("Identyfikator").locator("option").allTextContents(), [
         "Odkurzacz H40 · vacuum", "Meta Quest 3 · WebXR · room", "USB · usb-room",
       ]);
+      await page.getByLabel("Budynek", {exact: true}).selectOption("building-1");
+      await page.getByLabel("Kondygnacja", {exact: true}).selectOption("level-1");
+      await page.getByLabel("Pomieszczenie", {exact: true}).selectOption("salon");
+      await page.getByLabel("Obszar skanu").selectOption({label: "Strefa dzienna"});
+      bindingConflict = true;
+      await click("Przypisz do pokoju");
+      await page.getByText("Przypisania zmieniły się.", {exact: false}).waitFor();
+      await click("Ponów");
+      await click("Przypisz do pokoju");
+      await page.getByText("Strefa dzienna · Budynek 1 / Poziom 1 / Salon główny").waitFor();
+      assert.deepEqual(roomBindings.bindings[0], {map:mapRef(mapRecords[0]),
+        room:{building_id:"building-1",level_id:"level-1",room_id:"salon"}, zone_layer_id:"vacuum-grid",zone_id:"z1"});
+      await page.getByLabel("Tylko skany przypisane do pokoju").check();
+      assert.equal(await page.getByLabel("Identyfikator").locator("option").count(), 1);
+      await page.getByLabel("Pomieszczenie", {exact: true}).selectOption("");
+      await page.getByText("Brak skanów przypisanych do wybranego pokoju.").waitFor();
+      await page.getByLabel("Tylko skany przypisane do pokoju").uncheck();
+      await page.getByLabel("Pomieszczenie", {exact: true}).selectOption("salon");
+      await click("Usuń przypisanie");
+      await page.getByText("Brak przypisania do pokoju").waitFor();
+      assert.equal(roomBindings.bindings.length, 0);
       await page.getByText("Brak kompletnego przeliczenia indeksów", { exact: false }).waitFor();
       assert.equal(await page.locator("[data-map-bounds]").textContent(), "kolumna [0 … 2] · wiersz [0 … 2]");
       await page.getByText("oczekuje na kwalifikację", { exact: true }).first().waitFor();
       await page.getByLabel("Identyfikator").selectOption({ value: JSON.stringify(["room", "r2"]) });
+      await page.locator("canvas[data-map-kind=polygon]").waitFor();
+      await page.getByText("Materiał testowy").waitFor();
+      await page.goBack();
+      await page.locator("canvas[data-map-kind=grid]").waitFor();
+      await page.goForward();
       await page.locator("canvas[data-map-kind=polygon]").waitFor();
       await page.getByLabel("Rzut 2D").selectOption({ label: "right / back" });
       assert.equal(await page.locator("[data-map-bounds]").textContent(), "right [-1 … 1] · back [-2 … 2]");
