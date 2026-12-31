@@ -1,0 +1,207 @@
+{
+  "mission": {
+    "robot": "rider-pi",
+    "grid": [
+      ".......",
+      ".......",
+      ".......",
+      ".......",
+      "......."
+    ],
+    "cell_m": 0.25,
+    "profile": {
+      "radius_m": 0.08,
+      "margin_m": 0.02,
+      "speed_m_s": 0.25,
+      "turn_s_45": 0.3
+    },
+    "start": {
+      "x": 1,
+      "y": 2,
+      "heading": 0
+    },
+    "goal": {
+      "x": 5,
+      "y": 2
+    }
+  },
+  "max_gap_ms": 1000,
+  "observations": [
+    {
+      "robot": "rider-pi",
+      "captured_ms": 900,
+      "now_ms": 930,
+      "uncertainty_ms": 5,
+      "observed": {
+        "x": 2,
+        "y": 2,
+        "heading": 0
+      },
+      "stopped": false,
+      "local": "clear",
+      "grid": [
+        ".......",
+        ".......",
+        "...#...",
+        ".......",
+        "......."
+      ],
+      "generation": "run-1"
+    },
+    {
+      "robot": "rider-pi",
+      "captured_ms": 1800,
+      "now_ms": 1830,
+      "uncertainty_ms": 5,
+      "observed": {
+        "x": 2,
+        "y": 2,
+        "heading": 7
+      },
+      "stopped": false,
+      "local": "clear",
+      "generation": "run-1"
+    },
+    {
+      "robot": "rider-pi",
+      "captured_ms": 2700,
+      "now_ms": 2730,
+      "uncertainty_ms": 5,
+      "observed": {
+        "x": 2,
+        "y": 2,
+        "heading": 6
+      },
+      "stopped": false,
+      "local": "clear",
+      "generation": "run-1"
+    },
+    {
+      "robot": "rider-pi",
+      "captured_ms": 3600,
+      "now_ms": 3630,
+      "uncertainty_ms": 5,
+      "observed": {
+        "x": 2,
+        "y": 1,
+        "heading": 6
+      },
+      "stopped": false,
+      "local": "clear",
+      "generation": "run-1"
+    },
+    {
+      "robot": "rider-pi",
+      "captured_ms": 4500,
+      "now_ms": 4530,
+      "uncertainty_ms": 5,
+      "observed": {
+        "x": 2,
+        "y": 1,
+        "heading": 7
+      },
+      "stopped": false,
+      "local": "clear",
+      "generation": "run-1"
+    },
+    {
+      "robot": "rider-pi",
+      "captured_ms": 5400,
+      "now_ms": 5430,
+      "uncertainty_ms": 5,
+      "observed": {
+        "x": 2,
+        "y": 1,
+        "heading": 0
+      },
+      "stopped": false,
+      "local": "clear",
+      "generation": "run-1"
+    },
+    {
+      "robot": "rider-pi",
+      "captured_ms": 6300,
+      "now_ms": 6330,
+      "uncertainty_ms": 5,
+      "observed": {
+        "x": 3,
+        "y": 1,
+        "heading": 0
+      },
+      "stopped": false,
+      "local": "clear",
+      "generation": "run-1"
+    },
+    {
+      "robot": "rider-pi",
+      "captured_ms": 7200,
+      "now_ms": 7230,
+      "uncertainty_ms": 5,
+      "observed": {
+        "x": 4,
+        "y": 1,
+        "heading": 0
+      },
+      "stopped": false,
+      "local": "clear",
+      "generation": "run-1"
+    },
+    {
+      "robot": "rider-pi",
+      "captured_ms": 8100,
+      "now_ms": 8130,
+      "uncertainty_ms": 5,
+      "observed": {
+        "x": 4,
+        "y": 1,
+        "heading": 1
+      },
+      "stopped": false,
+      "local": "clear",
+      "generation": "run-1"
+    },
+    {
+      "robot": "rider-pi",
+      "captured_ms": 9000,
+      "now_ms": 9030,
+      "uncertainty_ms": 5,
+      "observed": {
+        "x": 5,
+        "y": 2,
+        "heading": 1
+      },
+      "stopped": false,
+      "local": "clear",
+      "generation": "run-1"
+    },
+    {
+      "robot": "rider-pi",
+      "captured_ms": 9900,
+      "now_ms": 9930,
+      "uncertainty_ms": 5,
+      "observed": {
+        "x": 5,
+        "y": 2,
+        "heading": 1
+      },
+      "stopped": true,
+      "local": "clear",
+      "generation": "run-1"
+    },
+    {
+      "robot": "rider-pi",
+      "captured_ms": 10800,
+      "now_ms": 10830,
+      "uncertainty_ms": 5,
+      "observed": {
+        "x": 5,
+        "y": 2,
+        "heading": 1
+      },
+      "stopped": true,
+      "local": "clear",
+      "generation": "run-1"
+    }
+  ],
+  "generation": "run-1"
+}

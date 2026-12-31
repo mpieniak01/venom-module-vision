@@ -1,0 +1,168 @@
+{
+  "mission": {
+    "robot": "loona",
+    "grid": [
+      ".......",
+      ".......",
+      ".......",
+      ".......",
+      "......."
+    ],
+    "cell_m": 0.25,
+    "profile": {
+      "radius_m": 0.08,
+      "margin_m": 0.02,
+      "speed_m_s": 0.25,
+      "turn_s_45": 0.3
+    },
+    "start": {
+      "x": 5,
+      "y": 3,
+      "heading": 7
+    },
+    "search": {
+      "target": {
+        "object_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "regions": [
+        "stol",
+        "okno"
+      ],
+      "views": [
+        {
+          "id": "v1",
+          "x": 3,
+          "y": 2,
+          "heading": 0,
+          "regions": [
+            "stol"
+          ]
+        },
+        {
+          "id": "v2",
+          "x": 5,
+          "y": 3,
+          "heading": 7,
+          "regions": [
+            "okno"
+          ]
+        }
+      ],
+      "now_ms": 2000,
+      "started_ms": 500,
+      "last_region": "stol"
+    }
+  },
+  "catalog": [
+    {
+      "object_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "display_id": "O-aaaaaaaaaaaa",
+      "state": "active",
+      "revision": 2,
+      "category_id": "bottle",
+      "display_name": "Butelka A",
+      "created_ms": 1,
+      "updated_ms": 2,
+      "mobility": "movable"
+    }
+  ],
+  "observations": [
+    {
+      "view_id": "v1",
+      "frame_ref": {
+        "source_id": "loona",
+        "device_id": "dev",
+        "session_id": "example",
+        "epoch": "e1",
+        "sequence": 1,
+        "captured_ms": 800,
+        "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "width": 640,
+        "height": 360
+      },
+      "profile": "segformer",
+      "quality": {
+        "state": "ok",
+        "limited_view": false
+      },
+      "camera": {
+        "state": "stable"
+      },
+      "objects": [],
+      "assessed_ms": 850,
+      "uncertainty_ms": 15,
+      "regions": [
+        {
+          "id": "stol",
+          "place": "na stole",
+          "bbox": [
+            100,
+            100,
+            400,
+            300
+          ],
+          "reviewed": true
+        }
+      ],
+      "reviews": []
+    },
+    {
+      "view_id": "v2",
+      "frame_ref": {
+        "source_id": "loona",
+        "device_id": "dev",
+        "session_id": "example",
+        "epoch": "e1",
+        "sequence": 2,
+        "captured_ms": 1900,
+        "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "width": 640,
+        "height": 360
+      },
+      "profile": "segformer",
+      "quality": {
+        "state": "ok",
+        "limited_view": false
+      },
+      "camera": {
+        "state": "stable"
+      },
+      "objects": [
+        {
+          "label": "bottle",
+          "track_id": 42,
+          "bbox": [
+            180,
+            120,
+            235,
+            250
+          ],
+          "score": 0.93,
+          "catalog_object_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "association_status": "confirmed",
+          "catalog_revision": 2
+        }
+      ],
+      "assessed_ms": 1950,
+      "uncertainty_ms": 15,
+      "regions": [
+        {
+          "id": "okno",
+          "place": "na parapecie",
+          "bbox": [
+            100,
+            100,
+            400,
+            300
+          ],
+          "reviewed": true
+        }
+      ],
+      "reviews": [
+        {
+          "track_id": 42
+        }
+      ]
+    }
+  ]
+}
