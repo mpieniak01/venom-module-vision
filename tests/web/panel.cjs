@@ -747,7 +747,10 @@ async function run() {
       await page.getByRole("heading", { name: "Aktywne podglądy · 3" }).waitFor();
       assert.equal(previewRequests.length, 2, "manual refresh reopens a completed native stream");
       assert.notEqual(previewRequests[1], previewRequests[0]);
-      await page.waitForFunction(epoch => window.cameraIdentity.xiaomi.transportEpoch !== epoch, originalIdentity.transportEpoch);
+      await page.waitForFunction(epoch => {
+        const current = window.cameraIdentity.xiaomi.transportEpoch;
+        return !!current && current !== epoch;
+      }, originalIdentity.transportEpoch);
       assert.equal(await page.evaluate(() => window.cameraIdentity.xiaomi.deviceId), originalIdentity.deviceId);
       // Different source aspect ratios, raw/analysis changes and signal loss
       // must preserve even the second row's position.
