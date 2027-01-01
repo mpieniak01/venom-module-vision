@@ -12,10 +12,12 @@ from venom_module_vision.room_calibration_consumers import (
     CalibrationRef,
     FloorProjection,
     MapPoint,
+    PlaneProjection,
     current_profile,
     export_measurements,
     map_registration,
     project_measured_floor,
+    project_measured_plane,
     room_calibration_summary,
 )
 from venom_module_vision.room_map_bindings import (
@@ -36,45 +38,45 @@ FRAME = FrameRef(
     width=640,
     height=480,
 )
-POINTS = dict(
-    A=[0, 0],
-    B=[100, 0],
-    C=[100, 80],
-    D=[0, 80],
-    E=[20, 20],
-    F=[80, 20],
-    G=[70, 60],
-    H=[20, 60],
-)
+POINTS = {
+    "A": [0, 0],
+    "B": [100, 0],
+    "C": [100, 80],
+    "D": [0, 80],
+    "E": [20, 20],
+    "F": [80, 20],
+    "G": [70, 60],
+    "H": [20, 60],
+}
 
 
 @pytest.fixture
 def profile():
-    return dict(
-        id="profile",
-        revision=1,
-        template_id="salon",
-        room_id=ROOM.room_id,
-        room=ROOM.model_dump(),
-        measurements=dict(AB=100, AD=80),
-        geometry={"planes": {"floor": {"points": POINTS}}},
-        results=[
-            dict(
-                source_id="xiaomi",
-                device_id="camera",
-                modality="rgb",
-                capture_id="capture",
-                plane_id="floor",
-                frame_ref=FRAME.model_dump(),
-                width=640,
-                height=480,
-                homography=[[0.5, 0, 0], [0, 0.5, 0], [0, 0, 1]],
-                support_px=[[0, 0], [200, 0], [200, 160], [0, 160]],
-                status="validated",
-                max_error_cm=1.5,
-            )
+    return {
+        "id": "profile",
+        "revision": 1,
+        "template_id": "salon",
+        "room_id": ROOM.room_id,
+        "room": ROOM.model_dump(),
+        "measurements": {"AB": 100, "AD": 80},
+        "geometry": {"planes": {"floor": {"points": POINTS}}},
+        "results": [
+            {
+                "source_id": "xiaomi",
+                "device_id": "camera",
+                "modality": "rgb",
+                "capture_id": "capture",
+                "plane_id": "floor",
+                "frame_ref": FRAME.model_dump(),
+                "width": 640,
+                "height": 480,
+                "homography": [[0.5, 0, 0], [0, 0.5, 0], [0, 0, 1]],
+                "support_px": [[0, 0], [200, 0], [200, 160], [0, 160]],
+                "status": "validated",
+                "max_error_cm": 1.5,
+            }
         ],
-    )
+    }
 
 
 def projection(**kw):
@@ -253,6 +255,7 @@ def test_registration_rejects_wrong_control_group_and_room(profile):
 def test_read_api_is_revision_bound(profile, monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
+
     from venom_module_vision.api import missions
 
     def load(_):
@@ -299,3 +302,128 @@ def test_quest_registration_rejects_unexpected_reflected_controls(profile):
     assert result["status"] == "invalid"
     assert result["reason"] == "reflection_detected"
     assert result["source_to_target_linear"] is None
+
+
+def archived(profile, source="xiaomi", plane="floor", region=None):
+    row = profile["results"][0]
+    row.update(
+        source_id=source,
+        role="fit",
+        plane_id=plane,
+        cabinet_region=region,
+        frame_ref=FRAME.model_copy(update={"source_id": source}).model_dump()
+        if source == "rider"
+        else None,
+        image_sha256=FRAME.sha256,
+    )
+    profile["geometry"] = {
+        "unit": "cm",
+        "planes": {plane: {"status": "measured", "right_door": {"status": "measured"}}},
+    }
+    return PlaneProjection(
+        profile_id="profile",
+        revision=1,
+        capture_id="capture",
+        source_id=source,
+        image_sha256=FRAME.sha256,
+        width=640,
+        height=480,
+        plane_id=plane,
+        cabinet_region=region,
+        pixels=[(100.0, 120.0)],
+    )
+
+
+@pytest.mark.parametrize(
+    ("source", "plane", "region", "suffix"),
+    [
+        ("xiaomi", "floor", None, "floor"),
+        ("rider", "cabinet", None, "cabinet"),
+        ("loona", "cabinet", "right_door", "cabinet-right_door"),
+    ],
+)
+def test_archived_plane_projection(profile, source, plane, region, suffix):
+    request = archived(profile, source, plane, region)
+    before = deepcopy(profile)
+    result = project_measured_plane(profile, request)
+    assert profile == before
+    assert result["points"][0]["plane_xy_m"] == pytest.approx([0.5, 0.6])
+    assert result["coordinate_frame"] == f"natural-profile-{suffix}"
+    assert result["cabinet_region"] == region
+    assert result["image_sha256"] == FRAME.sha256
+    assert result["support_px"] == profile["results"][0]["support_px"]
+    assert (result["frame_ref"] is None) == (source != "rider")
+    assert result["position_error_bound_m"] is None
+    for key in (
+        "map_position_available",
+        "world_pose_available",
+        "fusion_allowed",
+        "traversability_confirmed",
+    ):
+        assert result[key] is False
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"revision": 2},
+        {"profile_id": "other"},
+        {"source_id": "rider"},
+        {"image_sha256": "b" * 64},
+        {"capture_id": "next"},
+        {"width": 320},
+        {"height": 240},
+        {"plane_id": "floor"},
+        {"cabinet_region": None},
+        {"cabinet_region": "drawers"},
+        {"pixels": [(10.0, 10.0), (201.0, 50.0)]},
+    ],
+)
+def test_no_projection_on_changed_identity_or_outside_support(profile, change):
+    request = archived(profile, "loona", "cabinet", "right_door")
+    with pytest.raises(ValueError, match="calibration"):
+        project_measured_plane(profile, request.model_copy(update=change))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"status": "calibrated"},
+        {"role": "check"},
+        {"modality": "ir"},
+        {"frame_ref": FRAME.model_dump()},
+        {"homography": [[0, 0, 0], [0, 1, 0], [0, 0, 1]]},
+        {"homography": [[1, 0, 0], [0, 1, 0], [-0.01, 0, 1]]},
+    ],
+)
+def test_invalid_archived_result(profile, change):
+    request = archived(profile, "rider", "cabinet")
+    profile["results"][0].update(change)
+    with pytest.raises(ValueError, match="calibration"):
+        project_measured_plane(profile, request)
+
+
+def test_no_fallback_to_main_cabinet(profile):
+    request = archived(profile, "loona", "cabinet", "right_door")
+    del profile["geometry"]["planes"]["cabinet"]["right_door"]
+    with pytest.raises(ValueError, match="geometry"):
+        project_measured_plane(profile, request)
+
+
+def test_unknown_map_units_cannot_establish_pose(profile):
+    with pytest.raises(ValueError, match="calibration_map_frame_unsupported"):
+        map_registration(profile, *registration_inputs("unknown"))
+
+
+def test_ambiguous_capture_does_not_authorize_projection(profile):
+    request = archived(profile)
+    profile["results"] *= 2
+    with pytest.raises(ValueError, match="frame_unqualified"):
+        project_measured_plane(profile, request)
+
+
+def test_native_digest_cannot_replace_archived_rgb(profile):
+    request = archived(profile, "rider", "cabinet")
+    profile["results"][0]["frame_ref"]["sha256"] = "b" * 64
+    with pytest.raises(ValueError, match="frame_unqualified"):
+        project_measured_plane(profile, request)

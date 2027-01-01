@@ -47,6 +47,7 @@ _NOT_FOUND = {
 _CONFLICT = {
     "object_idempotency_conflict",
     "object_snapshot_conflict",
+    "object_observation_review_conflict",
     "object_revision_conflict",
     "object_state_conflict",
     "object_map_reference_mismatch",
@@ -247,7 +248,7 @@ def candidate_suggestions(request: Request, response: Response):
     from .observations import _store
 
     _operator_only(request, response)
-    values = _query(request, {"observation_id", "cursor", "limit"})
+    values = _query(request, {"observation_id", "decision_id", "cursor", "limit"})
     if "observation_id" not in values:
         raise HTTPException(422, "invalid_object_request", headers=_NO_STORE)
     return _call(lambda: suggestions(_object_catalog(), _store(), **values))

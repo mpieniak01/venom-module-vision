@@ -23,6 +23,7 @@ type Memory = {
   room_candidates?: { building_id: string; level_id: string; room_id: string; name: string | null }[];
   room_capture_latest_in_clock?: boolean | null;
   status: "catalog_only" | "confirmed" | "recent" | "conflict";
+  observation_history_status?: "available" | "unavailable";
 };
 
 function timestamp(ms: number) {
@@ -64,7 +65,7 @@ export function ObjectMemory({ id, request, t }: Readonly<{
           <summary>{t("mapTechnical")}</summary><small>{t("memorySessionClock")} {value.captured_ms} ms</small>
         </details>}
       </> :
-      <span>{t("memoryEntry")} · {timestamp(value.updated_at)} · {t("memoryNoView")}</span>}
+      <span>{t("memoryEntry")} · {timestamp(value.updated_at)} · {t(value.observation_history_status==="unavailable"?"objectObservationsUnavailable":"memoryNoView")}</span>}
     {value.room_conflict ? <>
       <p>{t("memoryRoomConflict")}</p>
       {!!value.room_candidates?.length && <details>

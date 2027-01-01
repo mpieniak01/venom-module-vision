@@ -69,6 +69,7 @@ def test_read_only_room_resolution_and_duplicates(memory):
     (row,) = read_memory(object_id=a.object_id)
     assert row["assigned_room"] == "Salon" and row["status"] == "catalog_only"
     assert row["last_seen_at"] is None and not memory.store.path.exists()
+    assert row["observation_history_status"] == "unavailable"
     assert row["confirmation_id"] is row["confirmation_catalog_revision"] is None
     assert row["confirmation_trace_recent"] is None
     assert row["room_candidates"] == [] and row["room_clock_count"] == 0
@@ -89,6 +90,7 @@ def test_revoke_reassociate_expire_and_change_scope(memory):
     first = confirm(memory, item)
     (row,) = read_memory()
     assert row["status"] == "recent" and row["source_id"] == "quest"
+    assert row["observation_history_status"] == "available"
     assert row["source_name"] == "Meta Quest 3"
     assert row["last_seen_at"] == first["created_ms"]
     assert row["confirmation_id"] == first["decision_id"]
@@ -141,7 +143,10 @@ def test_operator_endpoint_and_provider_share_snapshot(memory, monkeypatch):
     monkeypatch.setitem(
         sys.modules,
         "venom_core.services.vision_conversation",
-        SimpleNamespace(VisionConversationProvider=lambda reader: reader),
+        SimpleNamespace(
+            VisionConversationProvider=lambda reader, **kwargs: reader,
+            MAX_CHAT_MEMORY_ROWS=8,
+        ),
     )
     provider = create_provider(app)
     url = f"/objects/{item.object_id}/memory"
@@ -162,6 +167,20 @@ def test_operator_endpoint_and_provider_share_snapshot(memory, monkeypatch):
         assert client.get("/objects/" + ("a" * 32) + "/memory").status_code == 404
         memory.directory.write_text("{")
         assert client.get(url).status_code == 503
+
+
+def test_host_chat_without_catalog_does_not_create_storage(memory):
+    import asyncio
+
+    host = pytest.importorskip("venom_core.services.conversation_providers")
+    turn = host.create_conversation_context(
+        "chat", conversation_id="missing-catalog", operator_access=True, direct=True
+    )
+    provider = create_provider(None)
+    reply = asyncio.run(provider.handle("Gdzie jest laptop?", turn))
+    assert "Brak dostępnych zapisów katalogu przedmiotów" in reply
+    assert "potwierdzonej obserwacji ani pozycji" in reply
+    assert not memory.catalog.path.exists() and not memory.store.path.exists()
 
 
 def test_evidence_integrity(memory):
@@ -508,7 +527,7 @@ def test_host_chat_follows_real_confirmations_and_reopen(
         )
         return asyncio.run(create_provider(None).handle("Gdzie jest laptop?", turn))
 
-    assert "Brak potwierdzonej" in ask()
+    assert "Historia obserwacji jest niedostępna" in ask()
     sample = packet(1).model_copy(update={"captured_ms": captured_ms})
     result = frame(sample, "new_track")
     memory.buffer.receive(sample, result, "epoch", lambda: memory.catalog)
@@ -547,3 +566,32 @@ def test_foreign_binding_rolls_back_confirmation(memory):
         memory.buffer.link(request, memory.store, memory.catalog, context=context)
     assert observations._history(item.object_id, 10) == []
     assert observations._link(request)["association_status"] == "confirmed"
+
+
+def test_chat_history_failure_and_result_bound(memory, monkeypatch):
+    from venom_module_vision.conversation import _read_chat_memory
+    from venom_module_vision.room_memory import RoomMemory
+
+    host = pytest.importorskip("venom_core.services.vision_conversation")
+    item = create(memory.catalog)
+    confirm(memory, item)
+    with closing(sqlite3.connect(memory.store.path)) as db, db:
+        db.execute("UPDATE observation SET evidence='{}'")
+    assert (
+        _read_chat_memory(object_id=item.object_id)[0]["observation_history_status"]
+        == "unavailable"
+    )
+    with pytest.raises(sqlite3.DatabaseError):
+        read_memory(object_id=item.object_id)
+    for i in range(host.MAX_CHAT_MEMORY_ROWS + 3):
+        create(memory.catalog, f"extra-{i}")
+    calls = []
+    describe = RoomMemory._describe
+
+    def counted(self, item, decision, recent):
+        calls.append(item.object_id)
+        return describe(self, item, decision, recent)
+
+    monkeypatch.setattr(RoomMemory, "_describe", counted)
+    assert len(_read_chat_memory(name="chair")) == host.MAX_CHAT_MEMORY_ROWS + 1
+    assert len(calls) == host.MAX_CHAT_MEMORY_ROWS + 1

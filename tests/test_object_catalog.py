@@ -771,6 +771,220 @@ def test_catalog_snapshot_exact_restore(catalog, tmp_path):
     assert catalog.maps.active() is None
 
 
+def test_catalog_snapshot_valid_actions_and_exact_map_recovery(catalog, tmp_path):
+    from venom_module_vision.object_snapshot import export_snapshot, restore_snapshot
+
+    map_record = put(catalog.maps)
+    obj = create(
+        catalog, initial_placement=PlacementInput.model_validate(point(map_record))
+    )
+    child = catalog.split(
+        obj.object_id,
+        SplitObject(expected_revision=1, display_name="Child", idempotency_key="split"),
+    )
+    moved = catalog.place(
+        obj.object_id,
+        SetPlacement(
+            **point(map_record, geometry={"kind": "point", "point": [2, 1, 0]}),
+            idempotency_key="move",
+            expected_revision=2,
+        ),
+    )
+    archived = catalog.patch(
+        obj.object_id,
+        PatchObject(
+            expected_revision=moved.revision,
+            state="archived",
+            idempotency_key="archive",
+        ),
+    )
+    reverted = catalog.revert(
+        obj.object_id,
+        RevertObject(
+            expected_revision=archived.revision,
+            target_revision=1,
+            idempotency_key="undo",
+        ),
+    )
+    catalog.merge(
+        obj.object_id,
+        MergeObject(
+            expected_revision=reverted.revision,
+            source_object_id=child.object_id,
+            source_expected_revision=1,
+            idempotency_key="merge",
+        ),
+    )
+    snapshot = export_snapshot(catalog)
+    wrong_maps = MapCatalog(tmp_path / "wrong-maps")
+    put(wrong_maps, room="another-room")
+    wrong = ObjectCatalog(tmp_path / "wrong.sqlite", wrong_maps)
+    with pytest.raises(ObjectError, match="object_map_reference_mismatch"):
+        restore_snapshot(wrong, snapshot)
+    assert not wrong.path.exists()
+    assert export_snapshot(wrong).catalog.objects == []
+    assert not wrong.path.exists()
+    restored = ObjectCatalog(tmp_path / "copy.sqlite", catalog.maps)
+    assert restore_snapshot(restored, snapshot) == {
+        "objects": 2,
+        "events": 8,
+        "proposals": 0,
+    }
+    reopened = ObjectCatalog(restored.path, catalog.maps)
+    assert export_snapshot(reopened) == snapshot
+    assert reopened.history(obj.object_id) == catalog.history(obj.object_id)
+    assert reopened.placements(obj.object_id) == catalog.placements(obj.object_id)
+    assert reopened.get(child.object_id).merged_into == obj.object_id
+    assert catalog.maps.active() is None
+
+
+@pytest.mark.parametrize(
+    "corruption",
+    [
+        "unpaired_split",
+        "missing_merge_link",
+        "wrong_action",
+        "initial_archive",
+        "reused_placement",
+        "invented_revert",
+        "changed_merge_fields",
+    ],
+)
+def test_catalog_snapshot_rejects_impossible_history(catalog, tmp_path, corruption):
+    from venom_module_vision.object_snapshot import (
+        SnapshotEnvelope,
+        export_snapshot,
+        restore_snapshot,
+    )
+
+    map_record = put(catalog.maps)
+    first = create(
+        catalog, initial_placement=PlacementInput.model_validate(point(map_record))
+    )
+    child = catalog.split(
+        first.object_id,
+        SplitObject(expected_revision=1, idempotency_key="split", display_name="Child"),
+    )
+    moved = catalog.place(
+        first.object_id,
+        SetPlacement(
+            **point(map_record, geometry={"kind": "point", "point": [2, 1, 0]}),
+            expected_revision=2,
+            idempotency_key="move",
+        ),
+    )
+    catalog.merge(
+        first.object_id,
+        MergeObject(
+            expected_revision=3,
+            source_object_id=child.object_id,
+            source_expected_revision=1,
+            idempotency_key="merge",
+        ),
+    )
+    snapshot = export_snapshot(catalog).catalog
+    objects = list(snapshot.objects)
+    events = list(snapshot.events)
+    if corruption == "unpaired_split":
+        index = next(
+            i for i, event in enumerate(events) if event.action == "split_from"
+        )
+        events[index] = events[index].model_copy(
+            update={"action": "patch", "related_object_id": None}
+        )
+    elif corruption == "missing_merge_link":
+        index = next(i for i, event in enumerate(events) if event.action == "merged")
+        events[index] = events[index].model_copy(update={"related_object_id": None})
+    elif corruption == "wrong_action":
+        index = next(i for i, event in enumerate(events) if event.action == "placement")
+        events[index] = events[index].model_copy(
+            update={"action": "revert", "related_object_id": child.object_id}
+        )
+    elif corruption == "initial_archive":
+        index = next(i for i, event in enumerate(events) if event.object == first)
+        bad = first.model_copy(update={"state": "archived"})
+        events[index] = events[index].model_copy(update={"object": bad})
+    elif corruption == "reused_placement":
+        index = next(i for i, event in enumerate(events) if event.object == moved)
+        bad = moved.model_copy(update={"current_placement": first.current_placement})
+        events[index] = events[index].model_copy(update={"object": bad})
+    elif corruption == "invented_revert":
+        index = next(i for i, event in enumerate(events) if event.action == "placement")
+        events[index] = events[index].model_copy(update={"action": "revert"})
+    else:
+        index = next(i for i, event in enumerate(events) if event.action == "merge")
+        bad = events[index].object.model_copy(
+            update={"display_name": "Forged merge edit"}
+        )
+        events[index] = events[index].model_copy(update={"object": bad})
+        objects = [bad if obj.object_id == bad.object_id else obj for obj in objects]
+    altered = snapshot.model_copy(update={"events": events, "objects": objects})
+    envelope = SnapshotEnvelope(
+        schema_version=1, sha256=altered.digest(), catalog=altered
+    )
+    target = ObjectCatalog(tmp_path / "copy.sqlite", catalog.maps)
+    with pytest.raises(ObjectError, match="invalid_object_snapshot"):
+        restore_snapshot(target, envelope)
+    assert not target.path.exists()
+
+
+def test_catalog_snapshot_late_conflict_rolls_back_and_retry(catalog, tmp_path):
+    from venom_module_vision.object_snapshot import (
+        SnapshotEnvelope,
+        export_snapshot,
+        restore_snapshot,
+    )
+
+    existing = create(catalog)
+    restored = ObjectCatalog(tmp_path / "copy.sqlite", catalog.maps)
+    restore_snapshot(restored, export_snapshot(catalog))
+    local = restored.patch(
+        existing.object_id,
+        PatchObject(
+            expected_revision=1, display_name="Local edit", idempotency_key="local-edit"
+        ),
+    )
+    before = export_snapshot(restored)
+    new = create(catalog, "new")
+    source = export_snapshot(catalog).catalog
+    # Put the novel identity first so the subsequent conflicting one exercises rollback.
+    ordered = source.model_copy(update={"objects": [new, existing]})
+    envelope = SnapshotEnvelope(
+        schema_version=1, sha256=ordered.digest(), catalog=ordered
+    )
+    with pytest.raises(ObjectError, match="object_snapshot_conflict"):
+        restore_snapshot(restored, envelope)
+    assert export_snapshot(restored) == before
+    assert restored.get(existing.object_id) == local
+    assert (
+        restored.patch(
+            existing.object_id,
+            PatchObject(
+                expected_revision=1,
+                display_name="Local edit",
+                idempotency_key="local-edit",
+            ),
+        )
+        == local
+    )
+    additive = source.model_copy(
+        update={
+            "objects": [new],
+            "events": [event for event in source.events if event.object == new],
+        }
+    )
+    retry = SnapshotEnvelope(
+        schema_version=1, sha256=additive.digest(), catalog=additive
+    )
+    assert (
+        restore_snapshot(restored, retry)
+        == restore_snapshot(restored, retry)
+        == {"objects": 1, "events": 1, "proposals": 0}
+    )
+    assert restored.get(new.object_id) == new
+    assert restored.get(existing.object_id) == local
+
+
 def test_suggestions_unknown_without_qualified_geometry(catalog, tmp_path):
     from venom_module_vision.object_observations import ObservationStore
     from venom_module_vision.object_suggestions import suggestions
@@ -818,3 +1032,74 @@ def test_suggestions_unknown_without_qualified_geometry(catalog, tmp_path):
         ]
     )
     assert catalog.get(first.object_id) == first
+
+
+def test_suggestion_review_binds_latest_operator_decision(
+    catalog, tmp_path, monkeypatch
+):
+    from venom_module_vision.api import maps, objects, observations
+    from venom_module_vision.object_observations import ObservationStore
+
+    store = ObservationStore(tmp_path / "observations.sqlite")
+    first = create(catalog)
+    second = create(catalog, key="second")
+    evidence = {"profile": "segformer", "raw_label": "chair"}
+    decision = store.associate(evidence, first.object_id, first.revision)
+    monkeypatch.setattr(maps, "_require_access", lambda request: None)
+    monkeypatch.setattr(objects, "_object_catalog", lambda: catalog)
+    monkeypatch.setattr(observations, "_store", lambda: store)
+    app = FastAPI()
+    app.include_router(routes.router)
+    path = "/api/vision/v1/objects/suggestions"
+    params = {
+        "observation_id": decision["observation_id"],
+        "decision_id": decision["decision_id"],
+    }
+    with TestClient(app, base_url="http://localhost") as client:
+        before = store.path.read_bytes(), catalog.path.read_bytes()
+        review = client.get(path, params=params)
+        assert (
+            review.status_code == 200 and review.headers["cache-control"] == "no-store"
+        )
+        data = review.json()
+        assert data["decision_id"] == decision["decision_id"]
+        assert data["catalog_revision"] == first.revision
+        assert data["effects"] == "none"
+        assert data["evidence_basis"] == "stored_category_mapping"
+        assert (store.path.read_bytes(), catalog.path.read_bytes()) == before
+        assert (
+            client.get(path, params={**params, "decision_id": "invalid"}).status_code
+            == 422
+        )
+        assert (
+            client.get(
+                path,
+                params=params,
+                headers={"Authorization": "Bearer smx2_" + "a" * 43},
+            ).status_code
+            == 403
+        )
+        store.revoke(decision["observation_id"], decision["decision_id"])
+        assert client.get(path, params=params).status_code == 409
+        assert (
+            client.get(
+                path, params={"observation_id": decision["observation_id"]}
+            ).status_code
+            == 409
+        )
+        current = store.associate(evidence, second.object_id, second.revision)
+        assert client.get(path, params=params).status_code == 409
+        new_params = {**params, "decision_id": current["decision_id"]}
+        assert (
+            client.get(path, params=new_params).json()["decision_id"]
+            == current["decision_id"]
+        )
+        catalog.patch(
+            second.object_id,
+            PatchObject(
+                expected_revision=second.revision,
+                idempotency_key="archive",
+                state="archived",
+            ),
+        )
+        assert client.get(path, params=new_params).status_code == 409

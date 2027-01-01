@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { type Translate } from "./messages";
 import { type LocationValue } from "./spatial-locations";
 import { type MapHit } from "./spatial-geometry";
@@ -22,20 +22,54 @@ const status = (error:unknown) => typeof error==="object"&&error!==null&&"status
 const encode=encodeURIComponent;
 export const query=(params:Record<string,string>)=>"?" + new URLSearchParams(params).toString();
 
+type CatalogFilters = {category:string;room:string;showArchived:boolean};
+type ReadState = "loading"|"ready"|"failed";
+type ObjectPage = {objects:ObjectRecord[];next_cursor:string|null};
+const noRows:ObjectRecord[]=[];
+
+// A filter change invalidates both its page and continuation, even if a transport
+// delivers a response after cancellation. Base pages keep map markers available.
+function useObjectPages(request:Transport["request"],path:string|null,reload:number) {
+  const [result,setResult]=useState<{request:Transport["request"];path:string;reload:number;value:ObjectPage|null}>();
+  const controller=useRef<AbortController|null>(null);
+  const received=result?.request===request&&result.path===path&&result.reload===reload?result:undefined;
+  useEffect(()=>{
+    if(!path)return;
+    const abort=new AbortController();controller.current=abort;
+    request<ObjectPage>(path,readOptions(abort.signal)).then(value=>{
+      if(!abort.signal.aborted)setResult({request,path,reload,value});
+    }).catch(()=>{if(!abort.signal.aborted)setResult({request,path,reload,value:null});});
+    return()=>abort.abort();
+  },[request,path,reload]);
+  const cursor=received?.value?.next_cursor??null;
+  async function more(){
+    const abort=controller.current;
+    if(!path||!cursor||!received?.value||!abort||abort.signal.aborted)return;
+    const next=await request<ObjectPage>(path+"&cursor="+encode(cursor),readOptions(abort.signal));
+    if(abort.signal.aborted)return;
+    const items=new Map(received.value.objects.map(row=>[row.object_id,row]));
+    for(const row of next.objects)items.set(row.object_id,row);
+    setResult({request,path,reload,value:{objects:[...items.values()],next_cursor:next.next_cursor}});
+  }
+  const state:ReadState=received?(received.value?"ready":"failed"):"loading";
+  return {rows:received?.value?.objects??noRows,cursor,state,more};
+}
+
 export type ObjectProps = Transport & {
   maps: Summary[]; selectedMap?: Summary; initialObject?: string; initialRoom?: string; onMapChange?: (map?: Summary, objectId?: string) => void; t:Translate;
   onDirty:(dirty:boolean)=>void; onCamera?:(source:string,device:string | undefined,id:string,map?:MapRef)=>void;
 };
 
-export function useObjectEditor({request,uuid,maps,selectedMap,initialObject,t,onDirty,onMapChange}:ObjectProps) {
+export function useObjectEditor({request,uuid,maps,selectedMap,initialObject,t,onDirty,onMapChange}:ObjectProps,filters:CatalogFilters) {
   const [mapSelection,setMapSelection]=useState(selectedMap?refKey(selectedMap):"");
   const mapSummary=maps.find(item=>refKey(item)===mapSelection);
   const [map,setMap]=useState<MapRecord>();
   const currentMap=map&&mapSummary&&sameMap({...map.document,sha256:map.sha256},mapSummary)?map:undefined;
   const [mapFailed,setMapFailed]=useState(false);
+  const [mapAttempt,setMapAttempt]=useState(0);
   const [categories,setCategories]=useState<Category[]>([]);
-  const [rows,setRows]=useState<ObjectRecord[]>([]);
-  const [cursor,setCursor]=useState<string|null>(null);
+  const [categoryState,setCategoryState]=useState<ReadState>("loading");
+  const [categoryAttempt,setCategoryAttempt]=useState(0);
   const [active,setActive]=useState<ObjectRecord>();
   const [draft,setDraft]=useState<Draft>(()=>blank(selectedMap));
   const [base,setBase]=useState<Draft>(()=>blank(selectedMap));
@@ -43,16 +77,24 @@ export function useObjectEditor({request,uuid,maps,selectedMap,initialObject,t,o
   const [redo,setRedo]=useState<Draft[]>([]);
   const [proposals,setProposals]=useState<ObjectProposal[]>([]);
   const [proposalCursor,setProposalCursor]=useState<string|null>(null);
-  const [history,setHistory]=useState<HistoryEvent[]>([]);
-  const [historyCursor,setHistoryCursor]=useState<string|null>(null);
+  const [detailReload,setDetailReload]=useState(0);
+  const [historyResult,setHistoryResult]=useState<{key:string;events:HistoryEvent[];cursor:string|null}|{key:string;failed:true}>();
   const [historyMarker,setHistoryMarker]=useState<PlacementInput|null>(null);
-  const [observations,setObservations]=useState<ObjectObservation[]>([]);
+  const [observationResult,setObservationResult]=useState<{key:string;rows:ObjectObservation[]|null}>();
   const [mode,setMode]=useState<Geometry["kind"]|null>(null);
   const [hits,setHits]=useState<MapHit[]>([]);
   const [selectedHit,setSelectedHit]=useState<MapHit>();
   const [pending,setPending]=useState(false);
-  const [error,setError]=useState<"conflict"|"failed"|"saved">();
+  const [error,setError]=useState<"conflict"|"failed"|"saved"|"snapshot_conflict"|"snapshot_failed"|"exported"|"imported">();
+  const [importReceipt,setImportReceipt]=useState<{objects:number;events:number;proposals:number}>();
   const [reload,setReload]=useState(0);
+  const basePage=useObjectPages(request,endpoint+query({state:"active"}),reload);
+  const hasFilters=Boolean(filters.category||filters.room||filters.showArchived);
+  const filterPath=hasFilters?endpoint+query({limit:"50",...(!filters.showArchived?{state:"active"}:{}),
+    ...(filters.category?{category_id:filters.category}:{}),...(filters.room?{room_id:filters.room}:{})}):null;
+  const filteredPage=useObjectPages(request,filterPath,reload);
+  const sidebarPage=hasFilters?filteredPage:basePage;
+  const rows=useMemo(()=>[...new Map([...basePage.rows,...(hasFilters?filteredPage.rows:[])].map(row=>[row.object_id,row])).values()],[basePage.rows,filteredPage.rows,hasFilters]);
   const [pickMiss,setPickMiss]=useState(false);
   const mutationKeys=useRef(new Map<string,string>());
   const initialLoaded=useRef<string|undefined>(undefined);
@@ -64,6 +106,14 @@ export function useObjectEditor({request,uuid,maps,selectedMap,initialObject,t,o
   const mapRefValue=mapSummary&&mapRef(mapSummary);
   const activeId=active?.object_id;
   const activeRevision=active?.revision;
+  const detailKey=JSON.stringify([activeId,activeRevision,detailReload]);
+  const currentHistory=historyResult?.key===detailKey?historyResult:undefined;
+  const history=currentHistory&&"events" in currentHistory?currentHistory.events:[];
+  const historyCursor=currentHistory&&"cursor" in currentHistory?currentHistory.cursor:null;
+  const historyState:ReadState=currentHistory?("failed" in currentHistory?"failed":"ready"):"loading";
+  const currentObservations=observationResult?.key===detailKey?observationResult:undefined;
+  const observations=currentObservations?.rows??[];
+  const observationState:ReadState=currentObservations?(currentObservations.rows?"ready":"failed"):"loading";
 
   useEffect(()=>{onDirty(dirty);return()=>onDirty(false);},[dirty,onDirty]);
   useEffect(()=>{
@@ -98,6 +148,7 @@ export function useObjectEditor({request,uuid,maps,selectedMap,initialObject,t,o
     if(!mayDiscard())return false;
     initialLoaded.current=onMapChange?record?.object_id:initialObject;
     setActive(record);
+    setDetailReload(n=>n+1);
     const value=record?editable(record):blank(currentMap?.document ?? mapSummary);
     setDraft(value);setBase(value);setUndo([]);setRedo([]);setError(undefined);setHits([]);setSelectedHit(undefined);setHistoryMarker(null);
     setMode(null);
@@ -156,19 +207,12 @@ export function useObjectEditor({request,uuid,maps,selectedMap,initialObject,t,o
     validAliases.length<=32&&validAliases.every(alias=>alias.length<=128)&&active?.state!=="merged");
 
   useEffect(()=>{
-    const abort=new AbortController();
+    const abort=new AbortController();setCategoryState("loading");
     request<{categories:Category[]}>(endpoint+"/categories",readOptions(abort.signal)).then(result=>{
-      if(!abort.signal.aborted)setCategories(result.categories);
-    }).catch(()=>{if(!abort.signal.aborted)setError("failed");});
+      if(!abort.signal.aborted){setCategories(result.categories);setCategoryState("ready");}
+    }).catch(()=>{if(!abort.signal.aborted)setCategoryState("failed");});
     return()=>abort.abort();
-  },[request]);
-  useEffect(()=>{
-    const abort=new AbortController();
-    request<{objects:ObjectRecord[];next_cursor:string|null}>(endpoint,readOptions(abort.signal)).then(result=>{
-      if(!abort.signal.aborted){setRows(result.objects);setCursor(result.next_cursor);}
-    }).catch(()=>{if(!abort.signal.aborted)setError("failed");});
-    return()=>abort.abort();
-  },[request,reload]);
+  },[request,categoryAttempt]);
   useEffect(()=>{
     if(!initialObject||initialLoaded.current===initialObject||!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(initialObject))return;
     const abort=new AbortController();
@@ -185,14 +229,14 @@ export function useObjectEditor({request,uuid,maps,selectedMap,initialObject,t,o
   },[request,initialObject,maps]);
   useEffect(()=>{
     if(!mapSummary)return;
-    const abort=new AbortController();
+    const abort=new AbortController();setMapFailed(false);
     const path=api+"/maps/"+encode(mapSummary.map_id)+"/"+encode(mapSummary.revision);
     request<MapRecord>(path,readOptions(abort.signal)).then(result=>{
       if(!validRecord(result,mapSummary))throw Error("map");
       if(!abort.signal.aborted){setMap(result);setMapFailed(false);}
     }).catch(()=>{if(!abort.signal.aborted)setMapFailed(true);});
     return()=>abort.abort();
-  },[request,mapSummary]);
+  },[request,mapSummary,mapAttempt]);
   useEffect(()=>{
     if(!mapSummary)return;
     const abort=new AbortController();
@@ -202,16 +246,16 @@ export function useObjectEditor({request,uuid,maps,selectedMap,initialObject,t,o
     return()=>abort.abort();
   },[request,mapSummary,reload]);
   useEffect(()=>{
-    if(!activeId){setHistory([]);setObservations([]);return;}
+    if(!activeId)return;
     const abort=new AbortController();
-    setHistory([]);setObservations([]);
     request<{events:HistoryEvent[];next_cursor:string|null}>(objectUrl(activeId)+"/history",readOptions(abort.signal))
-      .then(result=>{if(!abort.signal.aborted){setHistory(result.events);setHistoryCursor(result.next_cursor);}})
-      .catch(()=>{if(!abort.signal.aborted)setError("failed");});
-    request<{observations:ObjectObservation[]}>(api+"/observations"+query({object_id:activeId}),readOptions(abort.signal))
-      .then(result=>{if(!abort.signal.aborted)setObservations(result.observations);}).catch(()=>{});
+      .then(result=>{if(!abort.signal.aborted)setHistoryResult({key:detailKey,events:result.events,cursor:result.next_cursor});})
+      .catch(()=>{if(!abort.signal.aborted)setHistoryResult({key:detailKey,failed:true});});
+    request<{observations:ObjectObservation[]}>(api+"/observations"+query({object_id:activeId,limit:"100"}),readOptions(abort.signal))
+      .then(result=>{if(!abort.signal.aborted)setObservationResult({key:detailKey,rows:result.observations});})
+      .catch(()=>{if(!abort.signal.aborted)setObservationResult({key:detailKey,rows:null});});
     return()=>abort.abort();
-  },[request,activeId,activeRevision]);
+  },[request,activeId,detailKey]);
 
   async function mutate<T>(url:string,body:object,method="POST"):Promise<T>{
     const key=JSON.stringify([url,body,method]);
@@ -224,11 +268,11 @@ export function useObjectEditor({request,uuid,maps,selectedMap,initialObject,t,o
     mutationKeys.current.delete(key);
     return result;
   }
-  async function run(operation:()=>Promise<void>){
+  async function run(operation:()=>Promise<void>,snapshot=false){
     if(busyRef.current)return;
     busyRef.current=true;setPending(true);setError(undefined);
     try{await operation();}
-    catch(error){setError(status(error)===409?"conflict":"failed");}
+    catch(error){setError(snapshot?(status(error)===409?"snapshot_conflict":"snapshot_failed"):(status(error)===409?"conflict":"failed"));}
     finally{busyRef.current=false;setPending(false);}
   }
   function apply(record:ObjectRecord){
@@ -257,7 +301,12 @@ export function useObjectEditor({request,uuid,maps,selectedMap,initialObject,t,o
     if(!active)return;
     void run(async()=>{
       const record=await request<ObjectRecord>(objectUrl(active.object_id),readOptions());
-      setActive(record);setBase(editable(record));setUndo([]);setRedo([]);
+      const latest=editable(record);
+      // Preserve fields actually edited by the operator and refresh untouched
+      // values so that retry does not overwrite unrelated concurrent changes.
+      const touched=Object.keys(draft).filter(key=>!equal(draft[key as keyof Draft],base[key as keyof Draft]));
+      const next={...latest,...Object.fromEntries(touched.map(key=>[key,draft[key as keyof Draft]]))};
+      setActive(record);setBase(latest);setDraft(next);setUndo([]);setRedo([]);setReload(n=>n+1);
     });
   }
   function recordAction(path:string,body:object,reason:string,method="POST"){
@@ -266,13 +315,15 @@ export function useObjectEditor({request,uuid,maps,selectedMap,initialObject,t,o
       apply(await mutate<ObjectRecord>(objectUrl(active.object_id)+path,{...body,expected_revision:active.revision,reason:reason.trim()},method));
     });
   }
-  function moreObjects(){if(cursor)void run(async()=>{
-    const result=await request<{objects:ObjectRecord[];next_cursor:string|null}>(endpoint+query({cursor}),readOptions());
-    setRows(items=>[...items,...result.objects]);setCursor(result.next_cursor);
-  });}
+  function moreObjects(){if(sidebarPage.cursor)void run(sidebarPage.more);}
   function moreHistory(){if(active&&historyCursor)void run(async()=>{
     const result=await request<{events:HistoryEvent[];next_cursor:string|null}>(objectUrl(active.object_id)+"/history"+query({cursor:historyCursor}),readOptions());
-    setHistory(items=>[...items,...result.events]);setHistoryCursor(result.next_cursor);
+    setHistoryResult(previous=>{
+      if(previous?.key!==detailKey||!("events" in previous))return previous;
+      const events=new Map(previous.events.map(event=>[event.revision,event]));
+      for(const event of result.events)events.set(event.revision,event);
+      return {key:detailKey,events:[...events.values()],cursor:result.next_cursor};
+    });
   });}
   function importProposals(annotations?:File){if(mapRefValue)void run(async()=>{
     if(annotations&&annotations.size>1024*1024)throw Error("annotations");
@@ -281,21 +332,23 @@ export function useObjectEditor({request,uuid,maps,selectedMap,initialObject,t,o
   });}
   function revokeObservation(observation:ObjectObservation){void run(async()=>{
     await request(api+"/observations/"+encode(observation.observation_id)+"/revoke",mutationOptions({decision_id:observation.decision_id}));
-    if(activeId){
-      const value=await request<{observations:ObjectObservation[]}>(api+"/observations"+query({object_id:activeId}),readOptions());
-      setObservations(value.observations);
-    }
+    setDetailReload(n=>n+1);
   });}
   function exportCatalog(){void run(async()=>{
-    const result=await request<object>(endpoint+"/export",readOptions());
-    const url=URL.createObjectURL(new Blob([JSON.stringify(result)],{type:"application/json"}));
+    const result=await request<{schema_version:number;sha256:string;catalog:object}>(endpoint+"/export",readOptions());
+    if(result.schema_version!==1||!result.catalog||!/^[a-f0-9]{64}$/.test(result.sha256))throw Error("catalog_format");
+    const blob=new Blob([JSON.stringify(result)],{type:"application/json"});
+    if(blob.size>16*1024*1024)throw Error("catalog_size");
+    const url=URL.createObjectURL(blob);
     const a=document.createElement("a");a.href=url;a.download="vision-object-catalog.json";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
-  });}
+    setError("exported");
+  },true);}
   function importCatalog(file:File){if(!dirty)void run(async()=>{
     if(file.size>16*1024*1024)throw Error("catalog_size");
-    await request(endpoint+"/import",mutationOptions(JSON.parse(await file.text())));
-    setReload(n=>n+1);setError("saved");
-  });}
+    const body=await file.text();
+    const result=await request<{objects:number;events:number;proposals:number}>(endpoint+"/import",{...mutationOptions({}),body});
+    setImportReceipt(result);setReload(n=>n+1);setDetailReload(n=>n+1);setError("imported");
+  },true);}
   function moreProposals(){if(mapSummary&&proposalCursor)void run(async()=>{
     const result=await request<{proposals:ObjectProposal[];next_cursor:string|null}>(endpoint+"/proposals"+query({map_id:mapSummary.map_id,cursor:proposalCursor}),readOptions());
     setProposals(items=>[...items,...result.proposals]);setProposalCursor(result.next_cursor);
@@ -309,8 +362,11 @@ export function useObjectEditor({request,uuid,maps,selectedMap,initialObject,t,o
       if(result.object_id&&decision==="accept")apply(await request<ObjectRecord>(objectUrl(result.object_id),readOptions()));
     });
   }
-  return {mapSelection,mapSummary,currentMap,mapFailed,categories,rows,cursor,active,activeId,draft,dirty,
-    undo,redo,history,historyCursor,historyMarker,setHistoryMarker,observations,mode,hits,selectedHit,pending,error,pickMiss,
+  return {mapSelection,mapSummary,currentMap,mapFailed,categories,rows,sidebarRows:sidebarPage.rows,cursor:sidebarPage.cursor,
+    catalogState:sidebarPage.state,categoryState,active,activeId,draft,dirty,importReceipt,
+    undo,redo,history,historyState,historyCursor,historyMarker,setHistoryMarker,observations,observationState,detailReload,
+    mode,hits,selectedHit,pending,error,pickMiss,retryCatalog:()=>setReload(n=>n+1),retryCategories:()=>setCategoryAttempt(n=>n+1),
+    retryMap:()=>setMapAttempt(n=>n+1),retryDetails:()=>{setHistoryMarker(null);setDetailReload(n=>n+1);},
     placement,geometry,geometryOnMap,mapRefValue,canSave,proposals,proposalCursor,edit,initializeLocation,undoLocal,redoLocal,mayDiscard,restoreDraft,
     open,chooseMap,updatePlacement,changeTool,cancelPick,useHit,pick,save,reloadRecord,recordAction,moreObjects,moreHistory,importProposals,moreProposals,decideProposal,revokeObservation,exportCatalog,importCatalog};
 }

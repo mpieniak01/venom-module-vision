@@ -13,9 +13,10 @@ from pydantic import Field
 
 from .map_catalog import MapCatalog, MapRef
 from .object_observations import FrameRef
+from .room_calibration import CabinetRegion, Plane
 from .room_map_bindings import BindingSnapshot, Revision, RoomRef
 from .sources import Contract, Id
-from .spatial_map import Identifier, canonical_json
+from .spatial_map import Digest, Identifier, canonical_json
 from .spatial_registration import (
     Control,
     MapBasis,
@@ -37,6 +38,19 @@ class CalibrationRef(Contract):
 class FloorProjection(CalibrationRef):
     capture_id: Id
     frame_ref: FrameRef
+    pixels: list[Pixel] = Field(min_length=1, max_length=128)
+
+
+class PlaneProjection(CalibrationRef):
+    """Pixels in the exact stored RGB image, without inventing a FrameRef."""
+
+    capture_id: Id
+    source_id: Id
+    image_sha256: Digest
+    width: int = Field(ge=1, le=8192)
+    height: int = Field(ge=1, le=8192)
+    plane_id: Plane
+    cabinet_region: CabinetRegion | None
     pixels: list[Pixel] = Field(min_length=1, max_length=128)
 
 
@@ -108,8 +122,69 @@ def project_measured_floor(profile: dict, reference: FloorProjection) -> dict:
     ]
     if len(matches) != 1:
         raise ValueError("calibration_frame_unqualified")
+    return _project(profile, matches[0], reference.pixels, reference.frame_ref)
+
+
+def project_measured_plane(profile: dict, reference: PlaneProjection) -> dict:
+    """Intersect rays with one local plane in a current, stored profile.
+
+    The caller must obtain the profile using current_profile. The digest is
+    the archived image identity, never the upstream transport packet hash.
+    """
+    if (
+        profile["id"] != reference.profile_id
+        or profile["revision"] != reference.revision
+    ):
+        raise ValueError("calibration_revision_changed")
+    matches = [
+        row
+        for row in profile["results"]
+        if row.get("capture_id") == reference.capture_id
+    ]
+    if len(matches) != 1:
+        raise ValueError("calibration_frame_unqualified")
     result = matches[0]
-    pixels = np.asarray(reference.pixels, dtype=np.float64)
+    identity = reference.model_dump(exclude={"pixels", "profile_id", "revision"})
+    if (
+        any(result.get(key) != value for key, value in identity.items())
+        or result.get("status") != "validated"
+        or result.get("modality") != "rgb"
+        or result.get("role") != "fit"
+        or (reference.plane_id == "floor" and reference.cabinet_region is not None)
+    ):
+        raise ValueError("calibration_frame_unqualified")
+    plane = _plane(profile, reference.plane_id)
+    if reference.cabinet_region == "right_door":
+        plane = plane.get("right_door", {})
+    if profile["geometry"].get("unit") != "cm" or plane.get("status") != "measured":
+        raise ValueError("calibration_geometry_unavailable")
+    frame = None
+    if result.get("frame_ref") is not None:
+        frame = FrameRef.model_validate(result["frame_ref"])
+        if (
+            frame.source_id != reference.source_id
+            or frame.device_id != result.get("device_id")
+            or frame.sha256 != reference.image_sha256
+            or frame.width != reference.width
+            or frame.height != reference.height
+        ):
+            raise ValueError("calibration_frame_unqualified")
+    projection = _project(profile, result, reference.pixels, frame)
+    if reference.cabinet_region is not None:
+        projection["coordinate_frame"] += f"-{reference.cabinet_region}"
+    return {
+        **projection,
+        **identity,
+        "support_px": result["support_px"],
+        "world_pose_available": False,
+        "fusion_allowed": False,
+    }
+
+
+def _project(
+    profile: dict, result: dict, samples: list[Pixel], frame: FrameRef | None
+) -> dict:
+    pixels = np.asarray(samples, dtype=np.float64)
     support = np.asarray(result["support_px"], dtype=np.float32)
     matrix = np.asarray(result["homography"], dtype=np.float64)
     if (
@@ -120,7 +195,11 @@ def project_measured_floor(profile: dict, reference: FloorProjection) -> dict:
         or not np.isfinite(matrix).all()
         or not np.isfinite(support).all()
         or cv2.contourArea(support) <= 0
+        or abs(np.linalg.det(matrix)) < 1e-12
     ):
+        raise ValueError("calibration_geometry_unavailable")
+    denominator = support @ matrix[2, :2] + matrix[2, 2]
+    if np.any(denominator * denominator[0] <= 0):
         raise ValueError("calibration_geometry_unavailable")
     if any(
         x >= result["width"]
@@ -139,13 +218,13 @@ def project_measured_floor(profile: dict, reference: FloorProjection) -> dict:
         "profile_id": profile["id"],
         "revision": profile["revision"],
         "room": _scope(profile),
-        "coordinate_frame": f"natural-{profile['id']}-floor",
+        "coordinate_frame": f"natural-{profile['id']}-{result['plane_id']}",
         "unit": "m",
-        "plane_id": "floor",
-        "frame_ref": reference.frame_ref.model_dump(mode="json"),
+        "plane_id": result["plane_id"],
+        "frame_ref": frame.model_dump(mode="json") if frame else None,
         "points": [
             {"pixel": pixel, "plane_xy_m": xy}
-            for pixel, xy in zip(reference.pixels, points_m.tolist(), strict=True)
+            for pixel, xy in zip(samples, points_m.tolist(), strict=True)
         ],
         "validation_kind": result.get("validation_kind", "landmark_holdout"),
         "calibration_status": result["status"],
@@ -219,7 +298,7 @@ def map_registration(
             and frame.axes == ["right", "up", "back"]
             and frame.handedness == "right"
         )
-    if not supported:
+    if not supported or frame.unit == "unknown":
         raise ValueError("calibration_map_frame_unsupported")
     # The fit and check groups were measured separately in the template. Do not
     # permit a caller to repurpose a fitting landmark as a control.
@@ -313,7 +392,7 @@ def map_registration(
 
 
 def room_calibration_summary(profiles: list[dict], room: RoomRef) -> list[dict]:
-    latest = {}
+    latest: dict[str, dict] = {}
     for profile in profiles:
         if profile.get("room") != room.model_dump(mode="json"):
             continue

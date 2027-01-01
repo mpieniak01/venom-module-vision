@@ -64,11 +64,16 @@ The default `demo` profile identifies colored regions. Select `segformer` for se
 
 Detection profiles in the API publish bounded W1 object memory in `diagnostics.object_states`. Use the returned memory key to read aging between frames. See the [W1 HTTP contract](docs/motion.md#http-contract).
 
+The [perception planning interface](docs/perception-planning.md) evaluates temporal hypotheses and prioritizes requests for missing observations in a read-only operator dry run.
+
 Tracking is local to one process. Route a stream to the same worker. The pipeline holds up to 24 tracker states and evicts idle sessions on the next analysis after 60 seconds. It keeps the previous grayscale view and tracks in memory. It does not archive input media. Four HTTP requests can be in flight, with one serialized inference at a time. Discard old frames rather than building a queue. HTTP 409 indicates stale sequence or time, 413 a large packet, 415 a wrong media type, 422 invalid input, 429 backpressure and 503 unavailable analysis.
 
 Offline research on cross-camera appearance uses [V21 spatial foreground evidence](docs/V21_SPATIAL_EVIDENCE.md), [V20 stable visible regions and foreground evidence](docs/V20_PARTIAL_EVIDENCE.md), [V19 contour recovery and mask stability](docs/V19_CONTOUR_STABILITY.md), [V18 adaptive masks](docs/V18_ADAPTIVE_MASKS.md), and [V17 selective handoff](docs/V17_BUDGETED_HANDOFF.md).
 
 The [spatial map exchange](docs/spatial-map.md) supports operator import, inspection and activation of versioned maps with explicit source provenance and qualification state.
+The [stored world context](docs/perception-planning.md#stored-world-context-m11m12) links the map evidence, room bindings, local calibrations and confirmed observation memory to the operator panel and private chat.
+
+M15 adds [independent mobile transform review](docs/mobile-transforms.md) and [static occupancy maintenance diagnostics](docs/map-maintenance.md).
 The [scan session API](docs/scan-sessions.md) and [operator scanning guide (PL)](docs/scan-operator.md) cover H40, Quest and recorded USB RGB-D acquisition, catalogue staging and control-point registration.
 
 ## Offline validation
