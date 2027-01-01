@@ -69,6 +69,10 @@ def test_read_only_room_resolution_and_duplicates(memory):
     (row,) = read_memory(object_id=a.object_id)
     assert row["assigned_room"] == "Salon" and row["status"] == "catalog_only"
     assert row["last_seen_at"] is None and not memory.store.path.exists()
+    assert row["confirmation_id"] is row["confirmation_catalog_revision"] is None
+    assert row["confirmation_trace_recent"] is None
+    assert row["room_candidates"] == [] and row["room_clock_count"] == 0
+    assert row["room_capture_latest_in_clock"] is None
     assert read_memory(object_id=b.object_id)[0]["assigned_room"] is None
     with pytest.raises(LookupError):
         read_memory(room="Kuchnia")
@@ -87,10 +91,14 @@ def test_revoke_reassociate_expire_and_change_scope(memory):
     assert row["status"] == "recent" and row["source_id"] == "quest"
     assert row["source_name"] == "Meta Quest 3"
     assert row["last_seen_at"] == first["created_ms"]
+    assert row["confirmation_id"] == first["decision_id"]
+    assert row["confirmation_catalog_revision"] == 1
+    assert row["confirmation_trace_recent"] is True
     assert row["last_seen_room"] is row["current_room"] is None
     assert "evidence" not in row and "device_id" not in row
     memory.clock[0] = 2.01
     assert read_memory()[0]["status"] == "confirmed"
+    assert read_memory()[0]["confirmation_trace_recent"] is False
     second = confirm(memory, item, 2)
     assert read_memory()[0]["observation_id"] == second["observation_id"]
     memory.buffer.revoke(second["observation_id"], second["decision_id"], memory.store)
@@ -188,8 +196,16 @@ def test_ambiguous_room_and_paginated_results(memory, monkeypatch):
         return original(**{**filters, "limit": 1})
 
     monkeypatch.setattr(memory.catalog, "list", small_page)
+    recent_reads = []
+
+    def recent_decisions():
+        recent_reads.append(True)
+        return set()
+
+    monkeypatch.setattr(memory.buffer, "recent_decisions", recent_decisions)
     rows = read_memory(name="chair")
     assert len(rows) == 2 and sum(row["assigned_room"] == "Salon" for row in rows) == 1
+    assert recent_reads == [True]
     monkeypatch.setattr(
         memory.catalog, "list", lambda **_: {"objects": [], "next_cursor": "more"}
     )
@@ -235,6 +251,10 @@ def test_explicit_room_confirmation_and_device_clocks(memory):
     assert row["observed_at"] is None
     assert row["confirmed_at"] == row["last_seen_at"] == first["created_ms"]
     assert row["last_seen_room"] == "Salon"
+    assert row["room_capture_latest_in_clock"] is True
+    assert row["room_clock_count"] == 1
+    assert row["room_candidates"] == [{**rooms["living"], "name": "Salon"}]
+    assert row["confirmation_id"] == first["decision_id"]
     assert row["current_room"] is None and not row["live_observation"]
     assert not row["room_conflict"]
 
@@ -244,6 +264,12 @@ def test_explicit_room_confirmation_and_device_clocks(memory):
     row = read_memory()[0]
     assert row["status"] == "conflict" and row["room_conflict"]
     assert row["last_seen_room"] == "Sypialnia"
+    assert row["room_capture_latest_in_clock"] is True
+    assert row["room_clock_count"] == 2
+    assert row["room_candidates"] == [
+        {**rooms["bed"], "name": "Sypialnia"},
+        {**rooms["living"], "name": "Salon"},
+    ]
     assert read_memory(room="Salon") == read_memory(room="Sypialnia") == [row]
     assert memory.store.history(item.object_id, 50)[0]["observed_room"] == rooms["bed"]
 
@@ -266,7 +292,36 @@ def test_explicit_room_confirmation_and_device_clocks(memory):
     assert row["observation_id"] == third["observation_id"]
     memory.clock[0] = 100
     memory.buffer = ObservationBuffer()
-    assert read_memory()[0]["last_seen_room"] == "Sypialnia"
+    reopened = read_memory()[0]
+    assert reopened["last_seen_room"] == "Sypialnia"
+    assert reopened["confirmation_id"] == third["decision_id"]
+    assert reopened["confirmation_trace_recent"] is False
+    assert reopened["room_clock_count"] == 1
+    assert reopened["room_candidates"] == [{**rooms["bed"], "name": "Sypialnia"}]
+
+
+def test_independent_clocks_agree_and_roomless_confirmation_preserves_history(memory):
+    rooms = _room_refs(memory)
+    item = create(memory.catalog)
+    memory.buffer.link(
+        _located(memory, item, 1, rooms["living"]), memory.store, memory.catalog
+    )
+    memory.buffer.link(
+        _located(memory, item, 1, rooms["living"], source="usb"),
+        memory.store,
+        memory.catalog,
+    )
+    row = read_memory()[0]
+    assert row["room_clock_count"] == 2 and not row["room_conflict"]
+    assert row["room_candidates"] == [{**rooms["living"], "name": "Salon"}]
+
+    roomless = confirm(memory, item, 2)
+    row = read_memory()[0]
+    assert row["confirmation_id"] == roomless["decision_id"]
+    assert row["room_clock_count"] == 2 and row["room_capture_latest_in_clock"] is None
+    assert row["room_candidates"] == [{**rooms["living"], "name": "Salon"}]
+    assert row["last_seen_room"] is row["current_room"] is None
+    assert not row["live_observation"]
 
 
 def test_reorder_same_clock_and_conservative_location(memory):
@@ -280,6 +335,9 @@ def test_reorder_same_clock_and_conservative_location(memory):
     late_confirmation = memory.buffer.link(earlier, memory.store, memory.catalog)
     row = read_memory()[0]
     assert row["room_conflict"] and row["captured_ms"] == 100
+    assert row["room_capture_latest_in_clock"] is False
+    assert row["room_clock_count"] == 1
+    assert row["confirmation_id"] == late_confirmation["decision_id"]
     assert row["observed_at"] is None and row["current_room"] is None
     memory.buffer.revoke(
         late_confirmation["observation_id"],
@@ -288,6 +346,7 @@ def test_reorder_same_clock_and_conservative_location(memory):
     )
     assert read_memory()[0]["last_seen_room"] == "Sypialnia"
     assert not read_memory()[0]["room_conflict"]
+    assert read_memory()[0]["room_capture_latest_in_clock"] is True
 
 
 def test_room_observation_endpoint_validation_and_legacy_storage(memory, monkeypatch):
@@ -300,6 +359,9 @@ def test_room_observation_endpoint_validation_and_legacy_storage(memory, monkeyp
     row = read_memory()[0]
     assert row["memory_version"] == 2 and row["last_seen_room"] is None
     assert row["confirmed_at"] == legacy["created_ms"]
+    assert row["confirmation_id"] == legacy["decision_id"]
+    assert row["room_clock_count"] == 0 and row["room_candidates"] == []
+    assert row["room_capture_latest_in_clock"] is None
     with closing(sqlite3.connect(memory.store.path)) as db:
         assert (
             db.execute(
@@ -341,6 +403,9 @@ def test_conflicting_room_confirmations_same_frame_visible_in_both_rooms(memory)
     second = memory.buffer.link(manual, memory.store, memory.catalog)
     row = read_memory()[0]
     assert row["room_conflict"] and row["status"] == "conflict"
+    assert row["room_clock_count"] == 1
+    assert row["room_capture_latest_in_clock"] is True
+    assert len(row["room_candidates"]) == 2
     assert read_memory(room="Salon") == read_memory(room="Sypialnia") == [row]
     memory.buffer.revoke(second["observation_id"], second["decision_id"], memory.store)
     assert read_memory(room="Sypialnia") == []

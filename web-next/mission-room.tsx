@@ -15,7 +15,15 @@ type Zone = {
 type Floor = { kind: "quest"; status: "preview"; outline: Point[]; area_m2: number; perimeter_m: number };
 type Source = { sha256: string; map_id: string; revision: string; reason: string } &
   (Zone | Floor | { kind: string; status: "rejected" });
-type Evidence = { binding_revision: number; sources: Source[]; truncated: boolean };
+type NaturalCalibration = {
+  profile_id: string; revision: number; template_id: string;
+  map_controls_available?: boolean;
+  sources: { source_id: string; plane_id: string; modality?: string; capture_id?: string; status: string; max_error_cm?: number | null; tape_error_cm?: number | null }[];
+};
+type Evidence = {
+  binding_revision: number; sources: Source[]; truncated: boolean;
+  natural_calibrations?: NaturalCalibration[];
+};
 
 // Connectivity in a raw room label only. Unknown occupancy is never exported as free space.
 function connect(grid: string[], a: Point, b: Point) {
@@ -87,6 +95,75 @@ function FloorPreview({ floor, t }: Readonly<{ floor: Floor; t: Translate }>) {
   </>;
 }
 
+function CalibratedMap({ profile, evidence, room, request, t }: Readonly<Props & {
+  profile: NaturalCalibration; evidence: Evidence; room: string;
+}>) {
+  const maps = evidence.sources.filter(source => source.status === "preview" && ["h40", "quest"].includes(source.kind));
+  const [selected, setSelected] = useState("");
+  const [points, setPoints] = useState<Record<string, Point>>();
+  const [inputs, setInputs] = useState<Record<string, string[]>>({});
+  const [result, setResult] = useState<{ status: string; method: string; check?: { max_m: number }; reason: string }>();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const ref = { profile_id: profile.profile_id, revision: profile.revision };
+  const map = maps.find(item => item.sha256 === selected);
+  const names = ["A", "B", "C", "D", "E", "F", "G", "H"];
+  const body = (value: object) => ({ method: "POST", cache: "no-store" as const,
+    headers: { "Content-Type": "application/json" }, body: JSON.stringify(value) });
+  async function load() {
+    setBusy(true); setFailed(false);
+    try {
+      const data = await request<{ floor_points_m: Record<string, Point> }>(api + "/missions/calibration-measurements", body(ref));
+      setPoints(data.floor_points_m);
+    } catch { setFailed(true); }
+    finally { setBusy(false); }
+  }
+  const ready = map && points && names.every(id => points[id] && inputs[id]?.length === 2 &&
+    inputs[id].every(value => value.trim() !== "" && Number.isFinite(Number(value))));
+  async function register() {
+    if (!map || !ready) return;
+    setBusy(true); setFailed(false); setResult(undefined);
+    const controls = names.map(id => ({ point_id: id, xy: inputs[id].map(Number) }));
+    try {
+      const data = await request<typeof result>(api + "/missions/calibration-map-registration", body({
+        ...ref, room: JSON.parse(room), binding_revision: evidence.binding_revision,
+        map: { map_id: map.map_id, revision: map.revision, sha256: map.sha256 },
+        source_axes: map.kind === "h40" ? "column_row" : "quest_x_minus_z",
+        fit: controls.slice(0,4), check: controls.slice(4),
+      }));
+      setResult(data);
+    } catch { setFailed(true); }
+    finally { setBusy(false); }
+  }
+  if (!maps.length || !profile.sources.some(source => source.plane_id === "floor" && source.status === "validated")) return null;
+  if (profile.map_controls_available === false || (points && names.some(id => !points[id]))) {
+    return <p>Wymiary dywanu są zapisane. Powiązanie z mapą wymaga osobnych punktów kontrolnych mapy.</p>;
+  }
+  return <details>
+    <summary>Powiąż pomiary dywanu z mapą</summary>
+    {!points && <button disabled={busy} onClick={() => void load()}>Wczytaj zapisane wymiary</button>}
+    {points && <>
+      <p>Wskaż te same punkty A–H na mapie. Wymiary z kalibracji zostały pobrane automatycznie.</p>
+      <label>Mapa <select value={selected} disabled={busy} onChange={event => {
+        setSelected(event.target.value); setInputs({}); setResult(undefined);
+      }}><option value="">—</option>{maps.map(item => <option key={item.sha256} value={item.sha256}>{item.map_id} · {item.revision}</option>)}</select></label>
+      {map && <div className={styles.roomFields}>
+        <p>{map.kind === "h40" ? "Współrzędne mapy: kolumna, wiersz" : "Współrzędne mapy: X, −Z (m)"}</p>
+        {names.map(id => <div key={id}>
+          <strong>{id}</strong> · {points[id]?.map(value => value.toFixed(3)).join(", ")} m
+          {[0, 1].map(axis => <label key={axis}>{id} {axis === 0 ? "X" : "Y"}<input type="number" step="any" value={inputs[id]?.[axis] ?? ""} disabled={busy} onChange={event => {
+            const next = [...(inputs[id] ?? ["", ""])]; next[axis] = event.target.value;
+            setInputs(previous => ({ ...previous, [id]: next })); setResult(undefined);
+          }}/></label>)}
+        </div>)}
+        <button disabled={busy || !ready} onClick={() => void register()}>{t("registrationCompute")}</button>
+      </div>}
+    </>}
+    {busy && <p role="status">{t("loading")}</p>}
+    {failed && <p role="alert">{t("registrationError")}</p>}
+    {result && <p role="status">{result.status} · {result.method} · {result.reason}{result.check && ` · ${result.check.max_m.toFixed(3)} m`}. Kwalifikacja mapy wymaga odrębnego odbioru.</p>}
+  </details>;
+}
 function EvidencePanel({ t, request, body }: Readonly<Props & { body: string }>) {
   const [result, setResult] = useState<Evidence | null>();
   useEffect(() => {
@@ -104,6 +181,19 @@ function EvidencePanel({ t, request, body }: Readonly<Props & { body: string }>)
     <p>{t("roomBindings")} #{result.binding_revision} · {t("roomLimit")}</p>
     {!result.sources.length && <p>{t("roomEmpty")}</p>}
     {result.truncated && <p>{t("roomTruncated")}</p>}
+    {!!result.natural_calibrations?.length && <div className={styles.roomModels}>
+      {result.natural_calibrations.map(profile => <section key={profile.profile_id}>
+        <strong>{t("calibrationTab")} · {profile.template_id} · #{profile.revision}</strong>
+        {profile.sources.map(source => <p key={`${source.source_id}:${source.plane_id}:${source.modality}:${source.capture_id}`}>
+          {source.source_id} · {source.plane_id} · {source.modality ?? "rgb"} · {source.status === "calibrated" ?
+            "Skalibrowane z wymiarów" : t(source.status === "validated" ?
+            "mapValidated" : source.status === "invalid" ? "mapInvalid" : "roomPending")}
+          {typeof source.max_error_cm === "number" && ` · ${source.max_error_cm.toFixed(1)} cm`}
+          {typeof source.tape_error_cm === "number" && ` · Błąd długości z miarki ${source.tape_error_cm.toFixed(1)} cm`}
+        </p>)}
+        <CalibratedMap profile={profile} evidence={result} room={body} request={request} t={t}/>
+      </section>)}
+    </div>}
     <div className={styles.roomModels}>
       {result.sources.map((s, i) => <section key={i}>
         <strong>{s.kind === "h40" ? "Xiaomi H40" : s.kind === "quest" ? "Quest" : s.map_id}

@@ -14,7 +14,8 @@ import numpy as np
 from pydantic import Field, TypeAdapter, ValidationError, model_validator
 
 from .map_catalog import CatalogError, MapCatalog, MapRef, _read, _write
-from .sources import Contract
+from .sources import MAX_SKEW_MS, Contract
+from .spatial_capture import CaptureEvidence
 from .spatial_map import (
     Coordinate,
     Digest,
@@ -171,6 +172,10 @@ class SharedObservation(Contract):
     space_sha256: Digest
     source_map: MapRef
     observation_sha256: Digest
+    capture: CaptureEvidence | None = None
+    building_id: Identifier | None = None
+    level_id: Identifier | None = None
+    source_frame_id: Identifier | None = None
     status: Literal["qualified", "unknown"]
     reason: str
     minimum_xy_m: tuple[float, float] | None = None
@@ -483,7 +488,11 @@ class SharedSpaceCatalog:
             "space_revision": revision,
             "space_sha256": space_sha256,
             "source_map": reference,
-            "observation_sha256": _hash(observation),
+            "observation_sha256": observation.digest(),
+            "capture": observation.capture,
+            "source_frame_id": observation.frame_id,
+            "building_id": envelope.record.request.building_id,
+            "level_id": envelope.record.request.level_id,
         }
         member = next(
             (m for m in envelope.record.members if m.reference == reference), None
@@ -507,6 +516,13 @@ class SharedSpaceCatalog:
         ):
             return SharedObservation(
                 **common, status="unknown", reason="observation_not_qualified"
+            )
+        times = [observation.captured_ms, observation.depth_ms, observation.pose_ms]
+        if observation.capture:
+            times.extend(i.captured_ms for i in observation.capture.images)
+        if max(times) - min(times) > MAX_SKEW_MS:
+            return SharedObservation(
+                **common, status="unknown", reason="pose_timestamp_mismatch"
             )
         if member.status not in ("reference", "registered"):
             return SharedObservation(

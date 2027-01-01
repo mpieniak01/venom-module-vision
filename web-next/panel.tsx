@@ -1,6 +1,7 @@
 "use client";
 
 import { UsbCamera, useUsbPreview } from "./usb-camera";
+import { RoomCalibration } from "./room-calibration";
 import { ObjectMemory } from "./object-memory";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -529,6 +530,7 @@ type PanelProps = Transport & {
 
 type WorkspaceProps = PanelProps & {
   missionFrames: React.RefObject<Frame[]>;
+  calibrationFrames: React.RefObject<Frame[]>;
   catalog: Catalog;
   refresh: () => void;
   refreshing: boolean;
@@ -694,6 +696,7 @@ function StereoControls({ config, request, t, onApplied }: Readonly<{
 
 function LiveViews({
   missionFrames,
+  calibrationFrames,
   riderMode,
   startCamera,
   refresh,
@@ -864,9 +867,11 @@ function LiveViews({
       })),
   ];
   useEffect(() => {
+    calibrationFrames.current = allSlots.flatMap(({ frame, source }) =>
+      frame && frame.source_id === source.id && frame.origin === "upload" && frame.images.rgb ? [frame] : []);
     missionFrames.current = allSlots.flatMap(({ frame, source }) =>
       frame && frame.source_id === source.id && ["xiaomi", "rider", "loona"].includes(source.id) ? [frame] : []);
-    return () => { missionFrames.current = []; };
+    return () => { missionFrames.current = []; calibrationFrames.current = []; };
   });
   const selected = allSlots.find(slot => slot.id === focus);
   const activeCount = displayedFeeds.filter(slot => slot.ready || (slot.frame && Object.keys(slot.frame.images).length > 0)).length;
@@ -1166,6 +1171,7 @@ function Workspace(props: Readonly<WorkspaceProps>) {
   const { language } = props;
   const t = translate(language);
   const { tab, setTab } = props;
+  const [calibrationMode, setCalibrationMode] = useState<"room" | "usb">("room");
 
   return (
     <>
@@ -1198,7 +1204,13 @@ function Workspace(props: Readonly<WorkspaceProps>) {
       <div hidden={tab === "maps" || tab === "calibration"}>
         {tab !== "library" ? <LiveViews {...props} /> : <Library {...props} />}
       </div>
-      {tab === "calibration" && <UsbCamera request={props.request} t={t} />}
+      {tab === "calibration" && <>
+        <div className={styles.layers} role="group" aria-label="Tryb kalibracji">
+          <button type="button" aria-pressed={calibrationMode === "room"} onClick={() => setCalibrationMode("room")}>Pomieszczenie · naturalne punkty</button>
+          <button type="button" aria-pressed={calibrationMode === "usb"} onClick={() => setCalibrationMode("usb")}>USB · wzornik i optyka</button>
+        </div>
+        {calibrationMode === "room" ? <RoomCalibration request={props.request} frames={props.calibrationFrames} /> : <UsbCamera request={props.request} t={t} />}
+      </>}
     </>
   );
 }
@@ -1339,6 +1351,7 @@ export default function VisionPanel(props: Readonly<PanelProps>) {
   const [attempt, setAttempt] = useState(0);
   const [checked, setChecked] = useState("");
   const missionFrames = useRef<Frame[]>([]);
+  const calibrationFrames = useRef<Frame[]>([]);
   const [cameraNavigationError,setCameraNavigationError]=useState(false);
   const [cameraTarget, setCameraTarget] = useState<{source:string;device?:string;object:string}>();
   const cameraFocus = useRef<number | undefined>(undefined);
@@ -1475,6 +1488,7 @@ export default function VisionPanel(props: Readonly<PanelProps>) {
           {...props}
           catalog={catalog}
           missionFrames={missionFrames}
+          calibrationFrames={calibrationFrames}
           refresh={refresh}
           refreshing={refreshing}
           checked={checked}

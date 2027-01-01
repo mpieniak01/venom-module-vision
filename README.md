@@ -14,6 +14,12 @@ The eight source profiles cover Xiaomi C500 Pro, USB RGB, USB RGB-D with infrare
 
 [Camera results and remaining field checks](docs/field-checks.md)
 
+## Natural room calibration
+
+Open the room calibration wizard in Vision. Take a new Xiaomi scene photograph with a stationary head and record the known camera settings. Mark the rug rectangle and enter its two measured sides in centimetres. Select Rider-Pi or Loona, place the robot manually at the indicated point and heading, measure its distance to the cabinet and capture a separate photograph from its camera. Mark the four corners of the visible cabinet front. The drawer-bank width and right-door width are separate shared measurements, with a common height for coplanar fronts. Natural control segments and a tape in the image are optional checks. Correct measurements or repeat captures, then save the local room profile and export the dimensions.
+
+See [the natural calibration contract](docs/calibration.md#natural-room-calibration) for camera metadata, measurement instructions and validation limits.
+
 ## Enable in Venom
 
 1. Place this repository in `modules/venom-module-vision` under the Venom checkout. Use Python 3.13 or later with the dependencies in `pyproject.toml`. Install the optional `models` group and provision the [local snapshots](docs/models.md) for semantic analysis. Keep a single OpenCV distribution in the environment.

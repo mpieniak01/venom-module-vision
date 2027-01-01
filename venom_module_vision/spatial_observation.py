@@ -26,6 +26,7 @@ from .sources import (
     Pose,
     Source,
 )
+from .spatial_capture import CaptureEvidence
 from .spatial_map import (
     Digest,
     Identifier,
@@ -177,6 +178,36 @@ class Observation(Contract):
     valid_depth_pixels: int = 0
     region: VisibleRegion | None = None
     relations: tuple[RelationEvidence, ...] = ()
+    # Existing M07 receipts predate packet lineage.
+    capture: CaptureEvidence | None = None
+
+    @model_validator(mode="after")
+    def check_capture(self):
+        capture = self.capture
+        if capture is None:
+            return self
+        depth_ms = next(
+            (i.captured_ms for i in capture.images if i.modality == "depth"), None
+        )
+        if (
+            capture.digest_basis != "packet_encoded_text"
+            or capture.source_id != self.source_id
+            or capture.session_id != self.session_id
+            or capture.sequence != self.sequence
+            or capture.captured_ms != self.captured_ms
+            or capture.digest("rgb") != self.rgb_sha256
+            or capture.digest("depth") != self.depth_sha256
+            or depth_ms != self.depth_ms
+        ):
+            raise ValueError("observation_capture_mismatch")
+        return self
+
+    def digest(self) -> str:
+        # Keep previous hashes stable for observations with no capture field.
+        data = self.model_dump(mode="json")
+        if self.capture is None:
+            del data["capture"]
+        return sha256(canonical_json(data)).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -389,12 +420,14 @@ def observe(
         )
 
     map_sha256 = document.digest()
+    capture = CaptureEvidence.from_packet(packet)
     reference = {
+        "capture": capture,
         "source_id": packet.source_id,
         "session_id": packet.session_id,
         "sequence": packet.sequence,
         "captured_ms": packet.captured_ms,
-        "depth_ms": packet.timestamps.get("depth"),
+        "depth_ms": packet.timestamps.get("depth") if packet.depth else None,
         "pose_ms": evidence.pose_ms,
         "map_id": document.map_id,
         "map_revision": document.revision,
@@ -407,8 +440,8 @@ def observe(
             canonical_json(evidence.model_dump(mode="json"))
         ).hexdigest(),
         "mask_sha256": mask_evidence.mask_sha256,
-        "rgb_sha256": image_digest(packet.rgb) if packet.rgb else None,
-        "depth_sha256": image_digest(packet.depth) if packet.depth else None,
+        "rgb_sha256": capture.digest("rgb"),
+        "depth_sha256": capture.digest("depth"),
     }
     if len(packet.model_dump_json(exclude_none=True).encode("utf-8")) > MAX_BODY:
         return unknown("packet_body_too_large")

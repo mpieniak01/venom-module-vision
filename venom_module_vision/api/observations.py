@@ -9,20 +9,23 @@ from starlette.concurrency import run_in_threadpool
 
 from ..locations import location_lock, read_locations, write_locations
 from ..object_observations import (
+    FrameRef,
     ManualLink,
     ObservationBuffer,
     ObservationError,
     ObservationStore,
     Revoke,
     RoomContext,
+    _identity,
 )
-from ..spatial_map import Identifier
 from ..room_map_bindings import (
     BindingReadError,
     BindingSnapshot,
     RoomMapBinding,
     read_bindings,
 )
+from ..spatial_capture import CaptureEvidence, ImageEvidence
+from ..spatial_map import Identifier
 from . import locations, room_map_bindings
 from .maps import _allow_mutation, _operator_view
 
@@ -169,22 +172,84 @@ def history(
     return _invoke(lambda: {"observations": _history(object_id, limit)})
 
 
+def _world_event(row, current):
+    """Describe a historical operator decision, never the object's current pose."""
+    evidence = row["evidence"]
+    if not isinstance(evidence, dict) or _identity(evidence) != row["observation_id"]:
+        raise sqlite3.DatabaseError("corrupt observation")
+    capture = None
+    epoch = None
+    if "frame_ref" in evidence:
+        try:
+            ref = FrameRef.model_validate(evidence["frame_ref"])
+        except ValidationError:
+            raise sqlite3.DatabaseError("invalid observation frame") from None
+        epoch = ref.epoch
+        capture = CaptureEvidence(
+            source_id=ref.source_id,
+            session_id=ref.session_id,
+            device_id=ref.device_id,
+            transport_epoch=ref.transport_epoch,
+            source_frame=ref.source_frame,
+            captured_ms=ref.captured_ms,
+            sequence=ref.sequence,
+            digest_basis="preview_bytes",
+            images=(
+                ImageEvidence(
+                    modality=ref.modality,
+                    captured_ms=ref.captured_ms,
+                    sha256=ref.sha256,
+                ),
+            ),
+        ).model_dump(mode="json")
+    context = row.get("room_context")
+    revision = None
+    state = "unknown"
+    if context:
+        snapshot = context["snapshot"]
+        revision = snapshot["revision"]
+        bindings = [RoomMapBinding.model_validate(b) for b in snapshot["bindings"]]
+        room = row["observed_room"]
+        if room is None or any(b.room.model_dump() != room for b in bindings):
+            raise sqlite3.DatabaseError("inconsistent observation room")
+        active = None
+        if current is not None:
+            active = {b for b in current.bindings if b.room.model_dump() == room}
+            if current.revision < revision or (
+                current.revision == revision and active != set(bindings)
+            ):
+                state = "conflict"
+                active = None
+            else:
+                state = "unchanged" if active == set(bindings) else "historical"
+        for raw, binding in zip(snapshot["bindings"], bindings, strict=True):
+            raw["binding_state"] = (
+                "unknown"
+                if active is None
+                else "unchanged"
+                if binding in active
+                else "historical"
+            )
+    return {
+        "basis": "operator_decision_event",
+        "object_id": row["object_id"],
+        "catalog_revision": row["catalog_revision"],
+        "decision_ms": row["created_ms"],
+        "decision_id": row["decision_id"],
+        "association_status": row["association_status"],
+        "observation_sha256": row["observation_id"],
+        "capture": capture,
+        "epoch": epoch,
+        "observed_room": row["observed_room"],
+        "binding_revision": revision,
+        "binding_state": state,
+        "geometry": {"status": "unknown", "reason": "no_metric_evidence"},
+    }
+
+
 def _history(object_id, limit):
     rows = _store().history(object_id, limit)
-    if not any("room_context" in row for row in rows):
-        return rows
-    current = _bindings()
-    active = set(current.bindings) if current is not None else None
+    current = _bindings() if any("room_context" in row for row in rows) else None
     for row in rows:
-        context = row.get("room_context")
-        if context:
-            for binding in context["snapshot"]["bindings"]:
-                # Match all IDs, revision, digest and zone, never room labels.
-                binding["binding_state"] = (
-                    "unknown"
-                    if active is None
-                    else "unchanged"
-                    if RoomMapBinding.model_validate(binding) in active
-                    else "historical"
-                )
+        row["world_event"] = _world_event(row, current)
     return rows
