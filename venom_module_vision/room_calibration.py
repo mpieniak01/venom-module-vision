@@ -706,7 +706,7 @@ def _plane_pose(capture, source, target, check_px, check_cm):
             "median_error_px": median,
             "max_error_px": maximum,
         }
-    except cv2.error, ValueError, np.linalg.LinAlgError:
+    except (cv2.error, ValueError, np.linalg.LinAlgError):
         return {"status": "pose_unavailable"}
 
 
@@ -1174,7 +1174,7 @@ class References:
                 ):
                     raise ValueError
                 _validate_point_bounds(raw, raw.get("points", {}))
-            except TypeError, ValueError, KeyError:
+            except (TypeError, ValueError, KeyError):
                 raise CalibrationError("invalid_reference_manifest") from None
             seen.add(ref)
             record = {
@@ -1303,7 +1303,7 @@ class References:
                 if proposals and score > best_score:
                     best_points, best_score, best_id = proposals, score, record["id"]
             return best_points, best_id
-        except CalibrationError, OSError, ValueError, cv2.error:
+        except (CalibrationError, OSError, ValueError, cv2.error):
             return {}, None
 
 
@@ -1667,7 +1667,7 @@ class RoomCalibrationStore:
                             heading_deg=math.degrees(math.atan2(delta[1], delta[0]))
                             % 360,
                         )
-            except CalibrationError, cv2.error, np.linalg.LinAlgError:
+            except (CalibrationError, cv2.error, np.linalg.LinAlgError):
                 pass
             linked_captures = [
                 capture

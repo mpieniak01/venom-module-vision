@@ -98,7 +98,7 @@ def _valid_frame(result, reference):
         return False
     try:
         return FrameRef.model_validate(result["frame_ref"]) == reference.frame_ref
-    except ValueError, KeyError:
+    except (ValueError, KeyError):
         return False
 
 

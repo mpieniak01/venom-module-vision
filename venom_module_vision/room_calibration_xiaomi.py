@@ -109,7 +109,7 @@ async def attach_xiaomi_capture_state(info: dict) -> None:
         report["reason"] = "smart_life_unavailable"
     except TimeoutError:
         report["reason"] = "camera_state_timeout"
-    except HTTPException, OSError, ValueError:
+    except (HTTPException, OSError, ValueError):
         report["reason"] = "camera_state_unavailable"
     finally:
         report["read_completed_at_utc"] = _stamp()
@@ -123,7 +123,7 @@ async def capture_xiaomi_native(request):
     try:
         provider = _provider()
         config = provider.load_device_config()
-    except ImportError, HTTPException, OSError, ValueError:
+    except (ImportError, HTTPException, OSError, ValueError):
         raise CalibrationError("native_xiaomi_not_configured") from None
     requested_device = request.frame_ref.device_id if request.frame_ref else None
     cameras = [
@@ -151,7 +151,7 @@ async def capture_xiaomi_native(request):
                 provider.read_entity(client, camera.entity_id),
                 timeout=_STATE_TIMEOUT_SECONDS,
             )
-    except HTTPException, OSError, TimeoutError, ValueError:
+    except (HTTPException, OSError, TimeoutError, ValueError):
         pass
     if power == "off":
         raise CalibrationError("native_xiaomi_camera_off")
@@ -198,7 +198,7 @@ async def capture_xiaomi_native(request):
                 raise ValueError("invalid_native_camera_jpeg")
             image = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
             height, width = _array(image).shape[:2]
-        except OSError, TimeoutError, ValueError, HTTPException:
+        except (OSError, TimeoutError, ValueError, HTTPException):
             continue
         info = {
             "source_id": "xiaomi",

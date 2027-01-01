@@ -185,7 +185,7 @@ def _room_preview(room: RoomRef, query: CorridorRequest | None = None):
                 result["natural_calibrations"] = room_calibration_summary(
                     _calibration_store().profiles(), room
                 )
-            except OSError, ImportError, ValueError:
+            except (OSError, ImportError, ValueError):
                 result["natural_calibrations"] = []
         if query is not None:
             result = _corridors(query, result)
@@ -197,7 +197,7 @@ def _room_preview(room: RoomRef, query: CorridorRequest | None = None):
         ):
             raise HTTPException(409, "room_changed", headers=_NO_STORE)
         return result
-    except OSError, BindingReadError, ValueError:
+    except (OSError, BindingReadError, ValueError):
         raise HTTPException(503, "room_unavailable", headers=_NO_STORE) from None
 
 
@@ -233,7 +233,7 @@ def _with_calibration(data, action):
         # Recheck the revision after the operation to reject concurrent changes.
         current_profile(store, data)
         return result
-    except KeyError, FileNotFoundError:
+    except (KeyError, FileNotFoundError):
         raise HTTPException(
             404, "calibration_profile_not_found", headers=_NO_STORE
         ) from None
@@ -243,7 +243,7 @@ def _with_calibration(data, action):
                 404, "calibration_profile_not_found", headers=_NO_STORE
             ) from None
         raise HTTPException(503, "calibration_unavailable", headers=_NO_STORE) from None
-    except OSError, ImportError, BindingReadError, LocationReadError:
+    except (OSError, ImportError, BindingReadError, LocationReadError):
         raise HTTPException(503, "calibration_unavailable", headers=_NO_STORE) from None
     except CatalogError as exc:
         if str(exc) == "map_not_found":

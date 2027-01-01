@@ -85,11 +85,11 @@ def _invoke(action):
             else "invalid_room_calibration"
         )
         raise HTTPException(statuses.get(safe, 422), safe, headers=_NO_STORE) from None
-    except OSError, ImportError, LocationReadError:
+    except (OSError, ImportError, LocationReadError):
         raise HTTPException(
             503, "room_calibration_unavailable", headers=_NO_STORE
         ) from None
-    except ValueError, KeyError:
+    except (ValueError, KeyError):
         raise HTTPException(
             422, "invalid_room_calibration", headers=_NO_STORE
         ) from None
@@ -157,7 +157,7 @@ def templates(request: Request, response: Response):
     def perform():
         try:
             rooms = _rooms()
-        except OSError, ValueError, ImportError, LocationReadError:
+        except (OSError, ValueError, ImportError, LocationReadError):
             rooms = []
         return {"templates": [template(_store().references.public())], "rooms": rooms}
 

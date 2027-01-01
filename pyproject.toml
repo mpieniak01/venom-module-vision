@@ -17,3 +17,6 @@ include = ["venom_module_vision*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py313"
