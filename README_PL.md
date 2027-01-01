@@ -70,6 +70,10 @@ Badania offline nad porównywaniem obrazu między kamerami opisano w dokumentach
 
 [Wymiana map przestrzennych](docs/spatial-map.md) umożliwia import, przegląd i aktywację wersjonowanych map przez operatora. Każda warstwa zachowuje pochodzenie i jawny status kwalifikacji.
 
+[Kontekst przestrzenny M11/M12](docs/perception-planning.md#stored-world-context-m11m12) przedstawia zapisane mapy, powiązania pokoi, dowody lokalnej kalibracji oraz pamięć obserwacji w panelu i prywatnym czacie operatora.
+
+M15 obejmuje [weryfikację transformów mobilnych](docs/mobile-transforms.md) i [diagnostykę utrzymania statycznej siatki zajętości](docs/map-maintenance.md).
+
 ## Weryfikacja bez sprzętu
 
 W środowisku Venoma wykonaj w katalogu modułu `python -m pytest -q tests`. Zmienna `VISION_TEST_LOCAL_MODELS=1` wymusza sprawdzenie obu lokalnych modeli. Polecenie `python -m scripts.check_host` sprawdza rejestry Venoma i panel w Chromium z odizolowanym API. Wymaga zależności frontendu i FFmpeg z libvpx. Po zakończeniu zamyka tymczasowe API i zostawia podgląd w `test-results/panel.png`.

@@ -1,16 +1,22 @@
 """Bounded additive transfer of catalogue history; maps remain independent."""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from functools import lru_cache
 from hashlib import sha256
 from typing import Literal
 
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 from .map_catalog import MapRef
 from .object_annotations import annotation_on_layer
 from .object_catalog import ObjectCatalog, ObjectError, _decode
-from .object_contracts import HistoryEvent, ObjectRecord, Placement, Proposal
+from .object_contracts import (
+    HistoryEvent,
+    ObjectRecord,
+    Placement,
+    PlacementInput,
+    Proposal,
+)
 from .sources import Contract
 from .spatial_map import Digest, canonical_json
 
@@ -32,8 +38,10 @@ class SnapshotEnvelope(Contract):
     catalog: Snapshot
 
 
-def _bounded_records(connection, query, model, limit, remaining):
-    records = []
+def _bounded_records[Record: BaseModel](
+    connection, query, model: type[Record], limit, remaining
+):
+    records: list[Record] = []
     for (raw,) in connection.execute(query):
         remaining -= len(raw.encode("utf-8"))
         if remaining < 0 or len(records) >= limit:
@@ -80,7 +88,70 @@ def _require(condition):
         raise ObjectError("invalid_object_snapshot")
 
 
-def _validate_events(snapshot):
+_RELATED_ACTIONS = {
+    "merge": "merged",
+    "merged": "merge",
+    "split": "split_from",
+    "split_from": "split",
+}
+
+
+def _unchanged_fields(previous, current, *allowed):
+    fields = {"revision", "updated_ms", *allowed}
+    return previous.model_dump(exclude=fields) == current.model_dump(exclude=fields)
+
+
+def _revert_key(item):
+    # Revert copies an earlier record, issuing a new revision and placement identity.
+    return canonical_json(
+        item.model_dump(
+            mode="json",
+            exclude={
+                "revision": True,
+                "updated_ms": True,
+                "current_placement": {"placement_id", "object_revision", "created_ms"},
+            },
+        )
+    )
+
+
+def _validate_transition(event, previous):
+    item = event.object
+    action = event.action
+    _require((event.related_object_id is not None) == (action in _RELATED_ACTIONS))
+    placement = item.current_placement
+    fresh_placement = (
+        placement is not None and placement.object_revision == item.revision
+    )
+    if previous is None:
+        _require(item.state == "active" and item.created_ms == item.updated_ms)
+        if action == "split":
+            _require(placement is None)
+        if action == "proposal":
+            _require(placement is not None and placement.proposal_id is not None)
+        return
+    _require(previous.state != "merged")
+    if action == "placement":
+        _require(previous.state == item.state == "active" and fresh_placement)
+        _require(_unchanged_fields(previous, item, "current_placement"))
+    elif action == "patch":
+        _require(item.state != "merged")
+        _require(
+            (fresh_placement and previous.state == "active")
+            or placement == previous.current_placement
+        )
+    elif action == "revert":
+        _require(item.state != "merged" and (placement is None or fresh_placement))
+    elif action == "merged":
+        _require(previous.state == "active" and item.state == "merged")
+        _require(item.merged_into == event.related_object_id)
+        _require(_unchanged_fields(previous, item, "state", "merged_into"))
+    elif action in ("merge", "split_from"):
+        _require(previous.state == item.state == "active")
+        _require(_unchanged_fields(previous, item))
+
+
+def _validate_events(snapshot: Snapshot):
     objects = {item.object_id: item for item in snapshot.objects}
     proposals = {item.proposal_id: item for item in snapshot.proposals}
     _require(
@@ -88,8 +159,9 @@ def _validate_events(snapshot):
         and len(proposals) == len(snapshot.proposals)
     )
     _require(len({item.display_id for item in objects.values()}) == len(objects))
-    events = defaultdict(list)
-    placement_owners = {}
+    events: defaultdict[str, list[HistoryEvent]] = defaultdict(list)
+    placement_owners: dict[str, str] = {}
+    related_events: Counter[tuple] = Counter()
     for event in snapshot.events:
         _require(event.object.object_id in objects)
         events[event.object.object_id].append(event)
@@ -98,7 +170,9 @@ def _validate_events(snapshot):
         _require(len(history) == record.revision and bool(history))
         _require(history[-1].object == record)
         _require(history[0].action in ("create", "split", "proposal"))
-        seen_placements = {}
+        seen_placements: dict[str, Placement] = {}
+        previous: ObjectRecord | None = None
+        previous_states: set[bytes] = set()
         for revision, event in enumerate(history, start=1):
             item = event.object
             _require(event.revision == item.revision == revision)
@@ -122,6 +196,17 @@ def _validate_events(snapshot):
             _require(
                 revision == 1 or event.action not in ("create", "split", "proposal")
             )
+            _validate_transition(event, previous)
+            if item.state != "merged":
+                state = _revert_key(item)
+                if event.action == "revert":
+                    _require(state in previous_states)
+                previous_states.add(state)
+            if event.related_object_id is not None:
+                related_events[
+                    (object_id, event.related_object_id, event.action, event.reason)
+                ] += 1
+            previous = item
             placement = item.current_placement
             if placement:
                 _require(
@@ -146,23 +231,31 @@ def _validate_events(snapshot):
                     seen_placements[placement.placement_id] = placement
                 if placement.proposal_id:
                     proposal = proposals.get(placement.proposal_id)
+                    if proposal is None:
+                        raise ObjectError("invalid_object_snapshot")
                     _require(
-                        proposal is not None
-                        and proposal.object_id == object_id
+                        proposal.object_id == object_id
                         and proposal.status == "accepted"
                     )
                     _require(
-                        proposal.map == placement.map
-                        and proposal.layer_id == placement.source_layer_id
-                        and proposal.geometry == placement.geometry
+                        proposal.layer_id == placement.source_layer_id
+                        and proposal.model_dump(
+                            include=set(PlacementInput.model_fields)
+                        )
+                        == placement.model_dump(
+                            include=set(PlacementInput.model_fields)
+                        )
                     )
                 else:
                     _require(placement.source_layer_id is None)
         events[object_id] = history
+    for (object_id, related_id, action, reason), count in related_events.items():
+        inverse = (related_id, object_id, _RELATED_ACTIONS[action], reason)
+        _require(related_events[inverse] == count)
     checked_merges = set()
     for object_id in objects:
         path = set()
-        current = object_id
+        current: str | None = object_id
         while current is not None and current not in checked_merges:
             _require(current not in path)
             path.add(current)
@@ -173,11 +266,10 @@ def _validate_events(snapshot):
         if proposal.object_id:
             _require(proposal.object_id in objects)
             first = events[proposal.object_id][0]
-            _require(
-                first.action == "proposal"
-                and first.object.current_placement is not None
-            )
-            _require(first.object.current_placement.proposal_id == proposal.proposal_id)
+            placement = first.object.current_placement
+            if first.action != "proposal" or placement is None:
+                raise ObjectError("invalid_object_snapshot")
+            _require(placement.proposal_id == proposal.proposal_id)
     return events
 
 
@@ -186,7 +278,8 @@ def _validate_proposal(catalog, proposal, document):
         (layer for layer in document.layers if layer.layer_id == proposal.layer_id),
         None,
     )
-    _require(layer is not None and layer.status != "invalid")
+    if layer is None or layer.status == "invalid":
+        raise ObjectError("invalid_object_snapshot")
     source = next(
         (
             source
@@ -196,7 +289,8 @@ def _validate_proposal(catalog, proposal, document):
         ),
         None,
     )
-    _require(source is not None and source.source_id == "quest")
+    if source is None or source.source_id != "quest":
+        raise ObjectError("invalid_object_snapshot")
     profile = source.metadata.get("producer")
     _require(profile in ("webxr-scene", "native-scene-poc", "unity-scene-fixture"))
     if proposal.annotation:

@@ -1,9 +1,9 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { type Language, type Translate } from "./messages";
 import { OrbitPreview, type EditorMarker } from "./spatial-orbit";
 import { frameAxes, type Point3 } from "./spatial-geometry";
 import { type MapRecord, type Summary } from "./spatial-maps";
-import { boxEdges,geometryPoints,mapRef,refKey,sameMap,endpoint,readOptions,type Geometry,type ObjectProposal,type ObjectRecord,type ObjectSuggestion } from "./spatial-objects-contract";
+import { boxEdges,geometryPoints,mapRef,refKey,sameMap,endpoint,objectUrl,readOptions,type Geometry,type ObjectObservation,type ObjectProposal,type ObjectRecord,type ObjectSuggestion,type ObjectSuggestionPage } from "./spatial-objects-contract";
 import { useObjectEditor,type Draft,type ObjectProps } from "./spatial-objects-state";
 import styles from "./vision.module.css";
 import { LocationFields } from "./spatial-locations";
@@ -31,19 +31,78 @@ function VectorFields({label,value,onChange,axes,positive=false}:Readonly<{
   </fieldset>;
 }
 
+function ObjectSuggestionReview({observation,active,rows,request,t}:Readonly<{
+  observation:ObjectObservation; active:ObjectRecord; rows:ObjectRecord[]; request:ObjectProps["request"]; t:Translate;
+}>) {
+  const [page,setPage]=useState<{candidates:ObjectSuggestion[];cursor:string|null}>();
+  const [dismissed,setDismissed]=useState<ReadonlySet<string>>(new Set());
+  const [busy,setBusy]=useState(false);
+  const [failed,setFailed]=useState(false);
+  const pendingRequest=useRef<AbortController|null>(null);
+  useEffect(()=>()=>pendingRequest.current?.abort(),[]);
+  async function load(cursor?:string) {
+    pendingRequest.current?.abort();
+    const abort=new AbortController();
+    pendingRequest.current=abort;
+    setBusy(true);setFailed(false);
+    if(!cursor)setPage(undefined);
+    const observation_id=observation.observation_id;
+    try{
+      const data=await request<ObjectSuggestionPage>(endpoint+"/suggestions?"+new URLSearchParams({observation_id,decision_id:observation.decision_id,...(cursor?{cursor}:{})}),readOptions(abort.signal));
+      if(abort.signal.aborted)return;
+      if(data.observation_id!==observation_id||data.decision_id!==observation.decision_id||data.catalog_revision!==observation.catalog_revision)throw Error("observation");
+      const known=new Map(rows.map(row=>[row.object_id,row]));
+      known.set(active.object_id,active);
+      const candidates=new Map((cursor?page?.candidates??[]:[]).map(item=>[item.object_id,item]));
+      for(const item of data.candidates){
+        let record=known.get(item.object_id);
+        const previous=candidates.get(item.object_id);
+        if(record&&(record.state!=="active"||record.revision!==item.revision)){
+          record=await request<ObjectRecord>(objectUrl(item.object_id),readOptions(abort.signal));
+          if(abort.signal.aborted)return;
+          if(record.object_id!==item.object_id)throw Error("catalog_identity");
+        }
+        if((record&&(record.state!=="active"||record.revision!==item.revision))||
+            (previous&&previous.revision!==item.revision))throw Error("catalog_revision");
+        candidates.set(item.object_id,item);
+      }
+      setPage({candidates:[...candidates.values()],cursor:data.next_cursor});
+    }catch{if(!abort.signal.aborted){setPage(undefined);setFailed(true);}}
+    finally{if(!abort.signal.aborted){setBusy(false);pendingRequest.current=null;}}
+  }
+  const visible=page?.candidates.filter(item=>!dismissed.has(item.object_id));
+  return <section data-object-suggestion-review aria-label={t("objectSuggestionReview")}>
+    <p>{t("objectSuggestionReview")}</p>
+    <p>{t("objectSuggestionsHelp")}</p>
+    <p style={{overflowWrap:"anywhere"}}>{t("objectSuggestionConfirmation")} · {observation.evidence.frame_ref.source_id}
+      {" · #"}{observation.evidence.frame_ref.sequence} · {t("objectSuggestionDecision")} {observation.decision_id}
+      {" · "}{t("objectSuggestionConfirmedRevision")} r{observation.catalog_revision} · {t("objectSuggestionCurrentRevision")} r{active.revision}</p>
+    <button disabled={busy} onClick={()=>void load()}>{t("objectSuggestions")}</button>
+    {failed&&<p role="alert">{t("objectSuggestionUnavailable")}</p>}
+    {visible&&<>
+      {visible.length?<ul>{visible.map(item=><li key={item.object_id} data-suggestion-object={item.object_id}>
+        <ObjectCardLink id={item.object_id}>{item.display_name}</ObjectCardLink> · r{item.revision} · {t(item.category==="compatible"?"objectCompatible":item.category==="conflict"?"objectIncompatible":"objectUnknown")}
+        <button aria-label={`${t("objectSuggestionDismiss")} ${item.display_name}`} onClick={()=>setDismissed(previous=>new Set([...previous,item.object_id]))}>{t("objectSuggestionDismiss")}</button>
+      </li>)}</ul>:<p role="status">{t("objectSuggestionEmpty")}</p>}
+      {page?.cursor&&<button disabled={busy} onClick={()=>void load(page.cursor!)}>{t("objectMore")}</button>}
+    </>}
+  </section>;
+}
+
 export function SpatialObjects(props:Readonly<ObjectProps&{lang:Language; preliminaryMaps?: Summary[]}>) {
   const {maps,lang,t,onCamera,preliminaryMaps=[]}=props;
-  const editor=useObjectEditor(props);
-  const {mapSelection,mapSummary,currentMap,mapFailed,categories,rows,cursor,active,activeId,draft,dirty,
-    undo,redo,history,historyCursor,historyMarker,setHistoryMarker,observations,mode,hits,selectedHit,pending,error,pickMiss,
+  const [category,setCategory]=useState("");
+  const [room,setRoom]=useState(props.initialRoom??"");
+  const [showArchived,setShowArchived]=useState(false);
+  const editor=useObjectEditor(props,{category,room,showArchived});
+  const {mapSelection,mapSummary,currentMap,mapFailed,categories,rows,sidebarRows,cursor,catalogState,categoryState,active,activeId,draft,dirty,importReceipt,
+    undo,redo,history,historyCursor,historyMarker,setHistoryMarker,historyState,observations,observationState,detailReload,mode,hits,selectedHit,pending,error,pickMiss,
+    retryCatalog,retryCategories,retryMap,retryDetails,
     placement,geometry,geometryOnMap,mapRefValue,canSave,proposals,proposalCursor,edit,undoLocal,redoLocal,mayDiscard,restoreDraft,
     open,chooseMap,updatePlacement,changeTool,cancelPick,useHit,pick,save,reloadRecord,recordAction,moreObjects,moreHistory,importProposals,moreProposals,decideProposal,revokeObservation,exportCatalog,importCatalog}=editor;
   const [view3D,setView3D]=useState(false);
   const [search,setSearch]=useState("");
-  const [category,setCategory]=useState("");
-  const [room,setRoom]=useState(props.initialRoom??"");
   const [scope,setScope]=useState(false);
-  const [showArchived,setShowArchived]=useState(false);
   const [reason,setReason]=useState("");
   const [heading,setHeading]=useState("0");
   const [mergeId,setMergeId]=useState("");
@@ -52,19 +111,14 @@ export function SpatialObjects(props:Readonly<ObjectProps&{lang:Language; prelim
   const [proposalName,setProposalName]=useState("");
   const [proposalCategory,setProposalCategory]=useState("");
   const [annotations,setAnnotations]=useState<File>();
-  const [suggestions,setSuggestions]=useState<ObjectSuggestion[]>([]);
-  const [suggestionCursor,setSuggestionCursor]=useState<string|null>(null);
-  const [suggestionError,setSuggestionError]=useState(false);
-  const [suggestionBusy,setSuggestionBusy]=useState(false);
-  const suggestionGeneration=useRef(0);
   const nameInput=useRef<HTMLInputElement>(null);
   const categoryLabel=(id:string)=>categories.find(value=>value.category_id===id)?.labels[lang]??id;
-  const visibleRows=rows.filter(row=>(showArchived||row.state==="active")&&(!category||row.category_id===category)&&(!room||row.room_id===room)&&
+  const visibleRows=sidebarRows.filter(row=>(showArchived||row.state==="active")&&(!category||row.category_id===category)&&(!room||row.room_id===room)&&
     (!scope||!mapSummary||row.current_placement?.map.map_id===mapSummary.map_id||(mapSummary.room&&row.room_id===mapSummary.room))&&
     (!search||[row.display_name,row.display_id,categoryLabel(row.category_id),...row.aliases].join(" ").toLowerCase().includes(search.toLowerCase())));
   const doc=currentMap?.document;
   function openObject(record?:ObjectRecord){
-    if(open(record)){suggestionGeneration.current++;setSuggestionBusy(false);setSelectedProposal(undefined);setSuggestions([]);setSuggestionCursor(null);setSuggestionError(false);setReason("");setMergeId("");setSplitName("");nameInput.current?.focus();}
+    if(open(record)){setSelectedProposal(undefined);setReason("");setMergeId("");setSplitName("");nameInput.current?.focus();}
   }
   const markers=useMemo(()=>{
     if(!currentMap)return [];
@@ -88,21 +142,15 @@ export function SpatialObjects(props:Readonly<ObjectProps&{lang:Language; prelim
     }
     return result;
   },[currentMap,rows,activeId,placement,draft.display_name,historyMarker,selectedProposal,t]);
-  const latestDecisions=observations.filter((row,index)=>row.object_id===activeId&&observations.findIndex(item=>item.observation_id===row.observation_id)===index);
+  const latestDecisions=observations.filter((row,index)=>row.object_id===activeId&&observations.findIndex(item=>item.observation_id===row.observation_id)===index&&row.is_current!==false);
   const lastObservation=latestDecisions.find(row=>row.association_status==="confirmed");
   const observationSource=lastObservation?.evidence.frame_ref.source_id;
-  async function loadSuggestions(cursor?:string) {
-    if(!lastObservation)return;
-    const id=lastObservation.observation_id;
-    const generation=++suggestionGeneration.current;
-    setSuggestionBusy(true);setSuggestionError(false);
-    try{
-      const data=await props.request<{observation_id:string;candidates:ObjectSuggestion[];next_cursor:string|null}>(endpoint+"/suggestions?"+new URLSearchParams({observation_id:id,...(cursor?{cursor}:{})}),readOptions());
-      if(generation!==suggestionGeneration.current)return;
-      if(data.observation_id!==id)throw Error("observation");
-      setSuggestions(previous=>cursor?[...previous,...data.candidates]:data.candidates);setSuggestionCursor(data.next_cursor);
-    }catch{if(generation===suggestionGeneration.current)setSuggestionError(true);}finally{if(generation===suggestionGeneration.current)setSuggestionBusy(false);}
-  }
+  const listedActive=rows.find(row=>row.object_id===activeId);
+  const suggestionContext=active?.state==="active"&&observationState==="ready"&&lastObservation&&!pending&&
+    (!listedActive||(listedActive.revision===active.revision&&listedActive.state==="active"));
+  const suggestionKey=JSON.stringify([activeId,active?.revision,
+    latestDecisions.map(row=>[row.observation_id,row.decision_id,row.catalog_revision,row.association_status]),
+    rows.map(row=>[row.object_id,row.revision,row.state])]);
   const labels={point:"objectPoint",polygon:"objectPolygon",oriented_box:"objectBox",mesh_reference:"objectSurface",unknown:"objectUnknownPosition"} as const;
   const onlyGrid=Boolean(doc?.layers.every(layer=>layer.kind==="grid"));
   const fixCell=(point:Point3):Point3=>placement?.unit==="cell"?[point[0],point[1],0]:point;
@@ -132,27 +180,31 @@ export function SpatialObjects(props:Readonly<ObjectProps&{lang:Language; prelim
         const file=event.target.files?.[0];event.target.value="";if(file&&window.confirm(t("objectImportConfirm")))importCatalog(file);
       }}/></label>
     </div>
-    {error&&<div role={error==="saved"?"status":"alert"} className={error!=="saved"?styles.alert:undefined}>
-      {t(error==="saved"?"objectSaved":error==="conflict"?"objectConflict":"objectError")}
+    {error&&<div role={["saved","exported","imported"].includes(error)?"status":"alert"} className={["saved","exported","imported"].includes(error)?undefined:styles.alert}>
+      {t({saved:"objectSaved",conflict:"objectConflict",failed:"objectError",exported:"objectCatalogExported",imported:"objectCatalogImported",snapshot_conflict:"objectCatalogConflict",snapshot_failed:"objectCatalogExchangeFailed"}[error] as Parameters<Translate>[0])}
+      {error==="imported"&&importReceipt&&<span> {t("objectCatalog")} ({importReceipt.objects}) · {t("objectHistory")} ({importReceipt.events}) · {t("objectProposals")} ({importReceipt.proposals})</span>}
       {error==="conflict"&&active&&<button disabled={pending} onClick={reloadRecord}>{t("objectReload")}</button>}
     </div>}
+    {categoryState==="failed"&&<p role="alert">{t("objectCategoriesUnavailable")} <button disabled={pending} onClick={retryCategories}>{t("retry")}</button></p>}
     <div className={styles.objectColumns}>
       <aside className={styles.objectSidebar}>
         <button onClick={()=>openObject()} disabled={pending}>{t("objectNew")}</button>
         <label>{t("objectSearch")} <input type="search" value={search} onChange={event=>setSearch(event.target.value)}/></label>
-        <label>{t("objectCategory")} <select value={category} onChange={event=>setCategory(event.target.value)}>
+        <label>{t("objectCategory")} <select value={category} disabled={pending} onChange={event=>setCategory(event.target.value)}>
           <option value="">{t("objectAll")}</option>{categories.map(value=><option key={value.category_id} value={value.category_id}>{value.labels[lang]}</option>)}
         </select></label>
-        <label>{t("objectRoom")} <select value={room} onChange={event=>setRoom(event.target.value)}>
-          <option value="">{t("objectAll")}</option>{[...new Set([...(room?[room]:[]),...rows.flatMap(row=>row.room_id?[row.room_id]:[])])].map(id=><option key={id}>{id}</option>)}
+        <label>{t("objectRoom")} <select value={room} disabled={pending} onChange={event=>setRoom(event.target.value)}>
+          <option value="">{t("objectAll")}</option>{[...new Set([...(room?[room]:[]),...maps.flatMap(item=>item.room?[item.room]:[]),...rows.flatMap(row=>row.room_id?[row.room_id]:[])])].map(id=><option key={id}>{id}</option>)}
         </select></label>
-        <label><input type="checkbox" checked={scope} onChange={event=>setScope(event.target.checked)}/>{t("objectMapScope")}</label>
-        <label><input type="checkbox" checked={showArchived} onChange={event=>setShowArchived(event.target.checked)}/>{t("objectArchived")}</label>
+        <label><input type="checkbox" checked={scope} disabled={!mapSummary} onChange={event=>setScope(event.target.checked)}/>{t("objectMapRoomScope")}</label>
+        <label><input type="checkbox" checked={showArchived} disabled={pending} onChange={event=>setShowArchived(event.target.checked)}/>{t("objectArchived")}</label>
         <ul className={styles.objectList}>{visibleRows.map(row=><li key={row.object_id}><button data-catalog-object={row.object_id} aria-pressed={row.object_id===activeId} disabled={pending} onClick={()=>openObject(row)}>
           <strong>{row.display_name}</strong><small>{categoryLabel(row.category_id)} · {row.display_id}</small>
         </button></li>)}</ul>
-        {!visibleRows.length&&<p>{t("objectListEmpty")}</p>}
-        {cursor&&<button onClick={moreObjects} disabled={pending}>{t("objectMore")}</button>}
+        {catalogState==="loading"&&<p role="status">{t("loading")}</p>}
+        {catalogState==="failed"&&<p role="alert">{t("objectCatalogUnavailable")} <button disabled={pending} onClick={retryCatalog}>{t("retry")}</button></p>}
+        {catalogState==="ready"&&!visibleRows.length&&<p>{t(cursor?"objectListPageEmpty":"objectListEmpty")}</p>}
+        {catalogState==="ready"&&cursor&&<><small>{t("objectLoadedCount")} {sidebarRows.length}</small> <button onClick={moreObjects} disabled={pending}>{t("objectMore")}</button></>}
         {currentMap&&<details><summary>{t("objectProposals")}</summary>
           <label>{t("objectAnnotations")} <input type="file" accept=".json,application/json" onChange={event=>setAnnotations(event.target.files?.[0])} disabled={pending}/></label>
           <button onClick={()=>importProposals(annotations)} disabled={pending}>{t("objectImport")}</button>
@@ -185,7 +237,7 @@ export function SpatialObjects(props:Readonly<ObjectProps&{lang:Language; prelim
           </div>}
           {selectedHit&&<p>{t("objectSelected")} · {selectedHit.layerId} · {selectedHit.cell?selectedHit.cell.join(", "):selectedHit.point.map(value=>value.toFixed(3)).join(", ")}</p>}
           {doc.frame.unit==="cell"&&<p>{t("objectGridNote")}</p>}
-        </>:<p>{mapFailed?t("mapReadFailed"):mapSummary?t("loading"):t("objectNoMap")}</p>}
+        </>:<p role={mapFailed?"alert":undefined}>{mapFailed?t("mapReadFailed"):mapSummary?t("loading"):t("objectNoMap")}{mapFailed&&<button disabled={pending} onClick={retryMap}>{t("retry")}</button>}</p>}
       </div>
       <aside className={styles.objectSidebar}>
         {selectedProposal?<><h3>{t("objectProposals")}</h3>
@@ -197,7 +249,7 @@ export function SpatialObjects(props:Readonly<ObjectProps&{lang:Language; prelim
           <button onClick={()=>setSelectedProposal(undefined)}>{t("objectCancel")}</button></>:
         <>
           <h3>{active?active.display_id:t("objectNew")}</h3>
-          {active?.state==="active"&&<ObjectMemory key={[active.object_id,active.revision,observations[0]?.decision_id].join("/")}
+          {active?.state==="active"&&<ObjectMemory key={[active.object_id,active.revision,detailReload,JSON.stringify(latestDecisions.map(row=>row.decision_id))].join("/")}
             id={active.object_id} t={t} request={props.request}/>}
           <fieldset disabled={pending||active?.state==="merged"} className={styles.objectForm}>
             <label>{t("objectName")} <input ref={nameInput} value={draft.display_name} maxLength={128} onChange={event=>edit({...draft,display_name:event.target.value})}/></label>
@@ -239,19 +291,18 @@ export function SpatialObjects(props:Readonly<ObjectProps&{lang:Language; prelim
             {lastObservation?<>
               {observationSource&&onCamera&&<button onClick={()=>{if(mayDiscard()){restoreDraft();onCamera(observationSource,lastObservation.evidence.frame_ref.device_id,active.object_id,mapRefValue);}}}>{t("objectViewCamera")}</button>}
               <button disabled={pending} onClick={()=>{if(window.confirm(t("objectRevoke")))revokeObservation(lastObservation);}}>{t("objectRevoke")}</button>
-              <button disabled={suggestionBusy} onClick={()=>void loadSuggestions()}>{t("objectSuggestions")}</button>
-              {suggestionError&&<p role="alert">{t("objectError")}</p>}
-              {suggestions.length>0&&<><p>{t("objectSuggestionsHelp")}</p><ul>{suggestions.map(item=><li key={item.object_id}>
-                <ObjectCardLink id={item.object_id}>{item.display_name}</ObjectCardLink> · {t(item.category==="compatible"?"objectCompatible":item.category==="conflict"?"objectIncompatible":"objectUnknown")}
-              </li>)}</ul>{suggestionCursor&&<button disabled={suggestionBusy} onClick={()=>void loadSuggestions(suggestionCursor)}>{t("objectMore")}</button>}</>}
-              </>:<p>{t("objectNone")}</p>}
+              {suggestionContext&&<ObjectSuggestionReview key={suggestionKey} observation={lastObservation} active={active} rows={rows} request={props.request} t={t}/>}
+              </>:observationState==="failed"?<p role="alert">{t("objectObservationsUnavailable")} <button disabled={pending} onClick={retryDetails}>{t("retry")}</button></p>
+                :<p>{t(observationState==="loading"?"loading":"objectNone")}</p>}
             {observations.length>0&&<details>
               <summary>{t("objectObservationHistory")}</summary>
+              {observations.length===100&&<small>{t("objectObservationHistoryLimit")}</small>}
               <ul className={styles.objectList}>{observations.map(row=>{
                 const context=row.room_context;
                 const room=row.observed_room;
                 return <li key={row.decision_id} style={{overflowWrap:"anywhere"}}>
                   {row.evidence.frame_ref.source_id} · #{row.evidence.frame_ref.sequence} · {new Date(row.created_ms).toLocaleString(lang)} · r{row.catalog_revision} · {t(row.association_status==="confirmed"?"objectConfirmed":"objectRevoked")}
+                  {row.is_current===false&&" · "+t("objectDecisionSuperseded")}
                   {room&&<div>{t("memoryObservedRoom")} {context?.name} ({room.building_id}/{room.level_id}/{room.room_id})</div>}
                   {context&&<details>
                     <summary>{t("observationMaps")} · r{context.snapshot.revision} ({context.snapshot.bindings.length})</summary>
@@ -265,9 +316,12 @@ export function SpatialObjects(props:Readonly<ObjectProps&{lang:Language; prelim
               })}</ul>
             </details>}
             <details><summary>{t("objectHistory")}</summary>
+              {historyState==="failed"&&<p role="alert">{t("objectHistoryUnavailable")} <button disabled={pending} onClick={retryDetails}>{t("retry")}</button></p>}
+              {historyState==="loading"&&<p role="status">{t("loading")}</p>}
               <label>{t("objectReason")} <input value={reason} maxLength={512} onChange={event=>setReason(event.target.value)}/></label>
               <ol className={styles.objectList}>{history.map(event=><li key={event.revision}>
                 <span>#{event.revision} · {event.action} · {event.object.display_name}</span>
+                <small>{new Date(event.created_ms).toLocaleString(lang)}{event.reason&&" · "+event.reason}</small>
                 {event.object.current_placement&&<button onClick={()=>setHistoryMarker(event.object.current_placement)}>{t("objectMarker")}</button>}
                 <button disabled={pending||dirty||!reason.trim()||event.revision===active.revision} onClick={()=>recordAction("/revert",{target_revision:event.revision},reason)}>{t("objectRevert")}</button>
               </li>)}</ol>

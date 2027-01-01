@@ -16,9 +16,8 @@ from typing import Annotated, Literal
 from pydantic import Field, model_validator
 
 from .room_map_bindings import BindingSnapshot, RoomRef
-from .spatial_map import Label
 from .sources import Contract, Id, Millis, NativeSourceFrame
-from .spatial_map import Digest, Identifier
+from .spatial_map import Digest, Identifier, Label
 
 MAX_FRAMES = 256
 MAX_STREAMS = 24
@@ -252,6 +251,11 @@ class ObservationStore:
 
     def read_evidence(self, observation_id):
         """Read a saved immutable observation without initializing a store."""
+        record = self.read_review_record(observation_id)
+        return record[0] if record is not None else None
+
+    def read_review_record(self, observation_id):
+        """Evidence and latest decision from one read-only SQLite snapshot."""
         if not self.path.exists():
             return None
         with closing(
@@ -259,6 +263,7 @@ class ObservationStore:
                 self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2
             )
         ) as db:
+            db.row_factory = sqlite3.Row
             db.execute("BEGIN")
             if not self._observation_tables(db):
                 return None
@@ -271,11 +276,22 @@ class ObservationStore:
             evidence = json.loads(row[0])
             if not isinstance(evidence, dict) or _identity(evidence) != observation_id:
                 raise sqlite3.DatabaseError("corrupt observation")
-            return evidence
+            decision = db.execute(
+                """SELECT decision_id, object_id, catalog_revision, association_status
+                   FROM decision WHERE observation_id=? ORDER BY serial DESC LIMIT 1""",
+                (observation_id,),
+            ).fetchone()
+            return evidence, dict(decision) if decision is not None else None
 
-    def last_confirmed(self, object_ids: list[str]) -> dict[str, dict]:
+    def last_confirmed(
+        self, object_ids: list[str], *, require_available: bool = False
+    ) -> dict[str, dict]:
         """One still valid decision per object, even after revoke/reassignment."""
-        if not object_ids or not self.path.exists():
+        if not object_ids:
+            return {}
+        if not self.path.exists():
+            if require_available:
+                raise FileNotFoundError("observation_store_missing")
             return {}
         if len(object_ids) > 100:
             raise ObservationError("invalid_batch")
@@ -289,6 +305,8 @@ class ObservationStore:
             # one snapshot, including when a confirmation is revoked concurrently.
             db.execute("BEGIN")
             if not self._observation_tables(db):
+                if require_available:
+                    raise sqlite3.DatabaseError("observation_store_unavailable")
                 return {}
             slots = ",".join("?" for _ in object_ids)
             rows = db.execute(
@@ -383,7 +401,7 @@ class ObservationStore:
             """,
             object_ids,
         )
-        result = {}
+        result: dict[str, list[tuple[str, float, tuple[str, str, str]]]] = {}
         for row in rows:
             result.setdefault(row["object_id"], []).append(
                 (
@@ -433,7 +451,11 @@ class ObservationStore:
             rows = db.execute(
                 f"""
                 SELECT d.decision_id,d.observation_id,d.object_id,d.catalog_revision,d.association_status,
-                       d.created_ms,o.evidence,{room_column},{context_column}
+                       d.created_ms,o.evidence,{room_column},{context_column},
+                       NOT EXISTS (
+                           SELECT 1 FROM decision later
+                           WHERE later.observation_id=d.observation_id AND later.serial>d.serial
+                       ) AS is_current
                 FROM decision d JOIN observation o USING(observation_id)
                 {context_join}
                 {room_join}
@@ -444,7 +466,17 @@ class ObservationStore:
             result = []
             for row in rows:
                 entry = self._with_room(row)
-                entry["evidence"] = json.loads(row["evidence"])
+                try:
+                    evidence = json.loads(row["evidence"])
+                except json.JSONDecodeError as exc:
+                    raise sqlite3.DatabaseError("corrupt observation") from exc
+                if (
+                    not isinstance(evidence, dict)
+                    or _identity(evidence) != row["observation_id"]
+                ):
+                    raise sqlite3.DatabaseError("corrupt observation")
+                entry["evidence"] = evidence
+                entry["is_current"] = bool(row["is_current"])
                 context = entry.pop("context")
                 if context:
                     entry["room_context"] = RoomContext.model_validate_json(
@@ -592,7 +624,9 @@ class ObservationBuffer:
                     identity = (state["instance_id"], track_id)
                     token = (
                         previous.tokens.get(identity)
-                        if contiguous and state["reason"] == "tracker_match"
+                        if previous is not None
+                        and contiguous
+                        and state["reason"] == "tracker_match"
                         else None
                     )
                     tokens[identity] = token or token_hex(16)

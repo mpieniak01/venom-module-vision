@@ -813,6 +813,31 @@
 .scanPane input, .scanPane select {
   max-width: 100%;
 }
+.worldSection {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.worldSection h3 { margin: 0; }
+.worldSection label { display: grid; gap: 4px; min-width: 0; }
+.worldSection select { width: 100%; }
+.worldGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 10px;
+}
+.worldGrid > article { min-width: 0; align-content: start; }
+.worldReference { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.worldReference small { color: var(--text); }
+.worldDetails { display: grid; gap: 8px; margin: 0; }
+.worldDetails > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+.worldDetails dt { color: var(--text); font-size: 13px; }
+.worldDetails dd { margin: 0; }
+.worldSupport { display: block; width: min(100%, 360px); max-height: 220px; border: 1px solid var(--line); border-radius: 6px; }
+.worldSamples { margin: 6px 0 0; padding-inline-start: 20px; }
 .scanPane input:not([type="checkbox"]):not([type="file"]) {
   border: 1px solid var(--line);
   border-radius: 8px;

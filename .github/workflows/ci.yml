@@ -48,3 +48,5 @@ jobs:
         working-directory: host/modules/venom-module-vision
       - run: node tests/web/timeline.cjs
         working-directory: host/modules/venom-module-vision
+      - run: node tests/web/object-catalog.cjs
+        working-directory: host/modules/venom-module-vision

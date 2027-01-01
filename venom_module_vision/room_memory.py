@@ -1,7 +1,10 @@
 """Private room memory. Catalogue assignment never establishes camera location."""
 
 import re
+import sqlite3
+from contextlib import closing
 from functools import cached_property
+from itertools import islice
 
 from .object_catalog import ObjectError
 from .object_contracts import ObjectRecord
@@ -17,6 +20,44 @@ def _matches(item: ObjectRecord, name: str | None) -> bool:
         re.search(r"(?<!\w)" + re.escape(phrase) + r"(?!\w)", label.casefold())
         for label in (item.display_name, *item.aliases)
     )
+
+
+class ObservationReader:
+    """Share read-only history availability between catalogue, world and chat views."""
+
+    def __init__(self, store, issues, *, strict=False):
+        self.store = store
+        self.issues = issues
+        self.strict = strict
+        self.available = False
+        try:
+            if not store.path.exists():
+                issues.append("observation_store_missing")
+                return
+            with closing(
+                sqlite3.connect(
+                    store.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2
+                )
+            ) as db:
+                self.available = bool(store._observation_tables(db))
+            if not self.available:
+                issues.append("observation_store_unavailable")
+        except (OSError, sqlite3.Error):
+            if strict:
+                raise
+            issues.append("observation_store_unavailable")
+
+    def last_confirmed(self, object_ids):
+        if not self.available:
+            return {}
+        try:
+            return self.store.last_confirmed(object_ids, require_available=True)
+        except (ValueError, OSError, sqlite3.Error, KeyError, TypeError):
+            if self.strict:
+                raise
+            self.available = False
+            self.issues.append("observation_store_unavailable")
+            return {}
 
 
 class RoomMemory:
@@ -94,13 +135,18 @@ class RoomMemory:
         observed_key = (
             RoomRef.model_validate(observed_room).key() if observed_room else None
         )
-        last_seen_room = self.rooms.get(observed_key)
+        last_seen_room = (
+            self.rooms.get(observed_key) if observed_key is not None else None
+        )
         conflict = bool(decision and decision.get("room_conflict"))
         status = "conflict" if conflict else self._status(item, decision, recent)
         room_candidates = decision.get("room_candidates", []) if decision else []
         return {
             "memory_version": 2,
             "basis": "operator_observation" if decision else "catalog",
+            "observation_history_status": "available"
+            if self.store.available
+            else "unavailable",
             "confirmed_at": decision["created_ms"] if decision else None,
             "observed_at": None,
             "captured_ms": decision["captured_ms"] if decision else None,
@@ -164,9 +210,8 @@ class RoomMemory:
                 return
         raise ObjectError("object_search_too_large")
 
-    def read(self, *, name=None, room=None, object_id=None):
+    def iter_rows(self, *, name=None, room=None, object_id=None):
         scope = self._room(room)
-        result = []
         recent = None
         for page in self._pages(object_id):
             items = [item for item in page if _matches(item, name)]
@@ -187,21 +232,32 @@ class RoomMemory:
                         or self._scope(item) == scope
                         or scope in candidates
                     ):
-                        result.append(row)
-        return result
+                        yield item, row
+
+    def read(self, *, name=None, room=None, object_id=None, limit=None):
+        rows = self.iter_rows(name=name, room=room, object_id=object_id)
+        return [row for _, row in islice(rows, limit)]
 
 
 def read_memory(
-    *, name: str | None = None, room: str | None = None, object_id: str | None = None
+    *,
+    name: str | None = None,
+    room: str | None = None,
+    object_id: str | None = None,
+    limit: int | None = None,
+    allow_partial_history: bool = False,
 ) -> list[dict]:
     from .api import locations, objects, observations
 
     catalog = objects._object_catalog()
     try:
         directory = locations.read_locations(locations._path(), catalog.maps)
-        return RoomMemory(
-            catalog, directory, observations._store(), observations.buffer
-        ).read(name=name, room=room, object_id=object_id)
+        reader = ObservationReader(
+            observations._store(), [], strict=not allow_partial_history
+        )
+        return RoomMemory(catalog, directory, reader, observations.buffer).read(
+            name=name, room=room, object_id=object_id, limit=limit
+        )
     except ObjectError:
         raise
     except ValueError as exc:

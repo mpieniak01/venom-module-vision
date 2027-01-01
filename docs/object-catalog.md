@@ -84,6 +84,8 @@ records in the accepted snapshot. This is a portable object-catalogue
 snapshot, not a byte-for-byte operational database backup. Observation and
 decision databases, mutation idempotency keys, image data and source map
 geometry are excluded. Existing local mutation retry history is preserved.
+Import validates the history transitions, reciprocal merge and split events,
+revert targets, and placement provenance as well as the snapshot digest.
 For a full backup use the SQLite backup interface for the catalogue and
 observation databases plus the referenced map catalogue.
 
@@ -93,11 +95,49 @@ references may describe a household.
 ## Context and field qualification
 
 The filtered operator list/detail provide bounded read access with names,
-categories, rooms, status, placement and map reference. The Vision module
-currently exposes a router, with no assistant-side catalogue tool registered.
-A future integration with assistant context should be explicitly scoped in
-Core and covered by its access policy, without copying private catalogue
-contents into generic conversation memory.
+categories, rooms, status, placement and map reference. The operator memory
+endpoint at `/{object_id}/memory` includes the latest valid manual confirmation
+and its provenance. `/api/vision/v1/perception/world-context` combines the
+stored map, room, calibration and object evidence with explicit availability
+and qualification. A manual placement and an image-plane observation carry
+independent evidence. A confirmation remains historical after a camera stops
+or the volatile tracking state is lost. Revoking the last valid confirmation
+leaves the catalogue record and its revision history available. The
+observation history status distinguishes unavailable history from an available
+history without any valid confirmation. Every history decision retains its event
+status and includes the Boolean field `is_current`, evaluated against the latest
+decision for its observation across the whole catalogue. A historical
+confirmation superseded by revocation or reassignment remains visible with
+`is_current: false`. Only a current confirmed decision is eligible for
+observation suggestions or revocation.
+
+The host's private Vision conversation provider handles operator-authorized
+Direct questions. Catalogue and spatial replies come from the same stored
+records as the operator API and preserve unknown or conflicting information.
+The host treats this provider's replies as private; ordinary runtime prompting
+and conversation memory do not receive the catalogue data. The provider does
+not open a camera, VR session or device connection for a question.
+
+### Offline operator workflow
+
+1. Open Vision → Environment maps and select an existing map revision or use
+   the catalogue without a map. A pending map can support manual local edits.
+2. Create and name an object, optionally supply a local placement, then save.
+   Review its history and use a revision-checked revert if a correction is needed.
+3. If an actual camera frame is available, explicitly link the current frame to
+   the existing object and inspect its observation history. A stale frame must
+   be rejected; an unavailable camera leaves the catalogue usable.
+4. Review the object's memory and, from an operator-authorized Direct chat,
+   ask Vision for the same object. Treat the last manual confirmation as a
+   historical observation when the current location is unknown.
+5. Export the catalogue and store the file privately. For restore, import the
+   exact referenced map revisions before the snapshot. Check the returned
+   record counts and compare the restored revision history. Reimport of the
+   same unchanged snapshot is idempotent. Local edits that conflict with an
+   older snapshot require operator review; the import cannot overwrite them.
+6. For recovery of manual confirmations, also back up and restore the separate
+   observation database. The portable catalogue snapshot alone restores the
+   catalogue and its history, without manufacturing observation decisions.
 
 The catalogue and offline fixtures can be evaluated without any device
 activation. Cross-session registration, physically qualified depth/pose,

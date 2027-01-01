@@ -138,6 +138,57 @@ def _add(
     return capture["id"], image
 
 
+def test_perception_projects_only_the_committed_image(tmp_path, monkeypatch):
+    from venom_module_vision.api import maps, missions, routes
+
+    store = RoomCalibrationStore(tmp_path)
+    session = _start(store)
+    first, _ = _add(store, session, 1, "fit")
+    _add(store, session, 2, "check", shift=10)
+    store.solve(session, validate=True)
+    profile = store.get_profile(store.commit(session)["profile_id"])
+    row = next(item for item in profile["results"] if item["capture_id"] == first)
+    body = {
+        "profile_id": profile["id"],
+        "revision": profile["revision"],
+        "capture_id": first,
+        "source_id": row["source_id"],
+        "image_sha256": row["image_sha256"],
+        "width": row["width"],
+        "height": row["height"],
+        "plane_id": row["plane_id"],
+        "cabinet_region": row.get("cabinet_region"),
+        "pixels": [[100.0, 120.0]],
+    }
+    monkeypatch.setattr(missions, "_calibration_store", lambda: store)
+    monkeypatch.setattr(maps, "_require_access", lambda request: None)
+    app = FastAPI()
+    app.include_router(routes.router)
+    client = TestClient(app, base_url="http://localhost")
+    path = "/api/vision/v1/perception/calibrated-plane"
+    response = client.post(path, json=body)
+    assert (
+        response.status_code == 200 and response.headers["cache-control"] == "no-store"
+    )
+    data = response.json()
+    assert data["points"][0]["plane_xy_m"] == pytest.approx([0.2, 0.3])
+    assert data["position_error_bound_m"] is None
+    assert not data["map_position_available"]
+    state = (tmp_path / "state.json").read_bytes()
+    assert client.post(path, json={**body, "image_sha256": "a" * 64}).status_code == 422
+    assert client.post(path, json={**body, "revision": 2}).status_code == 422
+    assert client.post(path, json={**body, "pixels": [[0.0, 0.0]]}).status_code == 422
+    assert client.post(path, json={**body, "profile_id": "missing"}).status_code == 404
+    token = "Bearer smx2_" + "a" * 43
+    assert (
+        client.post(path, json=body, headers={"Authorization": token}).status_code
+        == 403
+    )
+    assert (tmp_path / "state.json").read_bytes() == state
+    store._image_path(row["image_sha256"]).write_bytes(b"corrupt")
+    assert client.post(path, json=body).status_code == 503
+
+
 def test_geometry_uses_independent_controls_and_cabinet_confirmation():
     geometry = build_geometry(FLOOR)
     assert geometry["planes"]["floor"]["status"] == "measured"

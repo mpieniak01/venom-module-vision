@@ -137,11 +137,49 @@ def test_exact_frame_continuity_rename_revoke(tmp_path):
     assert revoked["association_status"] == "revoked"
     history = store.history(OBJ, 50)
     assert [row["association_status"] for row in history] == ["revoked", "confirmed"]
+    assert [row["is_current"] for row in history] == [True, False]
     assert history[1]["evidence"]["frame_ref"] == ref
     assert RGB not in str(history)
     clock[0] = 100
     with pytest.raises(ObservationError, match="observation_frame_unavailable"):
         buffer.link(link(first, track_id=1), store, catalog)
+
+
+def test_history_reassignment_and_evidence_integrity(tmp_path):
+    store = ObservationStore(tmp_path / "observations.sqlite3")
+    buffer = ObservationBuffer()
+    catalog = Catalog()
+    sample = packet(1)
+    result = frame(sample)
+    buffer.receive(sample, result, "epoch", lambda: catalog)
+    decision = buffer.link(link(result, track_id=1), store, catalog)
+    evidence = store.history(OBJ, 50)[0]["evidence"]
+    store.revoke(decision["observation_id"], decision["decision_id"])
+    other_id = "b" * 32
+    reassigned = store.associate(evidence, other_id, 1)
+    before = store.path.read_bytes()
+    modified = store.path.stat().st_mtime_ns
+
+    history = store.history(OBJ, 50)
+    assert [row["association_status"] for row in history] == ["revoked", "confirmed"]
+    assert [row["is_current"] for row in history] == [False, False]
+    assert all(row["object_id"] == OBJ for row in history)
+    other_history = store.history(other_id, 50)
+    assert other_history[0]["is_current"] is True
+    assert other_history[0]["decision_id"] == reassigned["decision_id"]
+    assert store.last_confirmed([OBJ]) == {}
+    assert (
+        store.last_confirmed([other_id])[other_id]["decision_id"]
+        == reassigned["decision_id"]
+    )
+    assert store.path.read_bytes() == before
+    assert store.path.stat().st_mtime_ns == modified
+
+    for corrupted in ("{}", "invalid-json"):
+        with closing(sqlite3.connect(store.path)) as db, db:
+            db.execute("UPDATE observation SET evidence=?", (corrupted,))
+        with pytest.raises(sqlite3.DatabaseError, match="corrupt observation"):
+            store.history(OBJ, 50)
 
 
 def test_history_empty_and_legacy_store_do_not_write(tmp_path):
