@@ -116,10 +116,15 @@ def load_references(manifest_path, archive_root):
         manifest["template_id"]
     ):
         raise ValueError("reference_manifest_invalid")
+    records = manifest.get("references")
+    if not isinstance(records, list):
+        raise ValueError("reference_manifest_invalid")
+    if len(records) > 60:
+        raise ValueError("reference_capacity")
     installed = []
     images = {}
     seen = set()
-    for reference in manifest["references"]:
+    for reference in records:
         _validate_reference(reference)
         if reference["id"] in seen:
             raise ValueError("duplicate_reference_id")
@@ -228,6 +233,12 @@ def _annotate(reference, content):
 
 
 def install(manifest_path, archive_root, output, annotated_output=None):
+    if (
+        output is not None
+        and annotated_output is not None
+        and output.resolve() == annotated_output.resolve()
+    ):
+        raise ValueError("reference_output_overlap")
     manifest, images = load_references(manifest_path, archive_root)
     report = review_references(manifest)
     if output is not None:

@@ -83,3 +83,31 @@ def test_import_rejects_mislabeled_source(tmp_path):
     manifest.write_text(json.dumps(source))
     with pytest.raises(ValueError, match="archive_source_mismatch"):
         load_references(manifest, archive)
+
+
+def test_import_rejects_excess_references_before_replacing_manifest(tmp_path):
+    archive, manifest, _, source = _reference(tmp_path)
+    output = tmp_path / "output"
+    install(manifest, archive, output)
+    before = {path.name: path.read_bytes() for path in output.iterdir()}
+    source["references"] *= 61
+    manifest.write_text(json.dumps(source))
+    with pytest.raises(ValueError, match="reference_capacity"):
+        install(manifest, archive, output)
+    assert {path.name: path.read_bytes() for path in output.iterdir()} == before
+
+
+def test_import_rejects_overlapping_output_directories(tmp_path):
+    archive, manifest, _, _ = _reference(tmp_path)
+    output = tmp_path / "output"
+    with pytest.raises(ValueError, match="reference_output_overlap"):
+        install(manifest, archive, output, output / ".." / "output")
+    assert not output.exists()
+
+
+def test_import_rejects_invalid_reference_collection(tmp_path):
+    archive, manifest, _, source = _reference(tmp_path)
+    source["references"] = {}
+    manifest.write_text(json.dumps(source))
+    with pytest.raises(ValueError, match="reference_manifest_invalid"):
+        load_references(manifest, archive)

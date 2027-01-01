@@ -196,8 +196,9 @@ def registration_inputs(unit="cell"):
     factor = 5 if unit == "cell" else 100
 
     def point(name):
+        x, y = POINTS[name]
         return MapPoint(
-            point_id=name, xy=tuple(value / factor for value in POINTS[name])
+            point_id=name, xy=(x / factor, (80 - y if unit == "m" else y) / factor)
         )
 
     request = CalibrationMapRegistration(
@@ -220,6 +221,19 @@ def test_map_registration_retains_qualification_gates(profile, unit, status):
     result = map_registration(profile, request, bindings, catalog)
     assert result["status"] == status
     assert result["check"]["max_m"] == pytest.approx(0, abs=1e-8)
+    assert result["source_axis_transform"] == [[1, 0], [0, -1 if unit == "m" else 1]]
+    for point in request.fit + request.check:
+        mapped = [
+            sum(coefficient * value for coefficient, value in zip(row, point.xy))
+            + translation
+            for row, translation in zip(
+                result["source_to_target_linear"], result["translation_m"]
+            )
+        ]
+        assert mapped == pytest.approx(
+            [value / 100 for value in POINTS[point.point_id]]
+        )
+
     assert not result["map_qualification"]
     assert not result["fusion_allowed"]
     assert not result["traversability_confirmed"]
@@ -267,3 +281,21 @@ def test_read_api_is_revision_bound(profile, monkeypatch):
         )
         assert wrong.status_code == 422
         assert wrong.json()["detail"] == "calibration_revision_changed"
+
+
+def test_quest_registration_rejects_unexpected_reflected_controls(profile):
+    request, bindings, catalog = registration_inputs("m")
+
+    def reflect(items):
+        return [
+            point.model_copy(update={"xy": (point.xy[0], -point.xy[1])})
+            for point in items
+        ]
+
+    reflected = request.model_copy(
+        update={"fit": reflect(request.fit), "check": reflect(request.check)}
+    )
+    result = map_registration(profile, reflected, bindings, catalog)
+    assert result["status"] == "invalid"
+    assert result["reason"] == "reflection_detected"
+    assert result["source_to_target_linear"] is None

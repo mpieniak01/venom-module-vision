@@ -72,7 +72,7 @@ async function run() {
       if (path.endsWith("/captures")) {
         assert.equal(body.role, "fit");
         if (body.source_id === "xiaomi") {
-          assert.equal(body.frame_ref, undefined);
+          assert.deepEqual(body.frame_ref, frame_ref);
           assert.equal(body.native_resolution, true);
           assert.equal(body.xiaomi_view.orientation_confirmed, true);
         } else {
@@ -145,7 +145,13 @@ async function run() {
     assert.equal(session, undefined);
     await page.getByRole("button", { name:"Nowa sesja" }).click();
     await page.getByRole("checkbox", { name:/Potwierdzam, że kamera Xiaomi/ }).check();
+    await page.evaluate(ref => window.frames.current.push({source_id:"xiaomi", origin:"upload", session_id:"other-stream", images:{rgb:window.frames.current[0].images.rgb}, frame_ref:{...ref, device_id:"other-cam", session_id:"other-stream"}}), frame_ref);
+    const xiaomiChoice = page.getByRole("combobox", { name:"Urządzenie Xiaomi" });
+    await xiaomiChoice.waitFor();
+    assert.equal(await page.getByRole("button", { name:"Wykonaj ujęcie" }).isEnabled(), false);
+    await xiaomiChoice.selectOption("cam");
     await page.getByRole("button", { name:"Wykonaj ujęcie" }).click();
+    await page.evaluate(() => { window.frames.current = window.frames.current.filter(frame => frame.frame_ref?.device_id !== "other-cam"); });
     page.once("dialog", dialog => dialog.accept());
     await page.getByRole("button", { name:"Usuń ujęcie" }).click();
     await page.getByRole("heading", { name:"Ujęcia w sesji · 0" }).waitFor();
@@ -193,6 +199,19 @@ async function run() {
     assert.equal(await editor.locator("svg [data-point=P]").count(), 1);
     assert.equal(await editor.locator("svg [data-direction]").count(), 1);
     let bounds = await svg.boundingBox();
+    // Keyboard placement changes a saved corner locally. Navigation and calculation stay blocked until discarded.
+    await editor.getByRole("button", { name:/^A narożnik/ }).click();
+    await svg.focus();
+    await svg.press("ArrowRight");
+    await svg.press("Enter");
+    await editor.getByText("Niezapisane zmiany", { exact:true }).waitFor();
+    assert.equal(await page.getByRole("button", { name:"Oblicz i sprawdź kalibrację" }).isEnabled(), false);
+    assert.equal(await page.getByRole("button", { name:"Wynik i zapis" }).isEnabled(), false);
+    assert.equal(await page.getByRole("button", { name:"Lista sesji" }).isEnabled(), false);
+    await editor.getByRole("button", { name:"Odrzuć niezapisane zmiany" }).click();
+    await editor.getByText("Zapisane", { exact:true }).waitFor();
+    await svg.waitFor();
+    bounds = await svg.boundingBox();
     await editor.getByRole("button", { name:/E kontrola/ }).click();
     await svg.click({ position:{ x:bounds.width * .2, y:bounds.height * .2 } });
     await editor.getByRole("button", { name:"Pomiń punkty kontroli" }).click();
@@ -252,8 +271,9 @@ async function run() {
     assert.equal(session.captures[1].station_id, "r1");
     assert.equal(session.stations[0].cabinet_distance_cm, null);
     await editor.getByRole("button", { name:"Potwierdź i zapisz punkty" }).click();
-    await station.getByLabel("Odległość od P do frontu szafki (cm)").fill("152");
+    await station.getByLabel("Odległość od P do frontu szafki (cm)").fill("152,5");
     await station.getByRole("button", { name:"Zapisz poprawki ustawienia" }).click();
+    await station.getByRole("button", { name:"Zrób zdjęcie referencyjne" }).and(station.locator("button:enabled")).waitFor();
     await page.getByRole("textbox", { name:"Szerokość szuflad CA–CB cm" }).fill("120");
     await page.getByRole("textbox", { name:"Wysokość CA–CD cm" }).fill("70");
     await page.getByRole("button", { name:"Zapisz wymiary" }).click();
@@ -279,8 +299,7 @@ async function run() {
     await station.getByLabel("Odległość od P do frontu szafki (cm)").fill("152");
     await station.getByRole("button", { name:"Zapisz poprawki ustawienia" }).click();
     await page.getByRole("textbox", { name:/Szerokość prawych drzwiczek CA–CB/ }).fill("42,5");
-    await page.getByRole("button", { name:"Zapisz wymiary" }).click();
-    await page.getByRole("button", { name:"Oblicz i sprawdź kalibrację" }).click();
+    await page.getByRole("button", { name:"Wynik i zapis" }).click();
     await page.getByText(/Ustawienie kompletne/).first().waitFor();
     await page.getByRole("button", { name:"Zapisz profil i dowody" }).click();
     await page.getByText("Profil zapisany.").waitFor();
@@ -292,7 +311,7 @@ async function run() {
     assert.deepEqual(session.measurements, { AB:125.5, AD:100, EG:80, cabinet_width:120, cabinet_height:70, cabinet_door_width:42.5 });
     await page.getByText("42,5 cm", { exact:true }).waitFor();
     assert.equal(session.captures[0].tape.length_cm, 50);
-    assert.equal(session.stations[0].cabinet_distance_cm, 152);
+    assert.equal(session.stations[0].cabinet_distance_cm, 152.5);
     assert.equal(calls.filter(item => item.path.endsWith("/captures")).length, 4);
     assert.equal(calls.filter(item => item.path.includes("/templates/") && item.path.includes("/references/")).length, 0);
     assert.equal(await page.getByRole("button", { name:"Usuń szkic" }).count(), 0);

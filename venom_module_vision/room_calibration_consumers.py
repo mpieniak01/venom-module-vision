@@ -232,11 +232,15 @@ def map_registration(
     ):
         raise ValueError("calibration_map_control_roles")
 
+    # The rug coordinates increase toward the camera. Quest's X, -Z
+    # coordinates increase forward; convert to X, Z before the SE2 fit.
+    axis_sign = -1 if request.source_axes == "quest_x_minus_z" else 1
+
     def controls(items):
         return tuple(
             Control(
                 point_id=item.point_id,
-                source_xy=item.xy,
+                source_xy=(item.xy[0], axis_sign * item.xy[1]),
                 target_xy=tuple(value / 100 for value in points[item.point_id]),
             )
             for item in items
@@ -280,8 +284,23 @@ def map_registration(
             max_check_error_m=limit,
         )
     )
+    # Preserve the proper rotation in the solver's converted basis and
+    # expose the complete linear map from the original source coordinates.
+    linear = (
+        [
+            [
+                registration.scale * row[0],
+                registration.scale * axis_sign * row[1],
+            ]
+            for row in registration.rotation
+        ]
+        if registration.rotation is not None and registration.scale is not None
+        else None
+    )
     return {
         **registration.model_dump(mode="json"),
+        "source_axis_transform": [[1, 0], [0, axis_sign]],
+        "source_to_target_linear": linear,
         "room": request.room.model_dump(),
         "binding_revision": snapshot.revision,
         "profile_id": profile["id"],

@@ -1544,8 +1544,27 @@ class RoomCalibrationStore:
         self.path = Path(path).resolve()
         self.references = References(self.path / "references")
 
+    @staticmethod
+    def _retained_digests(state):
+        return {
+            capture["image_sha256"]
+            for session in state["sessions"].values()
+            for capture in session["captures"]
+        } | {
+            result["image_sha256"]
+            for profile in state["profiles"].values()
+            for result in profile["results"]
+        }
+
+    def _remove_unretained(self, digests, retained):
+        for digest in digests - retained:
+            try:
+                self._image_path(digest).unlink(missing_ok=True)
+            except OSError:
+                continue
+
     @contextmanager
-    def _locked(self, *, write=False, removed_digests=None):
+    def _locked(self, *, write=False, removed_digests=None, added_digests=None):
         if not write and not self.path.exists():
             yield {"schema_version": 1, "sessions": {}, "profiles": {}}
             return
@@ -1571,34 +1590,32 @@ class RoomCalibrationStore:
                 for collection in ("sessions", "profiles"):
                     for record in state[collection].values():
                         record.setdefault("stations", [])
-                yield state
-                if write:
-                    data = json.dumps(
-                        state,
-                        ensure_ascii=False,
-                        allow_nan=False,
-                        separators=(",", ":"),
-                    ).encode()
-                    if len(data) > MAX_STATE_BYTES:
-                        raise CalibrationError("calibration_storage_limit")
-                    _write(self.path / "state.json", data, replace=True)
-                    if removed_digests:
-                        retained = {
-                            capture["image_sha256"]
-                            for session in state["sessions"].values()
-                            for capture in session["captures"]
-                        }
-                        retained.update(
-                            result["image_sha256"]
-                            for profile in state["profiles"].values()
-                            for result in profile["results"]
-                        )
-                        for digest in removed_digests - retained:
-                            try:
-                                self._image_path(digest).unlink(missing_ok=True)
-                            except OSError:
-                                # The state is already committed; an orphaned file is harmless.
-                                continue
+                original_digests = (
+                    self._retained_digests(state)
+                    if added_digests is not None
+                    else set()
+                )
+                committed = False
+                try:
+                    yield state
+                    if write:
+                        data = json.dumps(
+                            state,
+                            ensure_ascii=False,
+                            allow_nan=False,
+                            separators=(",", ":"),
+                        ).encode()
+                        if len(data) > MAX_STATE_BYTES:
+                            raise CalibrationError("calibration_storage_limit")
+                        _write(self.path / "state.json", data, replace=True)
+                        committed = True
+                        if removed_digests:
+                            self._remove_unretained(
+                                removed_digests, self._retained_digests(state)
+                            )
+                finally:
+                    if not committed and added_digests:
+                        self._remove_unretained(added_digests, original_digests)
             finally:
                 flock(lock, LOCK_UN)
 
@@ -1886,7 +1903,7 @@ class RoomCalibrationStore:
         if path.exists():
             if sha256(_read_bounded(path, MAX_IMAGE_BYTES)).hexdigest() != digest:
                 raise CalibrationError("capture_digest_mismatch")
-            return
+            return False
         used = (
             sum(p.stat().st_size for p in path.parent.iterdir() if p.is_file())
             if path.parent.exists()
@@ -1895,6 +1912,7 @@ class RoomCalibrationStore:
         if used + len(raw) > 512 * 1024 * 1024:
             raise CalibrationError("calibration_image_capacity")
         _write(path, raw, replace=False)
+        return True
 
     def add_capture(self, session_id, request, info, image):
         if (
@@ -1928,7 +1946,8 @@ class RoomCalibrationStore:
         }
         points, reference_id = self.references.propose(capture, image)
         capture.update(points=points, reference_id=reference_id)
-        with self._locked(write=True) as state:
+        added_digests = set()
+        with self._locked(write=True, added_digests=added_digests) as state:
             session = self._session(state, session_id, editable=True)
             if request.station_id is not None:
                 station = self._station(session, request.station_id)
@@ -1961,7 +1980,8 @@ class RoomCalibrationStore:
                 for row in session["captures"]
             ):
                 raise CalibrationError("duplicate_capture")
-            self._store_image(digest, raw)
+            if self._store_image(digest, raw):
+                added_digests.add(digest)
             session["captures"].append(capture)
             self._edited(session)
             return deepcopy(session)

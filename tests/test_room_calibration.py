@@ -10,6 +10,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from venom_module_vision import room_calibration as calibration
 from venom_module_vision.api import room_calibration as api
 from venom_module_vision.frames import encoded
 from venom_module_vision.room_calibration import (
@@ -1160,3 +1161,22 @@ def test_optional_tape_on_single_capture_and_rectangle_cabinet(tmp_path):
     )
     bad = store.solve(sid, validate=True)["results"][-1]
     assert bad["status"] == "invalid" and bad["reason"] == "tape_outside_fit_surface"
+
+
+def test_failed_capture_state_write_removes_only_new_image(tmp_path, monkeypatch):
+    store = RoomCalibrationStore(tmp_path)
+    session_id = _start(store)
+    other_id = store.begin(Begin(room_id="other", template_id=TEMPLATE_ID))["id"]
+    request = CaptureRequest(source_id="rider", plane_id="floor", role="fit")
+    existing_info, existing_image = _evidence(1)
+    store.add_capture(other_id, request, existing_info, existing_image)
+    previous = (tmp_path / "state.json").read_bytes()
+    monkeypatch.setattr(calibration, "MAX_STATE_BYTES", len(previous))
+    info, image = _evidence(2)
+    with pytest.raises(CalibrationError, match="calibration_storage_limit"):
+        store.add_capture(session_id, request, info, image)
+    assert not (tmp_path / "images" / info["frame_ref"]["sha256"]).exists()
+    with pytest.raises(CalibrationError, match="calibration_storage_limit"):
+        store.add_capture(session_id, request, existing_info, existing_image)
+    assert (tmp_path / "images" / existing_info["frame_ref"]["sha256"]).exists()
+    assert (tmp_path / "state.json").read_bytes() == previous

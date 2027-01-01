@@ -200,6 +200,33 @@ def test_native_snapshot_preserves_size_identity_and_proposed_points(
     request = CaptureRequest(
         source_id="xiaomi", plane_id="floor", role="fit", native_resolution=True
     )
+    if not fallback:
+        other = SimpleNamespace(
+            device_type="camera",
+            entity_id="switch.other",
+            camera_analysis=device.camera_analysis,
+        )
+        provider.load_device_config = lambda: SimpleNamespace(devices=[device, other])
+        with pytest.raises(CalibrationError, match="native_xiaomi_device_ambiguous"):
+            asyncio.run(xiaomi.capture_xiaomi_native(request))
+        request = CaptureRequest(
+            source_id="xiaomi",
+            plane_id="floor",
+            role="fit",
+            native_resolution=True,
+            frame_ref={
+                "source_id": "xiaomi",
+                "device_id": xiaomi.private_camera_id(device.entity_id),
+                "session_id": "preview",
+                "epoch": "preview",
+                "sequence": 1,
+                "captured_ms": 100.0,
+                "sha256": "a" * 64,
+                "width": 640,
+                "height": 480,
+                "modality": "rgb",
+            },
+        )
     info, image = asyncio.run(xiaomi.capture_xiaomi_native(request))
     assert commands[0] == (
         "/configured/adapter",
