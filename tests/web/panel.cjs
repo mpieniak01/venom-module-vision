@@ -301,7 +301,11 @@ async function run() {
         if (path === "/objects/test-laptop/memory") return route.fulfill({json:{
           memory_version:2, object_id:"test-laptop",name:"Laptop służbowy",assigned_room:"Salon",last_seen_room:"Salon",
           updated_at:123,confirmed_at:1800000001000,last_seen_at:1800000001000,captured_ms:123,capture_clock:"session_relative",
-          source_id:"quest",source_name:"Meta Quest 3",status:"confirmed",observed_at:null
+          source_id:"quest",source_name:"Meta Quest 3",status:"conflict",observed_at:null,
+          room_conflict:true,room_capture_latest_in_clock:false,room_candidates:[
+            {building_id:"b",level_id:"l",room_id:"salon",name:"Salon"},
+            {building_id:"b",level_id:"l",room_id:"bed",name:"Sypialnia"}
+          ]
         }});
         if (path === "/objects/proposals") return route.fulfill({json:{proposals:[],next_cursor:null}});
         throw Error("Unexpected object request "+path);
@@ -710,6 +714,7 @@ async function run() {
     assert.equal(await page.locator("[data-slot]").count(), 0);
     if (!origin) {
       await page.getByRole("button", { name: "Kalibracja", exact: true }).click();
+      await page.getByRole("button", { name: "USB · wzornik i optyka", exact: true }).click();
       const usb = page.locator("section").filter({ has: page.getByRole("heading", { name: "USB RGB–IR · kamera i kalibracja", exact: true }) }).last();
       assert.equal(await page.getByRole("button", { name: "Kalibracja", exact: true }).getAttribute("aria-pressed"), "true");
       await usb.getByRole("button", { name: "Uruchom RGB/IR" }).click();
@@ -1670,10 +1675,16 @@ async function run() {
       await objectWorkspace.getByRole("button",{name:"Pokaż źródło kamery"}).waitFor();
       const historySummary=objectWorkspace.getByText("Historia obserwacji",{exact:true});
       await historySummary.click();
-      await objectWorkspace.getByText("Salon (b/l/salon)",{exact:false}).waitFor();
+      await objectWorkspace.getByText("Miejsce ujęcia: Salon (b/l/salon)",{exact:false}).waitFor();
       await objectWorkspace.getByText("Powiązania przy potwierdzeniu · r7 (1)").click();
       await objectWorkspace.getByText("quest · r1 · aaaaaaaaaaaa · powiązanie historyczne").waitFor();
       await historySummary.click();
+      const temporalMemory=objectWorkspace.locator("[data-object-memory]");
+      await temporalMemory.getByText("Potwierdzono różne miejsca ujęcia. Sprawdź historię.").waitFor();
+      await temporalMemory.getByText("Potwierdzone miejsca ujęć",{exact:true}).click();
+      await temporalMemory.getByText("Salon (b/l/salon)",{exact:true}).waitFor();
+      await temporalMemory.getByText("Sypialnia (b/l/bed)",{exact:true}).waitFor();
+      await temporalMemory.getByText("Wybrane potwierdzenie dotyczy starszego ujęcia w tej samej sesji.").waitFor();
       await objectWorkspace.getByRole("button",{name:"Pokaż źródło kamery"}).click();
       await page.waitForURL(/view=live/);
       assert.equal(new URL(page.url()).searchParams.get("object"),"test-laptop");

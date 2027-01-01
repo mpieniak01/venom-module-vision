@@ -165,6 +165,7 @@ def _prediction(sample: Sample, source: MapDocument, target: MapDocument):
 
 
 def export(request: ExportRequest, catalog: MapCatalog, output: Path) -> None:
+    request = ExportRequest.model_validate_json(request.model_dump_json())
     ref = request.map
     record = catalog.get(ref.map_id, ref.revision)
     if record.sha256 != ref.sha256:
@@ -186,6 +187,10 @@ def export(request: ExportRequest, catalog: MapCatalog, output: Path) -> None:
         row, pose = _prediction(sample, source, target)
         artifacts["prediction.jsonl"] = canonical_json(row) + b"\n"
         provenance.update(
+            observation_sha256=sample.observation.digest(),
+            capture=sample.observation.capture.model_dump(mode="json")
+            if sample.observation.capture
+            else None,
             tracking=sample.tracking,
             pose=pose.model_dump(mode="json") if pose else None,
             projection=sample.projection.model_dump(mode="json"),

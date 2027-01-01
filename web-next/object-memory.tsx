@@ -20,6 +20,8 @@ type Memory = {
   capture_clock?: "session_relative" | null;
   last_seen_room?: string | null;
   room_conflict?: boolean;
+  room_candidates?: { building_id: string; level_id: string; room_id: string; name: string | null }[];
+  room_capture_latest_in_clock?: boolean | null;
   status: "catalog_only" | "confirmed" | "recent" | "conflict";
 };
 
@@ -63,6 +65,16 @@ export function ObjectMemory({ id, request, t }: Readonly<{
         </details>}
       </> :
       <span>{t("memoryEntry")} · {timestamp(value.updated_at)} · {t("memoryNoView")}</span>}
-    {value.room_conflict ? <p>{t("memoryRoomConflict")}</p> : value.status === "conflict" && <p>{t("memoryConflict")}</p>}
+    {value.room_conflict ? <>
+      <p>{t("memoryRoomConflict")}</p>
+      {!!value.room_candidates?.length && <details>
+        <summary>{t("memoryRoomCandidates")}</summary>
+        <ul>{value.room_candidates.map(room => {
+          const scope = [room.building_id, room.level_id, room.room_id].join("/");
+          return <li key={JSON.stringify([room.building_id, room.level_id, room.room_id])}>{room.name ? `${room.name} (${scope})` : scope}</li>;
+        })}</ul>
+      </details>}
+    </> : value.status === "conflict" && <p>{t("memoryConflict")}</p>}
+    {value.room_capture_latest_in_clock === false && <small>{t("memoryOlderCapture")}</small>}
   </div>;
 }

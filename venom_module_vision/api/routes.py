@@ -39,6 +39,7 @@ from ..object_taxonomy import (
 )
 from ..pipeline import Pipeline, StaleFrame
 from ..profiles import LiveProfiles, Selection
+from ..room_calibration import live_captures
 from ..sources import MAX_BODY, Contract, Id, Packet
 from ..usb_provider import UsbPreviewSupervisor
 from ..usb_provider import provider as usb_provider
@@ -49,6 +50,7 @@ from .missions import router as missions_router
 from .objects import router as objects_router
 from .observations import decorate
 from .observations import router as observations_router
+from .room_calibration import router as room_calibration_router
 from .room_map_bindings import router as room_map_bindings_router
 from .scans import _read_json
 from .scans import router as scans_router
@@ -82,6 +84,7 @@ router.include_router(locations_router)
 router.include_router(room_map_bindings_router)
 router.include_router(objects_router)
 router.include_router(observations_router)
+router.include_router(room_calibration_router)
 router.include_router(scans_router)
 router.include_router(spaces_router)
 router.include_router(usb_router)
@@ -474,6 +477,7 @@ async def environment_ingest(request: Request, response: Response):
         invalidate_repeated_samples(result, repeated)
         live.finish_quest(session, result)
         live.remember_environment(item, repeated)
+        live_captures.remember_quest_environment(item, result)
         _last_frame["quest"] = monotonic()
         return {"accepted": True, "sequence": item.sequence}
     except (ValueError, cv2.error):
@@ -802,6 +806,7 @@ async def _analyze(
                 )
             if not budget.cancel_called:
                 result = decorated
+            live_captures.remember(packet, result)
         if explicit and quest_session.stopped:
             raise HTTPException(409, "quest_session_closed")
         if (

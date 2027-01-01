@@ -1,3 +1,5 @@
+import sqlite3
+from contextlib import closing
 from hashlib import sha256
 from types import SimpleNamespace
 
@@ -140,6 +142,53 @@ def test_exact_frame_continuity_rename_revoke(tmp_path):
     clock[0] = 100
     with pytest.raises(ObservationError, match="observation_frame_unavailable"):
         buffer.link(link(first, track_id=1), store, catalog)
+
+
+def test_history_empty_and_legacy_store_do_not_write(tmp_path):
+    store = ObservationStore(tmp_path / "private" / "observations.sqlite3")
+    assert store.history(OBJ, 50) == []
+    assert not store.path.parent.exists()
+
+    buffer = ObservationBuffer()
+    catalog = Catalog()
+    sample = packet(1)
+    result = frame(sample)
+    buffer.receive(sample, result, "epoch", lambda: catalog)
+    decision = buffer.link(link(result, track_id=1), store, catalog)
+    expected = store.history(OBJ, 50)
+    assert expected[0]["decision_id"] == decision["decision_id"]
+    assert expected[0]["observed_room"] is None
+
+    with closing(sqlite3.connect(store.path)) as db, db:
+        db.execute("DROP TABLE decision_context")
+        db.execute("DROP TABLE decision_room")
+    before = store.path.read_bytes()
+    modified = store.path.stat().st_mtime_ns
+    assert ObservationStore(store.path).history(OBJ, 50) == expected
+    assert store.path.read_bytes() == before
+    assert store.path.stat().st_mtime_ns == modified
+
+
+def test_history_empty_database_and_incomplete_schema(tmp_path):
+    store = ObservationStore(tmp_path / "observations.sqlite3")
+    store.path.touch()
+    modified = store.path.stat().st_mtime_ns
+    assert store.history(OBJ, 50) == []
+    assert store.last_confirmed([OBJ]) == {}
+    assert store.read_evidence("a" * 64) is None
+    assert store.path.stat().st_size == 0
+    assert store.path.stat().st_mtime_ns == modified
+
+    with closing(sqlite3.connect(store.path)) as db, db:
+        db.execute("CREATE TABLE observation (observation_id TEXT PRIMARY KEY)")
+    before = store.path.read_bytes()
+    with pytest.raises(sqlite3.DatabaseError, match="incomplete observation store"):
+        store.history(OBJ, 50)
+    with pytest.raises(sqlite3.DatabaseError, match="incomplete observation store"):
+        store.last_confirmed([OBJ])
+    with pytest.raises(sqlite3.DatabaseError, match="incomplete observation store"):
+        store.read_evidence("a" * 64)
+    assert store.path.read_bytes() == before
 
 
 def test_manual_bbox_is_exact_only_and_invalid_bbox_rejected(tmp_path):

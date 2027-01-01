@@ -97,6 +97,7 @@ class RoomMemory:
         last_seen_room = self.rooms.get(observed_key)
         conflict = bool(decision and decision.get("room_conflict"))
         status = "conflict" if conflict else self._status(item, decision, recent)
+        room_candidates = decision.get("room_candidates", []) if decision else []
         return {
             "memory_version": 2,
             "basis": "operator_observation" if decision else "catalog",
@@ -106,6 +107,19 @@ class RoomMemory:
             "capture_clock": "session_relative" if decision else None,
             "observed_room": observed_room,
             "room_conflict": conflict,
+            "room_candidates": [
+                {
+                    "building_id": key[0],
+                    "level_id": key[1],
+                    "room_id": key[2],
+                    "name": self.rooms.get(key),
+                }
+                for key in room_candidates
+            ],
+            "room_clock_count": decision.get("room_clock_count", 0) if decision else 0,
+            "room_capture_latest_in_clock": decision.get("room_capture_latest_in_clock")
+            if decision
+            else None,
             "live_observation": False,
             "object_id": item.object_id,
             "display_id": item.display_id,
@@ -118,6 +132,13 @@ class RoomMemory:
             "current_room": None,
             "last_seen_at": decision["created_ms"] if decision else None,
             "observation_id": decision["observation_id"] if decision else None,
+            "confirmation_id": decision["decision_id"] if decision else None,
+            "confirmation_catalog_revision": decision["catalog_revision"]
+            if decision
+            else None,
+            "confirmation_trace_recent": decision["decision_id"] in recent
+            if decision
+            else None,
             "source_id": source_id,
             "source_name": source.name if source else None,
             "status": status,
@@ -146,13 +167,15 @@ class RoomMemory:
     def read(self, *, name=None, room=None, object_id=None):
         scope = self._room(room)
         result = []
+        recent = None
         for page in self._pages(object_id):
             items = [item for item in page if _matches(item, name)]
             if items:
                 decisions = self.store.last_confirmed(
                     [item.object_id for item in items]
                 )
-                recent = self.buffer.recent_decisions()
+                if recent is None:
+                    recent = self.buffer.recent_decisions()
                 for item in items:
                     decision = decisions.get(item.object_id)
                     row = self._describe(item, decision, recent)

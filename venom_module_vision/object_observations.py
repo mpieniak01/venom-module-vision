@@ -259,6 +259,9 @@ class ObservationStore:
                 self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2
             )
         ) as db:
+            db.execute("BEGIN")
+            if not self._observation_tables(db):
+                return None
             row = db.execute(
                 "SELECT evidence FROM observation WHERE observation_id=?",
                 (observation_id,),
@@ -285,6 +288,8 @@ class ObservationStore:
             # Read the decisions, room metadata and competing confirmations from
             # one snapshot, including when a confirmation is revoked concurrently.
             db.execute("BEGIN")
+            if not self._observation_tables(db):
+                return {}
             slots = ",".join("?" for _ in object_ids)
             rows = db.execute(
                 f"""
@@ -311,10 +316,16 @@ class ObservationStore:
                 ):
                     raise sqlite3.DatabaseError("corrupt observation")
                 ref = FrameRef.model_validate(evidence.get("frame_ref"))
-                distinct = rooms.get(row["object_id"], set())
+                latest = rooms.get(row["object_id"], [])
+                clocks = {clock: captured_ms for clock, captured_ms, _ in latest}
+                distinct = {room for _, _, room in latest}
                 observed_room = self._room_for(db, row["decision_id"])
+                latest_in_clock = None
                 if observed_room is not None:
                     distinct.add(RoomRef.model_validate(observed_room).key())
+                    clock = _identity(ObservationBuffer._stream(ref))
+                    if clock in clocks:
+                        latest_in_clock = ref.captured_ms == clocks[clock]
                 result[row["object_id"]] = {
                     **dict(row),
                     "source_id": ref.source_id,
@@ -322,6 +333,8 @@ class ObservationStore:
                     "observed_room": observed_room,
                     "room_conflict": len(distinct) > 1,
                     "room_candidates": sorted(distinct),
+                    "room_clock_count": len(clocks),
+                    "room_capture_latest_in_clock": latest_in_clock,
                 }
             return result
 
@@ -353,8 +366,8 @@ class ObservationStore:
         slots = ",".join("?" for _ in object_ids)
         rows = db.execute(
             f"""
-            SELECT object_id, room FROM (
-                SELECT d.object_id, r.room,
+            SELECT object_id, room, clock_key, captured_ms FROM (
+                SELECT d.object_id, r.room, r.clock_key, r.captured_ms,
                        DENSE_RANK() OVER (
                            PARTITION BY d.object_id, r.clock_key
                            ORDER BY r.captured_ms DESC
@@ -372,19 +385,58 @@ class ObservationStore:
         )
         result = {}
         for row in rows:
-            result.setdefault(row["object_id"], set()).add(
-                RoomRef.model_validate_json(row["room"]).key()
+            result.setdefault(row["object_id"], []).append(
+                (
+                    row["clock_key"],
+                    row["captured_ms"],
+                    RoomRef.model_validate_json(row["room"]).key(),
+                )
             )
         return result
 
+    @staticmethod
+    def _observation_tables(db):
+        tables = {
+            row[0]
+            for row in db.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            )
+        }
+        if tables and not {"observation", "decision"}.issubset(tables):
+            raise sqlite3.DatabaseError("incomplete observation store schema")
+        return tables
+
     def history(self, object_id, limit):
-        with closing(self._open()) as db:
+        """Read operator decisions without creating or migrating the store."""
+        if not self.path.exists():
+            return []
+        with closing(
+            sqlite3.connect(
+                self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2
+            )
+        ) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("BEGIN")
+            tables = self._observation_tables(db)
+            if not tables:
+                return []
+            has_rooms = "decision_room" in tables
+            has_context = "decision_context" in tables
+            room_column = "r.room" if has_rooms else "NULL AS room"
+            context_column = "c.context" if has_context else "NULL AS context"
+            room_join = (
+                "LEFT JOIN decision_room r USING(decision_id)" if has_rooms else ""
+            )
+            context_join = (
+                "LEFT JOIN decision_context c USING(decision_id)" if has_context else ""
+            )
             rows = db.execute(
-                """
+                f"""
                 SELECT d.decision_id,d.observation_id,d.object_id,d.catalog_revision,d.association_status,
-                       d.created_ms,o.evidence,r.room,c.context FROM decision d JOIN observation o USING(observation_id)
-                LEFT JOIN decision_context c USING(decision_id)
-                LEFT JOIN decision_room r USING(decision_id)
+                       d.created_ms,o.evidence,{room_column},{context_column}
+                FROM decision d JOIN observation o USING(observation_id)
+                {context_join}
+                {room_join}
                 WHERE d.object_id=? ORDER BY d.serial DESC LIMIT ?
                 """,
                 (object_id, limit),

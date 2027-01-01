@@ -12,6 +12,14 @@ Moduł rozpoznaje obiekty, dzieli obraz na obszary, analizuje głębię i uwzgl�
 
 W zakładce **Symulacja i pliki** przyciski źródeł uruchamiają symulację. Dostępne są Xiaomi C500 Pro, USB RGB, USB RGB-D z podczerwienią, stereo Questa, Rider-Pi, Loona, zdekodowany obraz IP i nagrania. Adaptery przyjmują gotowe klatki w pamięci. Smart Life obsługuje obrót kamery, XR dostęp do kamer gogli, a moduły robotów odpowiadają za napęd. Vision nie wysyła poleceń ruchu.
 
+## Kalibracja pomieszczenia miarką
+
+W Vision otwórz **Kalibrację pomieszczenia**. Zacznij od świeżego zdjęcia Xiaomi przy nieruchomej głowicy i zachowanych ustawieniach obrazu. Zapisz znane ustawienia i potwierdź pozycję głowicy. Zaznacz cztery narożniki dywanu, podaj jego szerokość i długość w cm. Opcjonalnie skalibruj również płaski front szafki. Historyczne ujęcia są pomocnicze przy podpowiadaniu punktów, a kreator pracuje na nowej fotografii.
+
+Wybierz Ridera lub Loonę z dostępnym podglądem. Zaznacz charakterystyczne miejsce na nowym zdjęciu dywanu i drugi punkt wyznaczający kierunek robota, oba wewnątrz prostokąta. Ustaw robota ręcznie, kierując go w stronę szafki. Zmierz w cm prostopadłą odległość przedniego środka obrysu robota na podłodze od rzutu frontu szafki. Wykonaj zdjęcie z robota i dopiero na nim potwierdź narożniki frontu. Wymiary szafki i dywanu wpisujesz raz. Jeśli na zdjęciu zamiast szuflad widać prawe drzwiczki, wybierz ten front i zaznacz jego cztery narożniki. Podaj osobno szerokość drzwiczek, przy wspólnej wysokości i płaszczyźnie obu frontów. Wartość pozostaje w zapisanym profilu, na zdjęciu, w wynikach oraz w eksporcie pomiarów. Dodatkowy wymiar E–G (zapisz odległość przed wskazaniem punktów) lub wysokość szczeliny szuflad oraz opcjonalna miarka w kadrze służą kontroli pomiarów. Możesz poprawić pomiary, powtórzyć ujęcie i usunąć stanowisko lub szkic. Odległość od szafki jest zapisywana jako zmierzona wartość referencyjna stanowiska.
+
+Widok **USB · wzornik i optyka** pozostaje dostępny dla kalibracji optycznej. Profil naturalny dotyczy konkretnego ujęcia i płaszczyzny, a mapy oraz głębia mają niezależne kryteria odbioru. [Kontrakt kalibracji naturalnej](docs/calibration.md#natural-room-calibration).
+
 ## Jakość obrazu i śledzenie
 
 Panel podaje medianę jasności w skali 0–255, stan oświetlenia, użycie korekcji i liczbę odrzuconych detekcji. Przy zbyt ciemnym lub prześwietlonym obrazie nie można potwierdzić nieobecności obiektów. Oryginalny obraz służy do pomiaru ruchu i głębi. Korekcja jasności dotyczy rozpoznawania i segmentacji.

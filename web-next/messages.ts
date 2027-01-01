@@ -147,6 +147,8 @@ const messages = {
   memoryCaptureUnknown: ["Czas ujęcia nieustalony", "Capture time unknown", "Aufnahmezeit unbekannt"],
   memorySessionClock: ["Czas w sesji", "Session clock", "Sitzungszeit"],
   memoryRoomConflict: ["Potwierdzono różne miejsca ujęcia. Sprawdź historię.", "Different capture locations were confirmed. Check history.", "Unterschiedliche Aufnahmeorte bestätigt. Verlauf prüfen."],
+  memoryRoomCandidates: ["Potwierdzone miejsca ujęć", "Confirmed capture locations", "Bestätigte Aufnahmeorte"],
+  memoryOlderCapture: ["Wybrane potwierdzenie dotyczy starszego ujęcia w tej samej sesji.", "The selected confirmation refers to an older capture in the same session.", "Die ausgewählte Bestätigung betrifft eine ältere Aufnahme derselben Sitzung."],
   objectObservedRoom: ["Miejsce ujęcia (opcjonalne)", "Capture location (optional)", "Aufnahmeort (optional)"],
   objectClearRoom: ["Nieustalone miejsce ujęcia", "Unknown capture location", "Unbekannter Aufnahmeort"],
   memoryUnavailable: ["Pamięć obiektu niedostępna", "Object memory unavailable", "Objektspeicher nicht verfügbar"],
