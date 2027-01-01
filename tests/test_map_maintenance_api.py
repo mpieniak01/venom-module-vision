@@ -1,5 +1,8 @@
 """Operator boundary for read-only map maintenance."""
 
+import sys
+from types import SimpleNamespace
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -20,6 +23,14 @@ BODY = {
 
 @pytest.fixture
 def client(monkeypatch, tmp_path):
+    transport = SimpleNamespace(
+        is_localhost_request=lambda request: request.client.host == "127.0.0.1",
+        is_same_origin_request=lambda request: (
+            request.headers.get("origin") == "http://localhost"
+        ),
+        require_operator_request=lambda request: None,
+    )
+    monkeypatch.setitem(sys.modules, "venom_core.api.transport_access", transport)
     catalog = MapCatalog(tmp_path / "spatial-maps")
     monkeypatch.setattr(maps, "_catalog", lambda: catalog)
     app = FastAPI()
