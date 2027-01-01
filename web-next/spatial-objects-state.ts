@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type Translate } from "./messages";
 import { type LocationValue } from "./spatial-locations";
 import { type MapHit } from "./spatial-geometry";
@@ -47,12 +47,31 @@ function useObjectPages(request:Transport["request"],path:string|null,reload:num
     if(!path||!cursor||!received?.value||!abort||abort.signal.aborted)return;
     const next=await request<ObjectPage>(path+"&cursor="+encode(cursor),readOptions(abort.signal));
     if(abort.signal.aborted)return;
-    const items=new Map(received.value.objects.map(row=>[row.object_id,row]));
-    for(const row of next.objects)items.set(row.object_id,row);
-    setResult({request,path,reload,value:{objects:[...items.values()],next_cursor:next.next_cursor}});
+    setResult(previous=>{
+      if(!previous?.value||previous.request!==request||previous.path!==path||previous.reload!==reload||previous.value.next_cursor!==cursor)return previous;
+      const items=new Map(previous.value.objects.map(row=>[row.object_id,row]));
+      for(const row of next.objects){
+        const known=items.get(row.object_id);
+        if(!known||row.revision>=known.revision)items.set(row.object_id,row);
+      }
+      return {...previous,value:{objects:[...items.values()],next_cursor:next.next_cursor}};
+    });
   }
   const state:ReadState=received?(received.value?"ready":"failed"):"loading";
-  return {rows:received?.value?.objects??noRows,cursor,state,more};
+  const mergeKnown=useCallback((incoming:ObjectRecord[])=>{
+    if(!incoming.length)return;
+    const known=new Map(incoming.map(row=>[row.object_id,row]));
+    setResult(previous=>{
+      if(!previous?.value||previous.request!==request||previous.path!==path||previous.reload!==reload)return previous;
+      const objects=previous.value.objects.map(row=>{
+        const newer=known.get(row.object_id);
+        return newer&&newer.revision>row.revision?newer:row;
+      });
+      return objects.every((row,index)=>row===previous.value!.objects[index])?previous:
+        {...previous,value:{...previous.value,objects}};
+    });
+  },[request,path,reload]);
+  return {rows:received?.value?.objects??noRows,cursor,state,more,mergeKnown};
 }
 
 export type ObjectProps = Transport & {
@@ -88,13 +107,26 @@ export function useObjectEditor({request,uuid,maps,selectedMap,initialObject,t,o
   const [error,setError]=useState<"conflict"|"failed"|"saved"|"snapshot_conflict"|"snapshot_failed"|"exported"|"imported">();
   const [importReceipt,setImportReceipt]=useState<{objects:number;events:number;proposals:number}>();
   const [reload,setReload]=useState(0);
-  const basePage=useObjectPages(request,endpoint+query({state:"active"}),reload);
   const hasFilters=Boolean(filters.category||filters.room||filters.showArchived);
   const filterPath=hasFilters?endpoint+query({limit:"50",...(!filters.showArchived?{state:"active"}:{}),
     ...(filters.category?{category_id:filters.category}:{}),...(filters.room?{room_id:filters.room}:{})}):null;
+  const basePage=useObjectPages(request,endpoint+query({state:"active"}),reload);
   const filteredPage=useObjectPages(request,filterPath,reload);
   const sidebarPage=hasFilters?filteredPage:basePage;
-  const rows=useMemo(()=>[...new Map([...basePage.rows,...(hasFilters?filteredPage.rows:[])].map(row=>[row.object_id,row])).values()],[basePage.rows,filteredPage.rows,hasFilters]);
+  const mergeBase=basePage.mergeKnown;
+  const mergeFiltered=filteredPage.mergeKnown;
+  useEffect(()=>{
+    mergeBase(filteredPage.rows);
+    mergeFiltered(basePage.rows);
+  },[basePage.rows,filteredPage.rows,mergeBase,mergeFiltered]);
+  const rows=useMemo(()=>{
+    const known=new Map(basePage.rows.map(row=>[row.object_id,row]));
+    for(const row of hasFilters?filteredPage.rows:[]){
+      const previous=known.get(row.object_id);
+      if(!previous||row.revision>=previous.revision)known.set(row.object_id,row);
+    }
+    return [...known.values()];
+  },[basePage.rows,filteredPage.rows,hasFilters]);
   const [pickMiss,setPickMiss]=useState(false);
   const mutationKeys=useRef(new Map<string,string>());
   const initialLoaded=useRef<string|undefined>(undefined);

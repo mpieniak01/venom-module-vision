@@ -124,7 +124,12 @@ async function checkSuggestions(page) {
   await show.click();
   await review.getByRole("alert").waitFor();
   assert.equal(await review.locator("[data-suggestion-object]").count(),0);
-  await page.evaluate(()=>{window.badCandidateRevision=false;window.delaySuggestions=true;});
+  await page.evaluate(()=>{window.badCandidateRevision=false;window.bumpObject("obj-1");});
+  await show.click();
+  await review.locator("[data-suggestion-object=obj-1]").waitFor();
+  assert.match(await review.locator("[data-suggestion-object=obj-1]").innerText(),/r2/);
+  assert(await page.evaluate(()=>window.calls.some(call=>call.path==="/objects/obj-1"&&call.method==="GET")));
+  await page.evaluate(()=>{window.delaySuggestions=true;});
   await show.click();
   await page.waitForFunction(()=>window.releaseSuggestions);
   await workspace.getByLabel("Nazwa obiektu").fill("Krzesło po edycji");
@@ -266,6 +271,7 @@ async function run(room=roomFixture()) {
       const sha256=window.room?.map.sha256??"a".repeat(64);
       const ref={map_id:map.map_id,revision:map.revision,sha256};
       let objects=window.room?.objects??[];
+      window.bumpObject=(id,display_name)=>{objects=objects.map(row=>row.object_id===id?{...row,revision:row.revision+1,display_name:display_name??row.display_name}:row);};
       const events=[];
       window.calls=[];
       window.conflict=false;
@@ -496,6 +502,16 @@ async function run(room=roomFixture()) {
     await checkSuggestions(page);
     await checkReopenedRoom(page,bundle,room);
     await checkOc18(page);
+    await checkReopenedRoom(page,bundle,room);
+    const revisionWorkspace=page.locator("[data-object-workspace]");
+    const category=revisionWorkspace.locator("aside").first().getByLabel("Kategoria");
+    await page.evaluate(()=>window.bumpObject("obj-0","Nowa rewizja z drugiego operatora"));
+    await category.selectOption("chair");
+    await revisionWorkspace.locator("[data-catalog-object=obj-0]").getByText("Nowa rewizja z drugiego operatora").waitFor();
+    await revisionWorkspace.locator("[data-catalog-object=obj-0]").click();
+    await category.selectOption("");
+    await revisionWorkspace.locator("[data-catalog-object=obj-0]").getByText("Nowa rewizja z drugiego operatora").waitFor();
+    await revisionWorkspace.locator("[data-object-suggestion-review]").waitFor();
     assert.deepEqual(errors,[]);
     console.log("Object catalog OK: inverse map hit, ambiguity, deep-linked map, atomic point placement, undo/redo, conflict, exact frame association, local dry-run suggestion dismissal, stale contexts, OC-18 paging/history/snapshot/fallback and mobile");
   } finally { await browser.close(); }

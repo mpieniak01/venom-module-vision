@@ -51,7 +51,7 @@ class ObservationReader:
         if not self.available:
             return {}
         try:
-            return self.store.last_confirmed(object_ids)
+            return self.store.last_confirmed(object_ids, require_available=True)
         except (ValueError, OSError, sqlite3.Error, KeyError, TypeError):
             if self.strict:
                 raise

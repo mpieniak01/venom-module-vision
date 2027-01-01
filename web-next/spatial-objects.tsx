@@ -3,7 +3,7 @@ import { type Language, type Translate } from "./messages";
 import { OrbitPreview, type EditorMarker } from "./spatial-orbit";
 import { frameAxes, type Point3 } from "./spatial-geometry";
 import { type MapRecord, type Summary } from "./spatial-maps";
-import { boxEdges,geometryPoints,mapRef,refKey,sameMap,endpoint,readOptions,type Geometry,type ObjectObservation,type ObjectProposal,type ObjectRecord,type ObjectSuggestion,type ObjectSuggestionPage } from "./spatial-objects-contract";
+import { boxEdges,geometryPoints,mapRef,refKey,sameMap,endpoint,objectUrl,readOptions,type Geometry,type ObjectObservation,type ObjectProposal,type ObjectRecord,type ObjectSuggestion,type ObjectSuggestionPage } from "./spatial-objects-contract";
 import { useObjectEditor,type Draft,type ObjectProps } from "./spatial-objects-state";
 import styles from "./vision.module.css";
 import { LocationFields } from "./spatial-locations";
@@ -55,7 +55,13 @@ function ObjectSuggestionReview({observation,active,rows,request,t}:Readonly<{
       known.set(active.object_id,active);
       const candidates=new Map((cursor?page?.candidates??[]:[]).map(item=>[item.object_id,item]));
       for(const item of data.candidates){
-        const record=known.get(item.object_id),previous=candidates.get(item.object_id);
+        let record=known.get(item.object_id);
+        const previous=candidates.get(item.object_id);
+        if(record&&(record.state!=="active"||record.revision!==item.revision)){
+          record=await request<ObjectRecord>(objectUrl(item.object_id),readOptions(abort.signal));
+          if(abort.signal.aborted)return;
+          if(record.object_id!==item.object_id)throw Error("catalog_identity");
+        }
         if((record&&(record.state!=="active"||record.revision!==item.revision))||
             (previous&&previous.revision!==item.revision))throw Error("catalog_revision");
         candidates.set(item.object_id,item);

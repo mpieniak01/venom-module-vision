@@ -169,6 +169,35 @@ def test_operator_endpoint_and_provider_share_snapshot(memory, monkeypatch):
         assert client.get(url).status_code == 503
 
 
+def test_legacy_host_provider_preserves_object_reader(monkeypatch, memory):
+    class LegacyProvider:
+        def __init__(self, read_memory):
+            self.reader = read_memory
+
+    monkeypatch.setitem(
+        sys.modules,
+        "venom_core.services.vision_conversation",
+        SimpleNamespace(VisionConversationProvider=LegacyProvider),
+    )
+    item = create(memory.catalog)
+    provider = create_provider(None)
+    assert provider.reader(object_id=item.object_id)[0]["object_id"] == item.object_id
+
+
+def test_history_disappears_after_reader_creation(memory):
+    from venom_module_vision.room_memory import ObservationReader
+
+    item = create(memory.catalog)
+    confirm(memory, item)
+    issues = []
+    reader = ObservationReader(memory.store, issues)
+    assert reader.available
+    memory.store.path.unlink()
+    assert reader.last_confirmed([item.object_id]) == {}
+    assert not reader.available
+    assert issues == ["observation_store_unavailable"]
+
+
 def test_host_chat_without_catalog_does_not_create_storage(memory):
     import asyncio
 

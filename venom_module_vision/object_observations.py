@@ -16,9 +16,8 @@ from typing import Annotated, Literal
 from pydantic import Field, model_validator
 
 from .room_map_bindings import BindingSnapshot, RoomRef
-from .spatial_map import Label
 from .sources import Contract, Id, Millis, NativeSourceFrame
-from .spatial_map import Digest, Identifier
+from .spatial_map import Digest, Identifier, Label
 
 MAX_FRAMES = 256
 MAX_STREAMS = 24
@@ -284,9 +283,15 @@ class ObservationStore:
             ).fetchone()
             return evidence, dict(decision) if decision is not None else None
 
-    def last_confirmed(self, object_ids: list[str]) -> dict[str, dict]:
+    def last_confirmed(
+        self, object_ids: list[str], *, require_available: bool = False
+    ) -> dict[str, dict]:
         """One still valid decision per object, even after revoke/reassignment."""
-        if not object_ids or not self.path.exists():
+        if not object_ids:
+            return {}
+        if not self.path.exists():
+            if require_available:
+                raise FileNotFoundError("observation_store_missing")
             return {}
         if len(object_ids) > 100:
             raise ObservationError("invalid_batch")
@@ -300,6 +305,8 @@ class ObservationStore:
             # one snapshot, including when a confirmation is revoked concurrently.
             db.execute("BEGIN")
             if not self._observation_tables(db):
+                if require_available:
+                    raise sqlite3.DatabaseError("observation_store_unavailable")
                 return {}
             slots = ",".join("?" for _ in object_ids)
             rows = db.execute(

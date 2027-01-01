@@ -1,5 +1,7 @@
 """Expose the private reader only to the host's operator-aware provider."""
 
+from inspect import signature
+
 from .room_memory import read_memory
 
 
@@ -16,7 +18,17 @@ def _read_chat_memory(**criteria):
 
 
 def create_provider(app):
-    from venom_core.services.vision_conversation import VisionConversationProvider
+    from importlib import import_module
+
+    host = import_module("venom_core.services.vision_conversation")
+
+    VisionConversationProvider = host.VisionConversationProvider
+    parameters = signature(VisionConversationProvider).parameters
+    if not hasattr(host, "MAX_CHAT_MEMORY_ROWS") or (
+        "read_world_context" not in parameters
+        and not any(p.kind == p.VAR_KEYWORD for p in parameters.values())
+    ):
+        return VisionConversationProvider(read_memory)
 
     from .world_context import read_world_context
 

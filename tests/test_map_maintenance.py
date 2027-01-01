@@ -383,3 +383,67 @@ def test_regression_session_cannot_be_reused(scene: Scene):
     )
     assert result.status == "blocked"
     assert result.regression_controls[0].reason == "regression_session_reused"
+
+
+@pytest.mark.parametrize("regression", [False, True])
+def test_registration_evidence_reused_across_transforms(scene, regression):
+    request = scene.request()
+    rows = request.regression_controls if regression else request.observations
+    reused = (
+        scene.transforms._version(request.observations[1].transform)
+        .request.fit[0]
+        .evidence_sha256
+    )
+    changed = (rows[0].model_copy(update={"evidence_sha256": reused}), rows[1])
+    key = "regression_controls" if regression else "observations"
+    result = review_map_maintenance(
+        request.model_copy(update={key: changed}), scene.maps, scene.transforms
+    )
+    assert result.status == "blocked"
+    assert getattr(result, key)[0].reason == "registration_evidence_reused"
+
+
+def test_repeated_transform_validated_once_and_row_clock_checked(scene, monkeypatch):
+    from venom_module_vision import mobile_transforms
+
+    request = scene.request()
+    row = request.observations[0]
+    rows = (
+        *request.observations,
+        row.model_copy(update={"evidence_sha256": digest("repeat")}),
+        row.model_copy(
+            update={"evidence_sha256": digest("expired"), "captured_ms": 101.0}
+        ),
+    )
+    original = mobile_transforms.make_transform_record
+    calls = []
+
+    def counted(request, maps):
+        calls.append(request.transform_id)
+        return original(request, maps)
+
+    monkeypatch.setattr(mobile_transforms, "make_transform_record", counted)
+    result = review_map_maintenance(
+        request.model_copy(update={"observations": rows}), scene.maps, scene.transforms
+    )
+    assert len(calls) == len(set(calls)) == 4
+    assert result.observations[-2].status == "usable"
+    assert result.observations[-1].transform_status == "expired"
+
+
+def test_transform_revoked_during_review(scene, monkeypatch):
+    request = scene.request()
+    verify = scene.transforms.records_current
+
+    def revoked(records):
+        ref = request.observations[0].transform
+        head = scene.transforms.root / "heads" / f"{ref.transform_id}.json"
+        head.write_text(
+            TransformHead(reference=ref, status="invalidated").model_dump_json()
+        )
+        return verify(records)
+
+    monkeypatch.setattr(scene.transforms, "records_current", revoked)
+    result = review_map_maintenance(request, scene.maps, scene.transforms)
+    assert result.status == "blocked"
+    assert "transform_records_changed" in result.reasons

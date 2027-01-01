@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from pydantic import Field
 
 from .map_catalog import CatalogError, MapCatalog, MapRef
-from .mobile_transforms import TransformCatalog, TransformRef
+from .mobile_transforms import MobileTransformRecord, TransformCatalog, TransformRef
 from .sources import Contract, Millis
 from .spatial_map import Coordinate, Digest, GridLayer, Identifier, Status
 
@@ -124,6 +124,7 @@ def _observation(
     request: MapMaintenanceRequest,
     grid: GridLayer,
     transforms: TransformCatalog | None,
+    verified_records: dict[TransformRef, MobileTransformRecord],
 ) -> ObservationReview:
     review = ObservationReview(
         evidence_sha256=row.evidence_sha256,
@@ -145,6 +146,7 @@ def _observation(
         capture_clock_id=row.capture_clock_id,
         captured_ms=row.captured_ms,
         uncertainty_ms=row.uncertainty_ms,
+        verified_records=verified_records,
     )
     review = review.model_copy(
         update={
@@ -172,8 +174,6 @@ def _observation(
     tolerance = max(record.request.max_fit_error_m, record.request.max_check_error_m)
     bound = row.position_error_bound_m + tolerance
     controls = record.request.fit + record.request.check
-    if row.evidence_sha256 in {control.evidence_sha256 for control in controls}:
-        return review.model_copy(update={"reason": "registration_evidence_reused"})
     if not _within_support(
         [control.source_xy for control in controls], row.local_xy, bound
     ):
@@ -375,13 +375,26 @@ def review_map_maintenance(
     ):
         return result.model_copy(update={"reasons": ("review_cell_limit_exceeded",)})
 
-    observation_reviews = tuple(
-        _observation(row, request, grid, transforms) for row in request.observations
-    )
-    control_reviews = [
-        _observation(row, request, grid, transforms)
-        for row in request.regression_controls
+    verified_records: dict[TransformRef, MobileTransformRecord] = {}
+    reviews = [
+        _observation(row, request, grid, transforms, verified_records)
+        for row in all_rows
     ]
+    registration_evidence = {
+        control.evidence_sha256
+        for record in verified_records.values()
+        for control in record.request.fit + record.request.check
+    }
+    reviews = [
+        review.model_copy(
+            update={"status": "rejected", "reason": "registration_evidence_reused"}
+        )
+        if review.evidence_sha256 in registration_evidence
+        else review
+        for review in reviews
+    ]
+    observation_reviews = tuple(reviews[: len(request.observations)])
+    control_reviews = reviews[len(request.observations) :]
     by_cell: dict[CellIndex, list[MapObservation]] = defaultdict(list)
     for row, review in zip(request.observations, observation_reviews, strict=True):
         if review.status == "usable":
@@ -435,6 +448,8 @@ def review_map_maintenance(
             reasons.append("active_baseline_changed")
     except (CatalogError, OSError):
         reasons.append("map_catalog_unavailable")
+    if transforms is not None and not transforms.records_current(verified_records):
+        reasons.append("transform_records_changed")
     status = (
         "blocked"
         if reasons

@@ -227,6 +227,18 @@ class TransformCatalog:
             raise ValueError("invalid_transform_head")
         return head
 
+    def records_current(
+        self, records: dict[TransformRef, MobileTransformRecord]
+    ) -> bool:
+        try:
+            return all(
+                self._head(ref) == TransformHead(reference=ref, status="active")
+                and self._version(ref) == record
+                for ref, record in records.items()
+            )
+        except (OSError, ValueError, RuntimeError):
+            return False
+
     def assess(
         self,
         reference: TransformRef,
@@ -237,6 +249,7 @@ class TransformCatalog:
         capture_clock_id: str | None,
         captured_ms: float | None,
         uncertainty_ms: float | None,
+        verified_records: dict[TransformRef, MobileTransformRecord] | None = None,
     ) -> TransformAssessment:
         try:
             record = self._version(reference)
@@ -316,12 +329,20 @@ class TransformCatalog:
                     return TransformAssessment(
                         status="mismatch", reason="previous_transform_mismatch"
                     )
-            active = self.maps.active()
-            if active is None or active.reference() != map_ref:
-                return TransformAssessment(
-                    status="stale", reason="transform_map_no_longer_active"
-                )
-            verified = make_transform_record(request, self.maps)
+            verified = (
+                verified_records.get(reference)
+                if verified_records is not None
+                else None
+            )
+            if verified is None:
+                active = self.maps.active()
+                if active is None or active.reference() != map_ref:
+                    return TransformAssessment(
+                        status="stale", reason="transform_map_no_longer_active"
+                    )
+                verified = make_transform_record(request, self.maps)
+                if verified_records is not None and verified == record:
+                    verified_records[reference] = verified
         except FileNotFoundError:
             return TransformAssessment(
                 status="unavailable", reason="previous_transform_missing"
