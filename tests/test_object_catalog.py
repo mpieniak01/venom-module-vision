@@ -34,6 +34,11 @@ from venom_module_vision.object_taxonomy import (
     annotate_detection,
     resolve_label,
 )
+from venom_module_vision.room_map_bindings import (
+    BindingSnapshot,
+    RoomMapBinding,
+    RoomRef,
+)
 from venom_module_vision.spatial_map import MapDocument
 
 
@@ -358,6 +363,82 @@ def test_atomic_room_and_placement(catalog):
     assert catalog.get(first.object_id) == updated
 
 
+def test_exact_room_binding_overrides_map_metadata(catalog, tmp_path):
+    from venom_module_vision.object_snapshot import export_snapshot, restore_snapshot
+
+    map_record = put(catalog.maps)
+    newer_revision = put(catalog.maps, revision="r2")
+    living = dict(building_id="house", level_id="ground", room_id="living")
+    kitchen = {**living, "room_id": "kitchen"}
+    old = create(catalog, initial_placement=point(map_record), **living)
+    bindings_path = tmp_path / "room-map-bindings.json"
+    binding = RoomMapBinding(map=map_record.reference(), room=RoomRef(**kitchen))
+    bindings_path.write_text(BindingSnapshot(bindings=[binding]).model_dump_json())
+    current = ObjectCatalog(catalog.path, catalog.maps, bindings_path)
+    moved = create(current, "new", initial_placement=point(map_record), **kitchen)
+    assert moved.current_placement.map == map_record.reference()
+    with pytest.raises(ObjectError, match="object_scope_mismatch"):
+        create(current, "wrong", initial_placement=point(map_record), **living)
+    assert create(
+        current, "other-revision", initial_placement=point(newer_revision), **living
+    )
+    renamed = current.patch(
+        old.object_id,
+        PatchObject(
+            expected_revision=1, idempotency_key="rename", display_name="Old chair"
+        ),
+    )
+    assert renamed.current_placement == old.current_placement
+    # An existing record may retain a historical placement, but a new placement
+    # into the same map must follow the currently assigned room.
+    with pytest.raises(ObjectError, match="object_scope_mismatch"):
+        current.place(
+            old.object_id,
+            SetPlacement(
+                **point(map_record), expected_revision=2, idempotency_key="stale-place"
+            ),
+        )
+    assert (
+        current.revert(
+            old.object_id,
+            RevertObject(
+                expected_revision=2, target_revision=1, idempotency_key="restore-old"
+            ),
+        ).current_placement.map
+        == map_record.reference()
+    )
+    restored = ObjectCatalog(tmp_path / "copy.sqlite", catalog.maps, bindings_path)
+    restore_snapshot(restored, export_snapshot(current))
+    assert restored.get(moved.object_id) == moved
+    assert restored.history(old.object_id) == current.history(old.object_id)
+    stale = binding.model_copy(
+        update={"map": binding.map.model_copy(update={"sha256": "0" * 64})}
+    )
+    bindings_path.write_text(BindingSnapshot(bindings=[stale]).model_dump_json())
+    with pytest.raises(ObjectError, match="object_scope_mismatch"):
+        create(current, "wrong-digest", initial_placement=point(map_record), **living)
+
+
+def test_bound_proposal_uses_the_assigned_room(catalog, tmp_path):
+    map_record = put(catalog.maps)
+    bindings_path = tmp_path / "room-map-bindings.json"
+    room = RoomRef(building_id="house", level_id="ground", room_id="kitchen")
+    bindings_path.write_text(
+        BindingSnapshot(
+            bindings=[RoomMapBinding(map=map_record.reference(), room=room)]
+        ).model_dump_json()
+    )
+    current = ObjectCatalog(catalog.path, catalog.maps, bindings_path)
+    proposals = current.import_proposals(
+        ImportProposals(map=map_record.reference(), idempotency_key="proposals")
+    ).proposals
+    accepted = current.decide_proposal(
+        proposals[0].proposal_id,
+        DecideProposal(decision="accept", idempotency_key="accept"),
+    )
+    assert current.get(accepted.object_id).room_id == "kitchen"
+
+
 def test_triangle_tolerance_uses_map_units():
     import numpy as np
 
@@ -477,6 +558,7 @@ def test_operator_api(catalog, monkeypatch):
         paths = {
             "spatial-objects.sqlite3": catalog.path,
             "object-observations.sqlite3": catalog.path.parent / "observations.sqlite3",
+            "room-map-bindings.json": catalog.path.parent / "room-map-bindings.json",
         }
         return paths.get(kwargs["file_name"], catalog.maps.root)
 
@@ -578,6 +660,30 @@ def test_operator_api(catalog, monkeypatch):
             client.get(base + "/suggestions?observation_id=" + "0" * 64).status_code
             == 404
         )
+        map_record = put(catalog.maps)
+        assigned_room = RoomRef(
+            building_id="house", level_id="ground", room_id="kitchen"
+        )
+        bindings_path = resolve_state_path(file_name="room-map-bindings.json")
+        bindings_path.write_text(
+            BindingSnapshot(
+                bindings=[
+                    RoomMapBinding(map=map_record.reference(), room=assigned_room)
+                ]
+            ).model_dump_json()
+        )
+        body.update(
+            assigned_room.model_dump(),
+            initial_placement=point(map_record),
+            idempotency_key="bound-object",
+        )
+        bound = client.post(base, json=body)
+        assert bound.status_code == 200 and bound.json()["room_id"] == "kitchen"
+        rejected = client.post(
+            base, json={**body, "room_id": "living", "idempotency_key": "wrong-room"}
+        )
+        assert rejected.status_code == 409
+        assert rejected.json() == {"detail": "object_scope_mismatch"}
     assert operations
 
 

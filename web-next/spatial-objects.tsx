@@ -193,9 +193,9 @@ export function SpatialObjects(props:Readonly<ObjectProps&{lang:Language; prelim
         <label>{t("objectCategory")} <select value={category} disabled={pending} onChange={event=>setCategory(event.target.value)}>
           <option value="">{t("objectAll")}</option>{categories.map(value=><option key={value.category_id} value={value.category_id}>{value.labels[lang]}</option>)}
         </select></label>
-        <label>{t("objectRoom")} <select value={room} disabled={pending} onChange={event=>setRoom(event.target.value)}>
+        {!props.workspaceRoom && <label>{t("objectRoom")} <select value={room} disabled={pending} onChange={event=>setRoom(event.target.value)}>
           <option value="">{t("objectAll")}</option>{[...new Set([...(room?[room]:[]),...maps.flatMap(item=>item.room?[item.room]:[]),...rows.flatMap(row=>row.room_id?[row.room_id]:[])])].map(id=><option key={id}>{id}</option>)}
-        </select></label>
+        </select></label>}
         <label><input type="checkbox" checked={scope} disabled={!mapSummary} onChange={event=>setScope(event.target.checked)}/>{t("objectMapRoomScope")}</label>
         <label><input type="checkbox" checked={showArchived} disabled={pending} onChange={event=>setShowArchived(event.target.checked)}/>{t("objectArchived")}</label>
         <ul className={styles.objectList}>{visibleRows.map(row=><li key={row.object_id}><button data-catalog-object={row.object_id} aria-pressed={row.object_id===activeId} disabled={pending} onClick={()=>openObject(row)}>

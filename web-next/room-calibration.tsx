@@ -25,7 +25,11 @@ type Capture = { cabinet_region?: CabinetRegion | null; id: string; source_id: s
 type Result = { cabinet_region?: CabinetRegion | null; source_id: string; plane_id: string; capture_id: string; modality?: string; status: string; reason?: string; validation_kind?: string; fit_count?: number; check_count?: number; median_error_cm?: number | null; max_error_cm?: number | null; tape_error_cm?: number | null; natural_error_cm?: number | null; natural_check_status?: string; support_px?: Point[]; point_errors?: { id: string; cm: number; px: number }[] };
 type Session = { id: string; room_id: string; room?: RoomRef | null; template_id: string; revision: number; state: string; measurements: Record<string, number>; rectangle_mode?: boolean; cabinet_flush_confirmed?: boolean; captures: Capture[]; stations?: Station[]; results: Result[]; profile_id?: string; base_profile_id?: string | null };
 type Profile = { id: string; room_id: string; room?: RoomRef | null; template_id: string; revision: number; results: Result[] };
-type Props = { request: Transport["request"]; frames: RefObject<Frame[]> };
+type Props = { request: Transport["request"]; frames: RefObject<Frame[]>; roomScope?: {building: string; level: string; room: string}; onDirty?: (value: boolean) => void };
+
+function matchesRoomScope(scope: Props["roomScope"], item: {room?: RoomRef | null}) {
+  return !scope || (item.room?.building_id === scope.building && item.room?.level_id === scope.level && item.room?.room_id === scope.room);
+}
 
 const sources = [
   { id: "xiaomi", modality: "rgb", label: "Xiaomi", hint: "Zachowaj ustawienie szerokiego kadru i zoom." },
@@ -377,12 +381,13 @@ function CaptureEditor({ request, session, capture, plane, measurement, busy, al
 
 type StationInput = Omit<Station, "id" | "status"> & { id?: string };
 type StationActions = {
+  onFormDirty: (value: boolean) => void;
   onSave: (value: StationInput, selected: (id: string) => void) => void;
   onDelete: (station: Station) => void;
   onAcquire: (station: Station) => void;
   onSelectCapture: (id: string) => void;
 };
-function StationForm({ request, session, station, scenes, available, busy, onSave, onDelete, onAcquire, onSelectCapture, selected }: Readonly<StationActions & {
+function StationForm({ request, session, station, scenes, available, busy, onSave, onDelete, onAcquire, onSelectCapture, selected, onFormDirty }: Readonly<StationActions & {
   request: Props["request"]; session: Session; station?: Station; scenes: Capture[]; available: string[]; busy: boolean; selected: (id: string) => void;
 }>) {
   const [robot, setRobot] = useState<RobotSource>(station?.source_id ?? (available.includes("rider") ? "rider" : available.includes("loona") ? "loona" : "rider"));
@@ -401,6 +406,11 @@ function StationForm({ request, session, station, scenes, available, busy, onSav
   const dirty = !station || station.source_id !== robot || station.scene_capture_id !== sceneId ||
     JSON.stringify(station.position) !== JSON.stringify(position) || JSON.stringify(station.heading) !== JSON.stringify(heading) ||
     station.cabinet_distance_cm !== distanceValue;
+  const formSnapshot = JSON.stringify([robot, sceneId, position, heading, distance.trim()]);
+  const initialSnapshot = useRef(formSnapshot);
+  const unsaved = !saved && (station ? dirty : formSnapshot !== initialSnapshot.current);
+  useEffect(() => onFormDirty(unsaved), [onFormDirty, unsaved]);
+  useEffect(() => () => onFormDirty(false), [onFormDirty]);
   const image = useImage(request, scene ? `${endpoint}/sessions/${session.id}/captures/${scene.id}/image` : undefined);
   const polygon = scene ? floorPolygon(scene.points) : [];
   const markers: Points = { ...corners(scene?.points ?? {}), ...(position ? { P: position } : {}), ...(heading ? { K: heading } : {}) };
@@ -455,23 +465,26 @@ function StationForm({ request, session, station, scenes, available, busy, onSav
     {linked.map((item, index) => <button type="button" key={item.id} disabled={busy} onClick={() => onSelectCapture(item.id)}>Zdjęcie {index + 1} · {item.confirmed ? "potwierdzone" : "oznacz narożniki"}</button>)}
   </section>;
 }
-function StationPanel({ session, activeCapture, ...props }: Readonly<StationActions & { request: Props["request"]; session: Session; available: string[]; busy: boolean; activeCapture?: Capture }>) {
+function StationPanel({ session, activeCapture, formDirty, ...props }: Readonly<StationActions & { request: Props["request"]; session: Session; available: string[]; busy: boolean; activeCapture?: Capture; formDirty: boolean }>) {
   const stations = session.stations ?? [];
   const [selectedId, setSelectedId] = useState(activeCapture?.station_id ?? stations[0]?.id ?? "");
   const station = stations.find(item => item.id === selectedId);
   const scenes = session.captures.filter(guideScene);
+  function chooseStation(id: string) {
+    if (id !== selectedId && (!formDirty || window.confirm("Odrzucić niezapisane zmiany ustawienia robota?"))) setSelectedId(id);
+  }
   return <section className={styles.box}>
     <h3>Ustaw Ridera lub Loonę</h3>
     {!scenes.length && <p className={styles.note}>Najpierw w etapie Scena Xiaomi zatrzymaj obraz dywanu, potwierdź ustawienie kamery i zapisz cztery narożniki.</p>}
     {!!stations.length && <div className={styles.row}>
-      {stations.map((item, index) => <button type="button" key={item.id} disabled={props.busy} aria-pressed={item.id === selectedId} onClick={() => setSelectedId(item.id)}>{sourceLabel(item.source_id)} · pozycja {index + 1}</button>)}
-      {!session.profile_id && <button type="button" disabled={props.busy} aria-pressed={!station} onClick={() => setSelectedId("")}>Dodaj ustawienie</button>}
+      {stations.map((item, index) => <button type="button" key={item.id} disabled={props.busy} aria-pressed={item.id === selectedId} onClick={() => chooseStation(item.id)}>{sourceLabel(item.source_id)} · pozycja {index + 1}</button>)}
+      {!session.profile_id && <button type="button" disabled={props.busy} aria-pressed={!station} onClick={() => chooseStation("")}>Dodaj ustawienie</button>}
     </div>}
     {(scenes.length > 0 || station) && <StationForm key={station?.id ?? "new"} {...props} session={session} station={station} scenes={scenes} selected={setSelectedId}/>}
   </section>;
 }
 
-export function RoomCalibration({ request, frames }: Readonly<Props>) {
+export function RoomCalibration({ request, frames, roomScope, onDirty }: Readonly<Props>) {
   const [templates, setTemplates] = useState<Template[]>([]);
   const [rooms, setRooms] = useState<RoomOption[]>([]);
   const [drafts, setDrafts] = useState<Session[]>([]);
@@ -493,6 +506,7 @@ export function RoomCalibration({ request, frames }: Readonly<Props>) {
   const [referenceRobot, setReferenceRobot] = useState<RobotSource | "">("");
   const [busy, setBusy] = useState(false);
   const [editorDirty, setEditorDirty] = useState(false);
+  const [stationDirty, setStationDirty] = useState(false);
   const [editorVersion, setEditorVersion] = useState(0);
   const navigationBusy = busy || editorDirty;
   const [error, setError] = useState("");
@@ -513,6 +527,12 @@ export function RoomCalibration({ request, frames }: Readonly<Props>) {
   }];
   const sceneReady = session?.captures.some(guideScene);
   const freshCaptures = session?.captures.filter(item => item.source_id === "xiaomi" ? item.xiaomi_view?.orientation_confirmed : item.station_id || !["rider", "loona"].includes(item.source_id)) ?? [];
+  const dimensionsDirty = !!session && !saved && allDimensions.some(({id}) =>
+    (values[id]?.trim() ? decimal(values[id]) : undefined) !== session.measurements[id]);
+  const viewDirty = !!session && !saved && JSON.stringify(view) !== JSON.stringify(xiaomiInputs(session.captures.filter(item => item.source_id === "xiaomi" && item.xiaomi_view).at(-1)?.xiaomi_view));
+  const unsaved = editorDirty || dimensionsDirty || stationDirty || viewDirty || busy;
+  useEffect(() => onDirty?.(unsaved), [unsaved, onDirty]);
+  useEffect(() => () => onDirty?.(false), [onDirty]);
   useEffect(() => {
     function update() {
       const current = [...new Set((frames.current ?? []).filter(frame => frame.origin === "upload" && frame.images?.rgb).map(frame => frame.source_id))].sort();
@@ -554,14 +574,15 @@ export function RoomCalibration({ request, frames }: Readonly<Props>) {
     ]).then(([catalog, saved, published]) => {
       if (controller.signal.aborted) return;
       setTemplates(catalog.templates); setTemplateId(catalog.templates[0]?.id ?? "");
-      const availableRooms = catalog.rooms ?? [];
+      const availableRooms = (catalog.rooms ?? []).filter(option => matchesRoomScope(roomScope, option));
       setRooms(availableRooms);
       const salon = availableRooms.findIndex(item => /salon/i.test(item.label));
       setRoomIndex(Math.max(0, salon));
-      setDrafts(saved.sessions); setProfiles(published.profiles); setLoaded(true);
+      const matchesScope = (item: {room?: RoomRef | null}) => matchesRoomScope(roomScope, item);
+      setDrafts(saved.sessions.filter(matchesScope)); setProfiles(published.profiles.filter(matchesScope)); setLoaded(true);
     }).catch(() => { if (!controller.signal.aborted) { setError("Nie udało się odczytać sesji kalibracji. Odśwież panel."); setLoaded(true); } });
     return () => controller.abort();
-  }, [request]);
+  }, [request, roomScope?.building, roomScope?.level, roomScope?.room]);
 
   function open(next: Session) {
     const recentScene = next.captures.filter(item => item.source_id === "xiaomi" && item.plane_id === "floor").at(-1);
@@ -610,6 +631,7 @@ export function RoomCalibration({ request, frames }: Readonly<Props>) {
       setValues(inputValues(updated));
   }
   function saveDimensions(next?: number) {
+    if (next !== undefined && next !== stage && stationDirty && !window.confirm("Odrzucić niezapisane zmiany ustawienia robota?")) return;
     void act(async () => {
       await storeDimensions();
       if (next !== undefined) setStage(next);
@@ -650,7 +672,10 @@ export function RoomCalibration({ request, frames }: Readonly<Props>) {
     const frame_ref = distinct.values().next().value?.frame_ref as FrameRef | undefined;
     const next = await patchSession("captures", "POST", { source_id: chosenSource, modality, plane_id: chosenPlane, role: "fit", ...(chosenSource === "xiaomi" ? (nativeFrame ? { frame_ref: nativeFrame } : {}) : (frame_ref ? { frame_ref } : {})), ...(station ? { station_id: station.id } : {}), ...(chosenSource === "xiaomi" ? { native_resolution: true, xiaomi_view: xiaomiView(view) } : {}) });
     const added = next.captures.find(item => !session?.captures.some(previous => previous.id === item.id));
-    if (added) { setCaptureId(added.id); setPlaneId(added.plane_id); setMeasurement(undefined); }
+    if (added) {
+      setCaptureId(added.id); setPlaneId(added.plane_id); setMeasurement(undefined);
+      if (added.source_id === "xiaomi") setView(xiaomiInputs(added.xiaomi_view));
+    }
   }
   function acquire(station?: Station) {
     void act(() => captureFrame(station));
@@ -753,19 +778,20 @@ export function RoomCalibration({ request, frames }: Readonly<Props>) {
   }
   function calculate() {
     if (editorDirty) return;
+    if (stationDirty && !window.confirm("Odrzucić niezapisane zmiany ustawienia robota?")) return;
     if (saved) { setStage(3); return; }
     void act(async () => { await storeDimensions(); await patchSession("solve", "POST", {}); await patchSession("validate", "POST", {}); setStage(3); });
   }
 
   return <section className={styles.wizard} aria-label="Kalibracja pomieszczenia">
-    <header className={styles.header}><div><h2><Ruler size={21}/> Kalibracja pomieszczenia</h2><p>Zacznij od świeżego zdjęcia Xiaomi. Zmierz prostokąt dywanu, a następnie ustaw roboty w wybranym punkcie i wykonaj zdjęcia szafki.</p></div>{session && <div className={styles.row}><button type="button" disabled={navigationBusy} onClick={() => { setSession(undefined); setCaptureId(""); }}>Lista sesji</button>{!saved && <button type="button" className={styles.danger} disabled={navigationBusy} onClick={() => void act(() => deleteSession(session))}>Usuń szkic</button>}</div>}</header>
+    <header className={styles.header}><div><h2><Ruler size={21}/> Kalibracja pomieszczenia</h2><p>Zacznij od świeżego zdjęcia Xiaomi. Zmierz prostokąt dywanu, a następnie ustaw roboty w wybranym punkcie i wykonaj zdjęcia szafki.</p></div>{session && <div className={styles.row}><button type="button" disabled={navigationBusy} onClick={() => { if (unsaved && !window.confirm("Odrzucić niezapisane zmiany kalibracji?")) return; setSession(undefined); setCaptureId(""); }}>Lista sesji</button>{!saved && <button type="button" className={styles.danger} disabled={navigationBusy} onClick={() => void act(() => deleteSession(session))}>Usuń szkic</button>}</div>}</header>
     {error && <p role="alert" className={styles.error}>{error}</p>}
     {!loaded && <p role="status">Wczytywanie kalibracji…</p>}
     {loaded && !session && <div className={styles.layout}>
-      <section className={styles.box}><h3>Rozpocznij sesję</h3><label>Pomieszczenie{rooms.length ? <select value={roomIndex} onChange={event => setRoomIndex(Number(event.target.value))}>{rooms.map((item, index) => <option key={`${item.room.building_id}-${item.room.level_id}-${item.room.room_id}`} value={index}>{item.label}</option>)}</select> : <input value={roomId} onChange={event => setRoomId(event.target.value)} />}</label>
+      <section className={styles.box}><h3>Rozpocznij sesję</h3><label>Pomieszczenie{rooms.length ? <select disabled={!!roomScope} value={roomIndex} onChange={event => setRoomIndex(Number(event.target.value))}>{rooms.map((item, index) => <option key={`${item.room.building_id}-${item.room.level_id}-${item.room.room_id}`} value={index}>{item.label}</option>)}</select> : <input disabled={!!roomScope} value={roomScope?.room ?? roomId} onChange={event => setRoomId(event.target.value)} />}</label>
         <label>Wzorzec<select value={templateId} onChange={event => setTemplateId(event.target.value)}>{templates.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
         <p>Wystarczą dwa wymiary wybranej powierzchni. Możesz skalibrować tylko dywan albo tylko szafkę.</p>
-        <button type="button" className={styles.primary} disabled={navigationBusy || !templateId || (!rooms.length && !roomId.trim())} onClick={() => void act(() => createSession(templateId, rooms[roomIndex]?.room.room_id ?? roomId.trim(), rooms[roomIndex]?.room))}>Nowa sesja <ChevronRight size={17}/></button>
+        <button type="button" className={styles.primary} disabled={navigationBusy || !templateId || (!!roomScope && !rooms.length) || (!rooms.length && !roomId.trim())} onClick={() => void act(() => createSession(templateId, rooms[roomIndex]?.room.room_id ?? roomId.trim(), rooms[roomIndex]?.room))}>Nowa sesja <ChevronRight size={17}/></button>
       </section>
       <section className={styles.box}><h3>Szkice</h3>{!activeDrafts.length && <p>Nie ma otwartych szkiców.</p>}
         {activeDrafts.map(item => <div key={item.id} className={styles.listItem}><button type="button" disabled={navigationBusy} className={styles.sessionButton} onClick={() => void act(() => resume(item.id))}><strong>{roomLabel(item)} · Szkic</strong><small>{dimensionCount(item.measurements)} wymiary · {item.captures.length} ujęć</small></button><button type="button" className={styles.danger} disabled={navigationBusy} onClick={() => void act(() => deleteSession(item))}>Usuń szkic</button></div>)}
@@ -802,7 +828,7 @@ export function RoomCalibration({ request, frames }: Readonly<Props>) {
       </>}
       {stage === 2 && <>
         <div className={styles.layout}>
-          <StationPanel request={request} session={session} activeCapture={capture} available={available} busy={navigationBusy} onSave={saveStation} onDelete={deleteStation} onAcquire={acquire} onSelectCapture={setCaptureId}/>
+          <StationPanel request={request} session={session} activeCapture={capture} available={available} busy={navigationBusy} onSave={saveStation} onDelete={deleteStation} onAcquire={acquire} onSelectCapture={setCaptureId} onFormDirty={setStationDirty} formDirty={stationDirty}/>
           {renderCaptureList()}
         </div>
         {renderSelectedCapture()}
@@ -820,7 +846,7 @@ export function RoomCalibration({ request, frames }: Readonly<Props>) {
         <div className={styles.results}>{session.results.map(result => <article key={result.capture_id} className={styles.result}><div className={styles.subhead}><strong>{sourceLabel(result.source_id, result.modality)} · {template.planes.find(plane => plane.id === result.plane_id)?.label ?? result.plane_id}{result.cabinet_region === "right_door" && " · prawe drzwiczki"}</strong><span className={styles.status} data-status={result.status}>{resultStatus(result)}</span></div><small>{(result.modality ?? "rgb").toUpperCase()}</small><dl><div><dt>Dopasowane narożniki</dt><dd>{result.fit_count ?? 0}/4</dd></div>{result.cabinet_region === "right_door" && typeof session.measurements.cabinet_door_width === "number" && <div><dt>Szerokość drzwiczek</dt><dd>{measuredCm(session.measurements.cabinet_door_width)}</dd></div>}{typeof result.natural_error_cm === "number" && <div><dt>Błąd odcinka kontrolnego</dt><dd>{numberCm(result.natural_error_cm)}</dd></div>}{typeof result.tape_error_cm === "number" && <div><dt>Błąd miarki</dt><dd>{numberCm(result.tape_error_cm)}</dd></div>}</dl>{result.reason && <p>{reasonMessage(result.reason)}</p>}{result.natural_check_status === "missing_points" && <p>Odcinek kontrolny został zmierzony. Wskaż {result.cabinet_region === "right_door" ? "jego punkt" : "oba jego punkty"} na zdjęciu, aby go sprawdzić.</p>}<button type="button" onClick={() => { setCaptureId(result.capture_id); setStage(1); }}>{saved ? "Zobacz ujęcie" : "Sprawdź lub popraw ujęcie"}</button></article>)}</div>
         {!!session.stations?.length && <div className={styles.note}>{session.stations.map(item => <p key={item.id}>{sourceLabel(item.source_id)} · {stationStatus(item)}{item.cabinet_distance_cm !== null && ` · odległość do szafki ${item.cabinet_distance_cm} cm`}</p>)}<button type="button" onClick={() => setStage(2)}>Zobacz ustawienia robotów</button></div>}
         <div className={styles.row}><button type="button" disabled={navigationBusy} onClick={() => setStage(1)}><ChevronLeft size={17}/> {saved ? "Zobacz ujęcia" : "Uzupełnij ujęcia"}</button><button type="button" disabled={navigationBusy || saved} onClick={() => void act(async () => { await patchSession("solve", "POST", {}); await patchSession("validate", "POST", {}); })}>Oblicz ponownie</button><button type="button" className={styles.primary} disabled={navigationBusy || !session.results.some(item => item.status === "validated" || item.status === "calibrated") || saved || !!session.stations?.some(item => item.status !== "complete")} onClick={() => void act(async () => {
-          await patchSession("commit", "POST", {}); const published = await request<{ profiles: Profile[] }>(endpoint + "/profiles"); setProfiles(published.profiles);
+          await patchSession("commit", "POST", {}); const published = await request<{ profiles: Profile[] }>(endpoint + "/profiles"); setProfiles(published.profiles.filter(item => matchesRoomScope(roomScope, item)));
         })}><Check size={16}/> Zapisz profil i dowody</button></div>
         {session.profile_id && <div className={styles.note}><strong>Profil zapisany.</strong><p>Zapisane pomiary i zdjęcia możesz później poprawić lub uzupełnić.</p>{profiles.find(item => item.id === session.profile_id) && <button type="button" disabled={navigationBusy} onClick={() => void act(() => exportMeasurements(profiles.find(item => item.id === session.profile_id)!))}><Download size={16}/> Pobierz pomiary do map</button>}<button type="button" disabled={navigationBusy} onClick={() => void act(() => createSession(session.template_id, session.room_id, session.room))}>Popraw pomiary lub ujęcia</button></div>}
       </section>}

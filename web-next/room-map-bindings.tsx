@@ -32,7 +32,7 @@ function zones(record: MapRecord, t: Translate): Zone[] {
   return values;
 }
 
-export function useRoomMapBindings(request: Transport["request"], enabled: boolean) {
+export function useRoomMapBindings(request: Transport["request"], enabled: boolean, bindingRevision?: number) {
   const [result, setResult] = useState<{request: Transport["request"]; data?: Snapshot}>();
   const [attempt, setAttempt] = useState(0);
   const [pending, setPending] = useState<Transport["request"]>();
@@ -41,9 +41,15 @@ export function useRoomMapBindings(request: Transport["request"], enabled: boole
   requestRef.current = request;
   const mutation = useRef<{request: Transport["request"]} | undefined>(undefined);
   const reading = useRef<AbortController | undefined>(undefined);
+  const knownRevision = useRef<{request: Transport["request"]; revision?: number}>({request, revision: bindingRevision});
+  if (knownRevision.current.request !== request || bindingRevision !== undefined) {
+    knownRevision.current = {request, revision: bindingRevision};
+  }
+  const expectedRevision = knownRevision.current.revision;
   const current = result?.request === request ? result : undefined;
   const snapshot = current?.data;
-  const busy = pending === request;
+  const stale = snapshot !== undefined && expectedRevision !== undefined && snapshot.revision < expectedRevision;
+  const busy = pending === request || stale;
   const error = failure?.request === request ? failure.reason : undefined;
   useEffect(() => {
     if (!enabled) return;
@@ -52,12 +58,16 @@ export function useRoomMapBindings(request: Transport["request"], enabled: boole
     request<Snapshot>(path, {cache: "no-store", signal: controller.signal})
       .then(data => {
         if (controller.signal.aborted) return;
+        if (expectedRevision !== undefined && data.revision < expectedRevision) throw new Error("binding_revision");
         setResult(previous => previous?.request === request && previous.data &&
           previous.data.revision > data.revision ? previous : {request, data});
       })
-      .catch(() => {if (!controller.signal.aborted) setResult({request});});
+      .catch(() => {
+        if (!controller.signal.aborted) setResult(previous => previous?.request === request && previous.data &&
+          previous.data.revision >= (expectedRevision ?? 0) ? previous : {request});
+      });
     return () => controller.abort();
-  }, [request, attempt, enabled]);
+  }, [request, attempt, enabled, expectedRevision]);
   function reload() {
     setResult(undefined);
     setFailure(undefined);
@@ -87,18 +97,18 @@ export function useRoomMapBindings(request: Transport["request"], enabled: boole
       }
     }
   }
-  return {snapshot, failed: current !== undefined && !snapshot, error, busy, reload, save};
+  return {snapshot, failed: current !== undefined && !current.data, error, busy, reload, save};
 }
 
 type BindingsState = ReturnType<typeof useRoomMapBindings>;
 
-export function RoomMapContext({room, onRoom, filter, setFilter, state, t}: Readonly<{
+export function RoomMapContext({room, onRoom, filter, setFilter, state, t, showLocation = true}: Readonly<{
   room: LocationValue; onRoom: (value: LocationValue) => void; filter: boolean;
-  setFilter: (filter: boolean) => void; state: BindingsState; t: Translate;
+  setFilter: (filter: boolean) => void; state: BindingsState; t: Translate; showLocation?: boolean;
 }>) {
   return <section className={styles.scanPane}>
     <div className={styles.scanActions}>
-      <LocationFields value={room} onChange={onRoom} t={t} autoDefault disabled={state.busy}/>
+      {showLocation && <LocationFields value={room} onChange={onRoom} t={t} autoDefault disabled={state.busy}/>}
       <label><input type="checkbox" checked={filter} onChange={event => setFilter(event.target.checked)}
         disabled={state.busy || (!filter && (!state.snapshot || !room.room))}/>{t("mapRoomOnly")}</label>
     </div>

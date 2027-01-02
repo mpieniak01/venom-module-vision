@@ -35,6 +35,7 @@ from .object_contracts import (
     SplitObject,
 )
 from .object_taxonomy import CATEGORY_IDS, resolve_label
+from .room_map_bindings import BindingReadError, read_bindings
 from .shared_space import SharedSpaceCatalog
 from .sources import Contract
 from .spatial_map import (
@@ -115,9 +116,10 @@ def _limit(limit):
 
 
 class ObjectCatalog:
-    def __init__(self, path: Path, maps: MapCatalog):
+    def __init__(self, path: Path, maps: MapCatalog, bindings_path: Path | None = None):
         self.path = path
         self.maps = maps
+        self.bindings_path = bindings_path
 
     @contextmanager
     def _connection(
@@ -242,6 +244,56 @@ class ObjectCatalog:
                 (*values, limit + 1),
             ).fetchall()
             return _window(rows, ObjectRecord, "object_id", limit, "objects")
+
+    def room_refs(self, building_id, level_id, room_id):
+        """Bounded room summary and revision of its complete active object set."""
+        scope = tuple(_validate(_id, item) for item in (building_id, level_id, room_id))
+        references = []
+        revision = sha256()
+        count = 0
+        with self._connection(write=False) as connection:
+            rows = connection.execute(
+                "SELECT record FROM objects WHERE building_id=? AND level_id=? AND room_id=? AND state='active' ORDER BY id",
+                scope,
+            )
+            for (record_json,) in rows:
+                data = record_json.encode("utf-8")
+                revision.update(len(data).to_bytes(8, "big"))
+                revision.update(data)
+                count += 1
+                if len(references) == 100:
+                    continue
+                record = _decode(ObjectRecord, record_json)
+                if (
+                    record.building_id,
+                    record.level_id,
+                    record.room_id,
+                ) != scope or record.state != "active":
+                    raise ObjectError("object_storage_corrupt")
+                placement = record.current_placement
+                references.append(
+                    {
+                        "object_id": record.object_id,
+                        "revision": record.revision,
+                        "display_name": record.display_name,
+                        "category_id": record.category_id,
+                        "placement": {
+                            "map": placement.map.model_dump(mode="json"),
+                            "frame_id": placement.frame_id,
+                            "placement_id": placement.placement_id,
+                            "status": placement.status,
+                        }
+                        if placement
+                        else None,
+                    }
+                )
+        return {
+            "status": "available",
+            "revision": revision.hexdigest(),
+            "count": count,
+            "objects": references,
+            "truncated": count > len(references),
+        }
 
     def history(self, object_id, *, cursor=None, limit=50):
         return self._timeline(
@@ -374,22 +426,60 @@ class ObjectCatalog:
             raise ObjectError("object_map_invalid")
         return record.document
 
+    def _assigned_rooms(self, ref: MapRef):
+        if self.bindings_path is None:
+            return None
+        try:
+            bindings = read_bindings(self.bindings_path).bindings
+        except (OSError, BindingReadError) as exc:
+            raise ObjectError("object_storage_unavailable") from exc
+        matching = [
+            binding
+            for binding in bindings
+            if (binding.map.map_id, binding.map.revision) == (ref.map_id, ref.revision)
+        ]
+        if not matching:
+            return None
+        return {binding.room.key() for binding in matching if binding.map == ref}
+
     @staticmethod
-    def _scope(document, fields):
-        for map_id, object_id in (
-            (document.building, fields.building_id),
-            (document.level, fields.level_id),
-            (document.room, fields.room_id),
-        ):
-            if map_id is not None and object_id is not None and map_id != object_id:
-                raise ObjectError("object_scope_mismatch")
+    def _metadata_scope(document):
+        return document.building, document.level, document.room
+
+    @staticmethod
+    def _object_scope(fields):
+        return fields.building_id, fields.level_id, fields.room_id
+
+    @staticmethod
+    def _scope_matches(room, scope):
+        return all(
+            a is None or b is None or a == b for a, b in zip(room, scope, strict=True)
+        )
+
+    def _scope(self, document, fields, ref, *, historical=False):
+        scope = self._object_scope(fields)
+        metadata = self._metadata_scope(document)
+        if historical and self._scope_matches(metadata, scope):
+            return
+        rooms = self._assigned_rooms(ref)
+        if rooms is None:
+            rooms = {metadata}
+        if not any(self._scope_matches(room, scope) for room in rooms):
+            raise ObjectError("object_scope_mismatch")
 
     def _placement(
-        self, item: PlacementInput, record: ObjectRecord, *, document=None
+        self,
+        item: PlacementInput,
+        record: ObjectRecord,
+        *,
+        document=None,
+        validate_scope=True,
+        historical_scope=False,
     ) -> Placement:
         if document is None:
             document = self._map(item.map)
-        self._scope(document, record)
+        if validate_scope:
+            self._scope(document, record, item.map, historical=historical_scope)
         if (item.frame_id, item.unit, item.axes) != (
             document.frame.id,
             document.frame.unit,
@@ -537,7 +627,12 @@ class ObjectCatalog:
                     ).model_dump(),
                 )
             elif result.current_placement:
-                self._placement(result.current_placement, result)
+                self._placement(
+                    result.current_placement,
+                    result,
+                    validate_scope=self._object_scope(record)
+                    != self._object_scope(result),
+                )
             return self._save(
                 connection,
                 result,
@@ -579,7 +674,10 @@ class ObjectCatalog:
                 ObjectRecord, snapshot, revision=record.revision + 1, updated_ms=_now()
             )
             if snapshot.current_placement:
-                placement = self._placement(snapshot.current_placement, result)
+                # Revert copies a previously authorized local historical record.
+                placement = self._placement(
+                    snapshot.current_placement, result, validate_scope=False
+                )
                 result = _copy(
                     ObjectRecord, result, current_placement=placement.model_dump()
                 )
@@ -835,12 +933,19 @@ class ObjectCatalog:
                 ):
                     raise ObjectError("invalid_object_request")
                 document = self._map(proposal.map)
+                assigned = self._assigned_rooms(proposal.map)
+                if assigned is None:
+                    scope = self._metadata_scope(document)
+                elif len(assigned) == 1:
+                    scope = next(iter(assigned))
+                else:
+                    raise ObjectError("object_scope_mismatch")
                 fields = ObjectFields(
                     category_id=item.category_id or proposal.category_id,
                     display_name=item.display_name or proposal.raw_label,
-                    building_id=document.building,
-                    level_id=document.level,
-                    room_id=document.room,
+                    building_id=scope[0],
+                    level_id=scope[1],
+                    room_id=scope[2],
                 )
                 moved = self._create(
                     connection, fields, proposal, "proposal", item.reason

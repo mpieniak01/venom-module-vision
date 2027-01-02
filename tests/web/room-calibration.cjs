@@ -28,7 +28,8 @@ async function run() {
       import styles from "./web-next/vision.module.css";
       const request = async (path, init) => window.mock(path, { method:init?.method, body:init?.body });
       window.frames = {current:[{source_id:"xiaomi",origin:"upload",images:{rgb:${JSON.stringify(image)}},frame_ref:${JSON.stringify(frame_ref)}},{source_id:"rider",session_id:"rider-live",origin:"upload",images:{rgb:${JSON.stringify(image)}}}]};
-      createRoot(document.getElementById("app")).render(<div className={styles.panel}><RoomCalibration request={request} frames={window.frames}/></div>);
+      const dirty = value => { window.calibrationDirty = value; };
+      createRoot(document.getElementById("app")).render(<div className={styles.panel}><RoomCalibration request={request} frames={window.frames} roomScope={{building:"home",level:"i",room:"salon"}} onDirty={dirty}/></div>);
       `, resolveDir:root, loader:"tsx" }, jsx:"automatic", nodePaths:[join(host,"node_modules")], bundle:true, write:false, outdir:"out", define:{ "process.env.NODE_ENV":'"production"' },
   });
   const browser = await chromium.launch();
@@ -37,6 +38,8 @@ async function run() {
     const calls = [], errors = [];
     let session = { id:"s1", room_id:"salon", room, template_id:template.id, revision:1, state:"draft", measurements:{ AB:100, AD:50, E_x:-25 }, captures:[], results:[] };
     let profiles = [];
+    const foreignRoom = { building_id:"home", level_id:"i", room_id:"bedroom" };
+    const foreignProfile = { id:"foreign", room_id:"bedroom", room:foreignRoom, template_id:template.id, revision:1, results:[] };
     page.on("pageerror", error => errors.push(error.message));
     await page.exposeFunction("mock", (path, init) => {
       const body = init.body ? JSON.parse(init.body) : undefined;
@@ -45,8 +48,8 @@ async function run() {
         assert.deepEqual(body, { profile_id:"p1", revision:1 });
         return { unit:"cm", measurements:session.measurements };
       }
-      if (path.endsWith("/templates")) return { templates:[template], rooms:[{ room, label:"Dom / I / Salon" }] };
-      if (path.endsWith("/profiles")) return { profiles };
+      if (path.endsWith("/templates")) return { templates:[template], rooms:[{ room, label:"Dom / I / Salon" }, {room:foreignRoom, label:"Sypialnia"}] };
+      if (path.endsWith("/profiles")) return { profiles:[...profiles, foreignProfile] };
       if (path.endsWith("/sessions") && !init.method) return { sessions:session ? [session] : [] };
       if (path.endsWith("/sessions")) {
         assert.deepEqual(body, { room_id:"salon", room, template_id:template.id, rectangle_mode:true });
@@ -129,10 +132,13 @@ async function run() {
     }
     // Resume an old draft, preserving legacy fields until explicit deletion.
     await page.getByRole("button", { name:/Salon · Szkic/ }).click();
+    await page.waitForFunction(() => window.calibrationDirty === false);
     await page.getByRole("button", { name:/Wymiary/, exact:false }).filter({ hasText:"Wymiary" }).first().click();
     await page.getByRole("textbox", { name:"Szerokość A–B cm" }).fill("125,5");
+    await page.waitForFunction(() => window.calibrationDirty === true);
     await page.getByRole("button", { name:"Wyczyść Długość A–D" }).click();
     await page.getByRole("button", { name:"Zapisz wymiary" }).click();
+    await page.waitForFunction(() => window.calibrationDirty === false);
     await page.getByRole("button", { name:"Usuń wszystkie wymiary" }).waitFor();
     assert.deepEqual(session.measurements, { AB:125.5, E_x:-25 });
     page.once("dialog", dialog => dialog.accept());
@@ -145,12 +151,14 @@ async function run() {
     assert.equal(session, undefined);
     await page.getByRole("button", { name:"Nowa sesja" }).click();
     await page.getByRole("checkbox", { name:/Potwierdzam, że kamera Xiaomi/ }).check();
+    await page.waitForFunction(() => window.calibrationDirty === true);
     await page.evaluate(ref => window.frames.current.push({source_id:"xiaomi", origin:"upload", session_id:"other-stream", images:{rgb:window.frames.current[0].images.rgb}, frame_ref:{...ref, device_id:"other-cam", session_id:"other-stream"}}), frame_ref);
     const xiaomiChoice = page.getByRole("combobox", { name:"Urządzenie Xiaomi" });
     await xiaomiChoice.waitFor();
     assert.equal(await page.getByRole("button", { name:"Wykonaj ujęcie" }).isEnabled(), false);
     await xiaomiChoice.selectOption("cam");
     await page.getByRole("button", { name:"Wykonaj ujęcie" }).click();
+    await page.waitForFunction(() => window.calibrationDirty === false);
     await page.evaluate(() => { window.frames.current = window.frames.current.filter(frame => frame.frame_ref?.device_id !== "other-cam"); });
     page.once("dialog", dialog => dialog.accept());
     await page.getByRole("button", { name:"Usuń ujęcie" }).click();
@@ -272,7 +280,9 @@ async function run() {
     assert.equal(session.stations[0].cabinet_distance_cm, null);
     await editor.getByRole("button", { name:"Potwierdź i zapisz punkty" }).click();
     await station.getByLabel("Odległość od P do frontu szafki (cm)").fill("152,5");
+    await page.waitForFunction(() => window.calibrationDirty === true);
     await station.getByRole("button", { name:"Zapisz poprawki ustawienia" }).click();
+    await page.waitForFunction(() => window.calibrationDirty === false);
     await station.getByRole("button", { name:"Zrób zdjęcie referencyjne" }).and(station.locator("button:enabled")).waitFor();
     await page.getByRole("textbox", { name:"Szerokość szuflad CA–CB cm" }).fill("120");
     await page.getByRole("textbox", { name:"Wysokość CA–CD cm" }).fill("70");
@@ -305,6 +315,8 @@ async function run() {
     await page.getByText("Profil zapisany.").waitFor();
     await page.getByRole("button", { name:"Lista sesji" }).click();
     assert.equal(await page.getByRole("button", { name:"Zobacz wyniki" }).count(), 1);
+    assert.equal(await page.getByText("bedroom", {exact:true}).count(), 0);
+    assert.equal(await page.getByText("Sypialnia", {exact:true}).count(), 0);
     assert.equal(await page.getByText(/rev\.|Rewizja/).count(), 0);
     await page.getByRole("button", { name:"Zobacz wyniki" }).click();
     await page.getByText("Profil zapisany.").waitFor();

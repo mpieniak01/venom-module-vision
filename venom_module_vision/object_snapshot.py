@@ -344,8 +344,9 @@ def restore_snapshot(catalog: ObjectCatalog, envelope: SnapshotEnvelope):
         raise ObjectError("object_payload_too_large")
     events = _validate_events(snapshot)
 
-    # Revalidate every distinct placement and scope against exact current local map
-    # artifacts. Import does not create, activate, re-register or qualify a map.
+    # Revalidate every distinct placement against exact local map artifacts.
+    # Historic metadata assignments remain valid alongside current exact bindings.
+    # Import does not create, activate, re-register or qualify a map.
     @lru_cache(maxsize=2)
     def map_document(map_id, revision, digest):
         return catalog._map(MapRef(map_id=map_id, revision=revision, sha256=digest))
@@ -369,6 +370,7 @@ def restore_snapshot(catalog: ObjectCatalog, envelope: SnapshotEnvelope):
                     placement,
                     item,
                     document=map_document(ref.map_id, ref.revision, ref.sha256),
+                    historical_scope=True,
                 )
                 checked.add(key)
     for proposal in snapshot.proposals:

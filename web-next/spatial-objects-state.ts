@@ -8,10 +8,13 @@ import { endpoint,mapRef,mutationOptions,objectUrl,readOptions,refKey,sameMap,
   type Category,type Geometry,type HistoryEvent,type MapRef,type ObjectObservation,type ObjectProposal,type ObjectRecord,type PlacementInput } from "./spatial-objects-contract";
 
 export type Draft = Pick<ObjectRecord,"display_name"|"category_id"|"room_id"|"building_id"|"level_id"|"mobility"|"aliases"> & {placement:PlacementInput|null};
-const blank = (map?:Pick<Summary,"building"|"level"|"room">):Draft => ({
-  display_name:"",category_id:"unknown",aliases:[],room_id:map?.room??null,
-  building_id:map?.building??null,level_id:map?.level??null,mobility:"unknown",placement:null,
-});
+const blank = (map?:Pick<Summary,"building"|"level"|"room">, room?: LocationValue):Draft => {
+  const location = room?.building ? room : map;
+  return {
+    display_name:"",category_id:"unknown",aliases:[],room_id:location?.room || null,
+    building_id:location?.building || null,level_id:location?.level || null,mobility:"unknown",placement:null,
+  };
+};
 const editable = (record:ObjectRecord):Draft => {
   const {display_name,category_id,aliases,room_id,building_id,level_id,mobility,current_placement}=record;
   const placement=current_placement&&(({map,frame_id,unit,axes,geometry,method,space}:PlacementInput)=>({map,frame_id,unit,axes,geometry,method,space}))(current_placement);
@@ -76,10 +79,11 @@ function useObjectPages(request:Transport["request"],path:string|null,reload:num
 
 export type ObjectProps = Transport & {
   maps: Summary[]; selectedMap?: Summary; initialObject?: string; initialRoom?: string; onMapChange?: (map?: Summary, objectId?: string) => void; t:Translate;
+  workspaceRoom?: LocationValue;
   onDirty:(dirty:boolean)=>void; onCamera?:(source:string,device:string | undefined,id:string,map?:MapRef)=>void;
 };
 
-export function useObjectEditor({request,uuid,maps,selectedMap,initialObject,t,onDirty,onMapChange}:ObjectProps,filters:CatalogFilters) {
+export function useObjectEditor({request,uuid,maps,selectedMap,initialObject,t,onDirty,onMapChange,workspaceRoom}:ObjectProps,filters:CatalogFilters) {
   const [mapSelection,setMapSelection]=useState(selectedMap?refKey(selectedMap):"");
   const mapSummary=maps.find(item=>refKey(item)===mapSelection);
   const [map,setMap]=useState<MapRecord>();
@@ -90,8 +94,8 @@ export function useObjectEditor({request,uuid,maps,selectedMap,initialObject,t,o
   const [categoryState,setCategoryState]=useState<ReadState>("loading");
   const [categoryAttempt,setCategoryAttempt]=useState(0);
   const [active,setActive]=useState<ObjectRecord>();
-  const [draft,setDraft]=useState<Draft>(()=>blank(selectedMap));
-  const [base,setBase]=useState<Draft>(()=>blank(selectedMap));
+  const [draft,setDraft]=useState<Draft>(()=>blank(selectedMap, workspaceRoom));
+  const [base,setBase]=useState<Draft>(()=>blank(selectedMap, workspaceRoom));
   const [undo,setUndo]=useState<Draft[]>([]);
   const [redo,setRedo]=useState<Draft[]>([]);
   const [proposals,setProposals]=useState<ObjectProposal[]>([]);
@@ -107,10 +111,12 @@ export function useObjectEditor({request,uuid,maps,selectedMap,initialObject,t,o
   const [error,setError]=useState<"conflict"|"failed"|"saved"|"snapshot_conflict"|"snapshot_failed"|"exported"|"imported">();
   const [importReceipt,setImportReceipt]=useState<{objects:number;events:number;proposals:number}>();
   const [reload,setReload]=useState(0);
-  const hasFilters=Boolean(filters.category||filters.room||filters.showArchived);
+  const roomQuery = filters.room ? {room_id: filters.room, ...(workspaceRoom?.building && workspaceRoom.level ?
+    {building_id: workspaceRoom.building, level_id: workspaceRoom.level} : {})} : {};
+  const hasFilters=Boolean(filters.category||(!workspaceRoom&&filters.room)||filters.showArchived);
   const filterPath=hasFilters?endpoint+query({limit:"50",...(!filters.showArchived?{state:"active"}:{}),
-    ...(filters.category?{category_id:filters.category}:{}),...(filters.room?{room_id:filters.room}:{})}):null;
-  const basePage=useObjectPages(request,endpoint+query({state:"active"}),reload);
+    ...(filters.category?{category_id:filters.category}:{}),...roomQuery}):null;
+  const basePage=useObjectPages(request,endpoint+query({state:"active",...(workspaceRoom ? roomQuery : {})}),reload);
   const filteredPage=useObjectPages(request,filterPath,reload);
   const sidebarPage=hasFilters?filteredPage:basePage;
   const mergeBase=basePage.mergeKnown;
@@ -178,10 +184,11 @@ export function useObjectEditor({request,uuid,maps,selectedMap,initialObject,t,o
   }
   function open(record?:ObjectRecord) {
     if(!mayDiscard())return false;
+    onDirty(false);
     initialLoaded.current=onMapChange?record?.object_id:initialObject;
     setActive(record);
     setDetailReload(n=>n+1);
-    const value=record?editable(record):blank(currentMap?.document ?? mapSummary);
+    const value=record?editable(record):blank(currentMap?.document ?? mapSummary, workspaceRoom);
     setDraft(value);setBase(value);setUndo([]);setRedo([]);setError(undefined);setHits([]);setSelectedHit(undefined);setHistoryMarker(null);
     setMode(null);
     const match=record?.current_placement&&maps.find(item=>sameMap(item,record.current_placement!.map));
@@ -191,11 +198,12 @@ export function useObjectEditor({request,uuid,maps,selectedMap,initialObject,t,o
   }
   function chooseMap(value:string) {
     if(!mayDiscard())return false;
+    onDirty(false);
     onMapChange?.(maps.find(item=>refKey(item)===value),activeId);
     setMapSelection(value);setHits([]);setSelectedHit(undefined);setHistoryMarker(null);setMapFailed(false);
     restoreDraft();
     if (!active) {
-      const next = blank(maps.find(item=>refKey(item)===value));
+      const next = blank(maps.find(item=>refKey(item)===value), workspaceRoom);
       setDraft(next); setBase(next);
     }
     return true;

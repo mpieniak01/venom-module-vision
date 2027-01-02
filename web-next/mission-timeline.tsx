@@ -69,7 +69,7 @@ type Trace = {
   spans: { state: "moving" | "stopped" | "unknown"; start_ms: number; end_ms: number; reason: Reason | null }[];
   decisions: Record<typeof stages[number], number | null>[];
 } & Record<typeof metrics[number], { count: number; p50: number | null; p95: number | null; p99: number | null }>;
-type Props = { t: Translate; lang: Language; request: Transport["request"] };
+type Props = { t: Translate; lang: Language; request: Transport["request"]; expanded?: boolean };
 
 function Chart({ trace, lang }: Readonly<{trace: Trace; lang: Language}>) {
   const local = translateTrace(lang);
@@ -129,7 +129,7 @@ function Chart({ trace, lang }: Readonly<{trace: Trace; lang: Language}>) {
   </section>;
 }
 
-export function MissionTimeline({ t, lang, request }: Readonly<Props>) {
+export function MissionTimeline({ t, lang, request, expanded }: Readonly<Props>) {
   const [trace, setTrace] = useState<Trace>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState(false);
@@ -156,7 +156,7 @@ export function MissionTimeline({ t, lang, request }: Readonly<Props>) {
     }
   }
 
-  return <details className={panel.sources}>
+  return <details className={panel.sources} open={expanded}>
     <summary><span className={panel.mapTitle}><Activity size={18}/>{local("title")}</span></summary>
     <div className={styles.controls}>
       <p>{local("intro")}</p>

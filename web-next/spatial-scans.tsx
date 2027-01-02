@@ -1,4 +1,4 @@
-import { LocationFields, useLocationNames } from "./spatial-locations";
+import { LocationFields, useLocationNames, type LocationValue } from "./spatial-locations";
 import { UsbCamera } from "./usb-camera";
 import { useEffect, useRef, useState } from "react";
 import { type Translate } from "./messages";
@@ -272,9 +272,9 @@ function SourceEditor({ session, source, request, mutate, busy, onOpenMap, onPre
   </section>;
 }
 
-export function SpatialScans({ request, uuid, t, onOpenMap, renderPreview }: Readonly<{
+export function SpatialScans({ request, uuid, t, onOpenMap, renderPreview, workspaceRoom }: Readonly<{
   request: Request; uuid: Transport["uuid"]; t: Translate; onOpenMap: (ref: MapRef) => void;
-  renderPreview?: (url: string, ref: MapRef, pose?: ScanPose) => React.ReactNode;
+  renderPreview?: (url: string, ref: MapRef, pose?: ScanPose) => React.ReactNode; workspaceRoom?: LocationValue;
 }>) {
   const locationName = useLocationNames();
   const [label, setLabel] = useState("");
@@ -293,9 +293,13 @@ export function SpatialScans({ request, uuid, t, onOpenMap, renderPreview }: Rea
   const [epoch, setEpoch] = useState(0);
   const [action, setAction] = useState<{ request: Request; busy: boolean; error?: Message }>();
   const [confirm, setConfirm] = useState("");
+  const [roomOnly, setRoomOnly] = useState(true);
   const operation = useRef<AbortController | null>(null);
   const list = sessions?.request === request ? sessions : undefined;
-  const selectedId = list?.value?.find(session => session.session_id === selected)?.session_id ?? list?.value?.[0]?.session_id;
+  const roomScoped = !!workspaceRoom?.room && !!workspaceRoom.building && !!workspaceRoom.level;
+  const visibleSessions = roomScoped && roomOnly ? list?.value?.filter(item => item.room_id === workspaceRoom.room &&
+    item.level_id === workspaceRoom.level && item.building_id === workspaceRoom.building) : list?.value;
+  const selectedId = visibleSessions?.find(session => session.session_id === selected)?.session_id ?? visibleSessions?.[0]?.session_id;
   const current = detail?.request === request && detail.id === selectedId ? detail : undefined;
   const session = current?.value;
   const busy = action?.request === request && action.busy;
@@ -365,13 +369,14 @@ export function SpatialScans({ request, uuid, t, onOpenMap, renderPreview }: Rea
   async function create() {
     if (!label.trim() || !selectedSources.length) return;
     const id = draftId || uuid();
+    const location = workspaceRoom ?? {building, level, room};
     setDraftId(id);
     if (await mutate(signal => request<Session>(path, post(signal, JSON.stringify({
       session_id: id, label: label.trim(), sources: selectedSources,
-      ...(building.trim() && { building_id: building.trim() }),
+      ...(location.building.trim() && { building_id: location.building.trim() }),
       ...(scanKind !== "scene" && { scan_kind: scanKind }),
-      ...(level.trim() && { level_id: level.trim() }),
-      ...(room && { room_id: room }),
+      ...(location.level.trim() && { level_id: location.level.trim() }),
+      ...(location.room && { room_id: location.room }),
       ...(selectedSources.includes("usb") && usbContribution === "observation" && { contributions: { usb: "observation" } }),
     }))), id)) { setLabel(""); setBuilding(""); setLevel(""); setRoom(""); setDefaultEpoch(value => value + 1); setUsbContribution("geometry"); setScanKind("scene"); setSelectedSources([]); setDraftId(""); setConfirm(""); }
   }
@@ -388,9 +393,9 @@ export function SpatialScans({ request, uuid, t, onOpenMap, renderPreview }: Rea
       <h3>{t("scanNew")}</h3>
       <label>{t("scanLabel")} <input value={label} maxLength={128} disabled={busy}
         onChange={event => { setLabel(event.target.value); setDraftId(""); }} /></label>
-      <LocationFields key={defaultEpoch} autoDefault={!draftId} t={t} disabled={busy} value={{building, level, room}} onChange={value => {
+      {workspaceRoom ? <p>{t("objectRoom")} · {locationName(workspaceRoom.building, workspaceRoom.level, workspaceRoom.room) || t("locationSelect")}</p> : <LocationFields key={defaultEpoch} autoDefault={!draftId} t={t} disabled={busy} value={{building, level, room}} onChange={value => {
         setBuilding(value.building); setLevel(value.level); setRoom(value.room); setDraftId("");
-      }}/>
+      }}/>}
       <label>{t("scanKind")} <select value={scanKind} disabled={busy} onChange={event => {
         setScanKind(event.target.value === "object" ? "object" : event.target.value === "observation" ? "observation" : "scene"); setDraftId("");
       }}><option value="scene">{t("scanKindScene")}</option><option value="object">{t("scanKindObject")}</option><option value="observation">{t("scanKindObservation")}</option></select></label>
@@ -410,17 +415,18 @@ export function SpatialScans({ request, uuid, t, onOpenMap, renderPreview }: Rea
     </section>
     <div className={styles.scanActions}>
       <h3>{t("scanExisting")}</h3>
+      {roomScoped && <label><input type="checkbox" checked={roomOnly} disabled={busy} onChange={event => setRoomOnly(event.target.checked)}/>{t("mapRoomOnly")}</label>}
       <button disabled={busy} onClick={() => setEpoch(value => value + 1)}>{t("scanRefresh")}</button>
     </div>
     {action?.request === request && action.error && <p role="alert">{t(action.error)}</p>}
     {busy && <p role="status">{t("scanBusy")}</p>}
     {list?.failed && <p role="alert">{t("scanReadError")}</p>}
     {!list && <p role="status">{t("loading")}</p>}
-    {list?.value?.length === 0 && <p>{t("scanEmpty")}</p>}
+    {visibleSessions?.length === 0 && <p>{t("scanEmpty")}</p>}
     {selectedId && <label>{t("scanSelect")} <select disabled={busy} value={selectedId} onChange={event => {
       setSelected(event.target.value); setConfirm("");
     }}>
-      {list?.value?.map(item => <option key={item.session_id} value={item.session_id}>{item.label} · {t(states[item.status])}</option>)}
+      {visibleSessions?.map(item => <option key={item.session_id} value={item.session_id}>{item.label} · {t(states[item.status])}</option>)}
     </select></label>}
     {selectedId && !current && <p role="status">{t("loading")}</p>}
     {current?.failed && <p role="alert">{t("scanReadError")}</p>}

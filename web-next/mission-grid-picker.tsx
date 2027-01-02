@@ -7,8 +7,9 @@ export function mask(grid: string[], runs: RegExp) {
     "M" + m.index + " " + y + "h" + m[0].length + "v1H" + m.index + "Z")).join("");
 }
 
-export function GridPicker({w,h,label,choose,children}: Readonly<{
+export function GridPicker({w,h,label,choose,children,formatCursor}: Readonly<{
   w:number; h:number; label:string; choose:(x:number,y:number)=>void; children:ReactNode;
+  formatCursor?:(x:number,y:number)=>string;
 }>) {
   const [cursor, setCursor] = useState<Point>();
   return <>
@@ -34,6 +35,6 @@ export function GridPicker({w,h,label,choose,children}: Readonly<{
       {children}
       {cursor && <rect x={cursor[0]} y={cursor[1]} width={1} height={1} fill="none" stroke="white" vectorEffect="non-scaling-stroke"/>}
     </svg>
-    <output>{cursor && <>x {cursor[0]}, y {cursor[1]}</>}</output>
+    <output>{cursor && (formatCursor ? formatCursor(...cursor) : <>x {cursor[0]}, y {cursor[1]}</>)}</output>
   </>;
 }

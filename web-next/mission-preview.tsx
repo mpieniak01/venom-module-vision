@@ -61,7 +61,7 @@ type RecordLog = {
 };
 const outcomes = { arrived: "missionArrived", incomplete: "missionWaiting", halted: "missionHalted" } as const;
 type Result = { log?: RecordLog; preview?: Preview; motion?: Motion; obstacle?: Obstacle; imported?: Patch };
-type Props = { frames?: () => Frame[]; t: Translate; lang: Language; request: Transport["request"] };
+type Props = { frames?: () => Frame[]; t: Translate; lang: Language; request: Transport["request"]; includeRoom?: boolean; expanded?: boolean };
 
 const searchLabels = {
   observe: "missionObserve",
@@ -165,7 +165,7 @@ function Grid({ views, selected, patch, start, route, radius, motion, obstacle, 
   </div>;
 }
 
-export function MissionPreview({ t, lang, request, frames }: Readonly<Props>) {
+export function MissionPreview({ t, lang, request, frames, includeRoom = true, expanded }: Readonly<Props>) {
   const [example, setExample] = useState(initial);
   const [drive, setDrive] = useState<Hunt["reference"]>();
   const [hunt, setHunt] = useState<Hunt>();
@@ -293,9 +293,9 @@ export function MissionPreview({ t, lang, request, frames }: Readonly<Props>) {
     }
   }
 
-  return <details className={panel.sources}>
+  return <details className={panel.sources} open={expanded}>
     <summary><span className={panel.mapTitle}><Route size={18}/>{t("missionTitle")}</span></summary>
-    <MissionRoom request={request} t={t}/>
+    {includeRoom && <MissionRoom request={request} t={t}/>}
     <fieldset className={styles.editor} disabled={pending}>
       {replay && (!plan || !pose) ? <p>{t("missionPlayback")}</p> : <Grid patch={patch} start={start} route={route} radius={preview?.effective_radius_m ?? motion?.effective_radius_m ?? replay?.effective_radius_m}
         views={result?.imported ? undefined : hunt?.views} selected={search?.view_id}

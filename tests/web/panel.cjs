@@ -267,6 +267,7 @@ async function run() {
           { ...baseLayer, kind: "grid", layer_id: "precision-grid", width: 2, height: 2, origin: [1e9, 1e9], step: 1e-12, cells: [0, 1, -1, 0] },
         ] } },
       { sha256: "c".repeat(64), document: { schema_version: 1, map_id: "usb-room", revision: "r3",
+        building:"building-1", level:"level-1", room:"salon",
         status: "validated", frame: metricFrame, sources: [{ source_id: "vision-rgbd-reconstruction", revision: "s3" }], layers: [
           { ...baseLayer, source_id: "vision-rgbd-reconstruction", source_revision: "s3", kind: "points", layer_id: "usb-points", vertices: [[0, 0, 0]] },
         ] } },
@@ -279,8 +280,44 @@ async function run() {
     ]};
     let roomBindings = {revision: 0, bindings: []};
     let bindingConflict = false;
+    let sharedRoom = false;
+    let roomContextGate = null;
+    const contextRequests = [], occupancyRequests = [];
     await page.route("**/*", async (route) => {
       const req = route.request();
+      const url = new URL(req.url());
+      if (!origin && url.pathname === "/api/vision/v1/rooms/resolve") {
+        const binding = roomBindings.bindings.find(item => item.map.map_id === url.searchParams.get("map_id") && item.map.revision === url.searchParams.get("revision"));
+        return route.fulfill({json: {room: binding?.room ?? null, ambiguous: false}});
+      }
+      if (!origin && url.pathname === "/api/vision/v1/rooms/context") {
+        contextRequests.push(req.url());
+        if (roomContextGate) {
+          const gate = roomContextGate;
+          roomContextGate = null;
+          gate.entered();
+          await gate.release;
+        }
+        const room = Object.fromEntries(["building_id", "level_id", "room_id"].map(key => [key, url.searchParams.get(key)]));
+        const bindings = roomBindings.bindings.filter(item => Object.keys(room).every(key => item.room[key] === room[key]));
+        const space = sharedRoom ? {space_id: "salon-space", revision: "s1", sha256: "e".repeat(64)} : null;
+        const sources = bindings.flatMap(binding => {
+          const summary = mapSummaries.find(item => item.map_id === binding.map.map_id && item.revision === binding.map.revision && item.sha256 === binding.map.sha256);
+          return summary ? [{reference:binding.map, summary, binding, preferred:true, registration_status:"pending"}] : [];
+        });
+        return route.fulfill({json:{schema_version:1,context_revision:`fixture-${roomBindings.revision}-${sharedRoom}`, room,
+          locations,binding_revision:roomBindings.revision,bindings,source_refs:sources,shared_space_ref:space,
+          shared_space_status:sharedRoom?"qualified":"pending",shared_space_candidates:[],registrations:[],camera_profiles:[],
+          semantic_objects:{status:"available",revision:"objects-fixture",count:1,truncated:false,objects:[{object_id:"test-laptop",revision:1,display_name:"Laptop służbowy",category_id:"unknown",placement:null}]},
+          robots:[{source_id:"rider",pose:null,pose_status:"unknown"},{source_id:"loona",pose:null,pose_status:"unknown"}],
+          readiness:{shared_geometry:sharedRoom,occupancy:sharedRoom,robot_navigation:false,reasons:[]}}});
+      }
+      if (!origin && url.pathname === "/api/vision/v1/rooms/occupancy") {
+        occupancyRequests.push(req.url());
+        return route.fulfill({json:{context_revision:url.searchParams.get("context_revision"), shared_space_ref:{space_id:"salon-space",revision:"s1",sha256:"e".repeat(64)},
+          status:"qualified",grid:{origin_xy_m:[0,0],cell_m:.1,width:2,height:2,cells:[-1,0,1,2],legend:{"-1":"unknown","0":"free","1":"occupied","2":"conflict"}},
+          sources:[{reference:mapRef(mapRecords[0]),status:"included",layer_ids:["vacuum-grid"],free_mask_base64:"Cg==",occupied_mask_base64:"DA==",registration_status:"registered"}],reason:null}});
+      }
       if (!origin && req.url() === base + "/api/vision/v1/room-map-bindings") {
         if (req.method() === "PUT") {
           const change = req.postDataJSON();
@@ -293,7 +330,7 @@ async function run() {
       if (!origin && req.url().startsWith(base + "/api/vision/v1/objects")) {
         const path = new URL(req.url()).pathname.split("/api/vision/v1")[1];
         const record = {object_id:"test-laptop",display_id:"OBJ-01",display_name:"Laptop służbowy",category_id:"unknown",aliases:[],
-          building_id:null,level_id:null,room_id:null,mobility:"movable",state:"active",revision:1,created_ms:123,updated_ms:123,merged_into:null,current_placement:null};
+          building_id:"building-1",level_id:"level-1",room_id:"salon",mobility:"movable",state:"active",revision:1,created_ms:123,updated_ms:123,merged_into:null,current_placement:null};
         if (path === "/objects/categories") return route.fulfill({json:{categories:[{category_id:"unknown",labels:{pl:"Nieznany",en:"Unknown",de:"Unbekannt"},status:"active"}]}});
         if (path === "/objects") return route.fulfill({json:{objects:[record],next_cursor:null}});
         if (path === "/objects/test-laptop") return route.fulfill({json:record});
@@ -436,7 +473,7 @@ async function run() {
         if (!id && req.method() === "GET") return route.fulfill({ json: { sessions: [...scanSessions.values()] } });
         if (!id && req.method() === "POST") {
           const { session_id, label, sources, contributions, building_id, level_id, room_id } = req.postDataJSON();
-          const session = { schema_version: 1, session_id, label, status: "open", created_ms: 1, updated_ms: 1,
+          const session = { schema_version: 1, session_id, label, status: "open", created_ms: 1, updated_ms: 1, building_id, level_id, room_id,
             sources: sources.map(source => ({ source, status: "waiting", error: null, map: null, input_map: null,
               layer_count: null, sample_count: null, point_count: null, input_kind: source === "usb" ? "reconstruction" : "map",
               capture_available: false })) };
@@ -712,11 +749,14 @@ async function run() {
     await page.getByText("Oczekiwanie na obraz z panelu").waitFor();
     assert.equal(requests.length, 0);
     assert.equal(await page.locator("[data-slot]").count(), 0);
+    let mapsAfterCalibration = 0;
     if (!origin) {
-      await page.getByRole("button", { name: "Kalibracja", exact: true }).click();
+      await click("Pomieszczenia");
+      await click("Źródła i kalibracja");
+      await click("Kalibracja kamer");
       await page.getByRole("button", { name: "USB · wzornik i optyka", exact: true }).click();
       const usb = page.locator("section").filter({ has: page.getByRole("heading", { name: "USB RGB–IR · kamera i kalibracja", exact: true }) }).last();
-      assert.equal(await page.getByRole("button", { name: "Kalibracja", exact: true }).getAttribute("aria-pressed"), "true");
+      assert.equal(await page.getByRole("button", { name: "Kalibracja kamer", exact: true }).getAttribute("aria-pressed"), "true");
       await usb.getByRole("button", { name: "Uruchom RGB/IR" }).click();
       await usb.getByRole("img", { name: "RGB", exact: true }).waitFor();
       await usb.getByRole("img", { name: "IR", exact: true }).waitFor();
@@ -728,6 +768,7 @@ async function run() {
       await usb.getByText("stopped", { exact: false }).waitFor();
       await page.getByRole("button", { name: "Na żywo", exact: true }).click();
       await page.locator("[data-live=rgbd]").waitFor({ state: "detached" });
+      mapsAfterCalibration = mapRequests.length;
       console.log("USB RGB/IR workspace OK: scoped view, paired images, guided progress and stop");
     }
     await page.getByLabel("Tylko dostępne").uncheck();
@@ -1188,151 +1229,173 @@ async function run() {
       await click("Odśwież kamery");
       await pairedRefresh;
       await page.getByRole("heading", { name: "Aktywne podglądy · 7" }).waitFor();
-      assert.equal(mapRequests.length, 0, "maps are fetched only on demand");
+      assert.equal(mapRequests.length, mapsAfterCalibration, "live view does not fetch maps");
       assert.equal(scanRequests.length, 0, "scans are fetched only on demand");
-      await page.getByRole("button", { name: "Mapy", exact: true }).click();
-      await page.getByText("Mapy przestrzeni", { exact: true }).waitFor();
+      const roomHeader = page.locator("[data-room-context]");
+      const catalog = async () => { await click("Źródła i kalibracja"); await click("Katalog rewizji"); };
+      const sourceTab = async name => { await click("Źródła i kalibracja"); await click(name); };
+      const openRevision = async name => {
+        await catalog();
+        await page.locator("article").filter({hasText:name}).filter({has:page.getByRole("button",{name:"Otwórz mapę",exact:true})})
+          .last().getByRole("button",{name:"Otwórz mapę",exact:true}).click();
+      };
+      await click("Pomieszczenia");
+      await catalog();
       await page.getByText("Brak zapisanych map.", { exact: true }).waitFor();
       await click("Lokalizacje");
-      await page.getByLabel("Budynek", {exact: true}).selectOption("building-1");
-      await page.getByLabel("Kondygnacja", {exact: true}).selectOption("level-1");
-      await page.getByLabel("Pomieszczenie", {exact: true}).selectOption("salon");
-      const roomEditor = page.locator("section").filter({has: page.getByRole("heading", {name: "Pomieszczenie", exact: true})}).last();
-      await roomEditor.getByLabel("Zmień nazwę", {exact: true}).fill("Salon główny");
-      await roomEditor.getByRole("button", {name: "Zmień nazwę", exact: true}).click();
+      const locationEditor = label => page.locator("section").filter({has:page.getByRole("heading",{name:label,exact:true})}).last();
+      await locationEditor("Budynek").getByLabel("Budynek",{exact:true}).selectOption("building-1");
+      await locationEditor("Kondygnacja").getByLabel("Kondygnacja",{exact:true}).selectOption("level-1");
+      await locationEditor("Pomieszczenie").getByLabel("Pomieszczenie",{exact:true}).selectOption("salon");
+      const roomEditor = locationEditor("Pomieszczenie");
+      await roomEditor.getByLabel("Zmień nazwę", {exact:true}).fill("Salon główny");
+      await roomEditor.getByRole("button", {name:"Zmień nazwę",exact:true}).click();
       page.once("dialog", dialog => dialog.dismiss());
-      await click("Zapisane mapy");
-      await page.getByRole("heading", {name: "Pomieszczenie", exact: true}).waitFor();
+      await click("Katalog rewizji");
+      await page.getByRole("heading",{name:"Pomieszczenie",exact:true}).waitFor();
       page.once("dialog", dialog => dialog.dismiss());
       await click("Ponów");
-      assert.equal(await roomEditor.getByLabel("Zmień nazwę", {exact: true}).inputValue(), "Salon główny");
+      assert.equal(await roomEditor.getByLabel("Zmień nazwę",{exact:true}).inputValue(),"Salon główny");
       await click("Zapisz lokalizacje");
-      await page.getByText("Zapisano lokalizacje.", {exact: true}).waitFor();
-      assert.equal(locations.buildings[1].levels[0].rooms[0].name, "Salon główny");
-      await click("Zapisane mapy");
-      await page.getByText("Brak zapisanych map.", { exact: true }).waitFor();
-      assert.equal(await page.locator("[data-live] img").count(), 7);
-      mapMode = "failed";
+      await page.getByText("Zapisano lokalizacje.",{exact:true}).waitFor();
+      assert.equal(locations.buildings[1].levels[0].rooms[0].name,"Salon główny");
+      await click("Katalog rewizji");
+      await page.getByText("Brak zapisanych map.",{exact:true}).waitFor();
+      mapMode="failed";
       await click("Odśwież mapy");
-      await page.getByText("Nie udało się odczytać mapy.", { exact: false }).waitFor();
-      mapMode = "ready";
+      await page.getByText("Nie udało się odczytać mapy.",{exact:false}).waitFor();
+      mapMode="ready";
       await click("Odśwież mapy");
-      await page.locator("canvas[data-map-kind=grid]").waitFor();
-      assert.deepEqual(await page.getByLabel("Identyfikator").locator("option").allTextContents(), [
-        "Odkurzacz H40 · vacuum", "Meta Quest 3 · WebXR · room", "USB · usb-room",
-      ]);
-      await page.getByLabel("Budynek", {exact: true}).selectOption("building-1");
-      await page.getByLabel("Kondygnacja", {exact: true}).selectOption("level-1");
-      await page.getByLabel("Pomieszczenie", {exact: true}).selectOption("salon");
-      await page.getByLabel("Obszar skanu").selectOption({label: "Strefa dzienna"});
-      bindingConflict = true;
-      await click("Przypisz do pokoju");
-      await page.getByText("Przypisania zmieniły się.", {exact: false}).waitFor();
-      await click("Ponów");
-      await click("Przypisz do pokoju");
-      await page.getByText("Strefa dzienna · Budynek 1 / Poziom 1 / Salon główny").waitFor();
-      assert.deepEqual(roomBindings.bindings[0], {map:mapRef(mapRecords[0]),
-        room:{building_id:"building-1",level_id:"level-1",room_id:"salon"}, zone_layer_id:"vacuum-grid",zone_id:"z1"});
-      await page.getByText("Wstępnie zaakceptowana", {exact: true}).waitFor();
-      mapSummaries.push(mapSummaries.shift());
-      await click("Odśwież mapy");
-      await page.getByText("Wstępnie zaakceptowana", {exact: true}).waitFor();
-      assert.equal(await page.getByLabel("Identyfikator").locator("option").first().textContent(),
-        "Odkurzacz H40 · vacuum · Wstępnie zaakceptowana");
-      assert.equal(await page.getByLabel("Identyfikator").inputValue(), JSON.stringify(["vacuum", "r1"]));
-      mapSummaries.unshift(mapSummaries.pop());
-      // A second tab removes the assignment, without changing the map revision.
-      const savedBindings = roomBindings.bindings;
-      roomBindings = {revision: roomBindings.revision + 1, bindings: []};
-      await click("Odśwież mapy");
-      await page.getByText("Brak przypisania do pokoju").waitFor();
-      await page.getByText("oczekuje na kwalifikację", {exact: true}).first().waitFor();
-      assert.equal(await page.getByText("Wstępnie zaakceptowana", {exact: true}).count(), 0);
-      assert.equal(await page.getByLabel("Identyfikator").locator("option").first().textContent(),
-        "Odkurzacz H40 · vacuum");
-      roomBindings = {revision: roomBindings.revision + 1, bindings: savedBindings};
-      await click("Odśwież mapy");
-      await page.getByText("Wstępnie zaakceptowana", {exact: true}).waitFor();
+      await page.locator("article").filter({hasText:"Odkurzacz H40"}).last().waitFor();
+      await roomHeader.getByLabel("Budynek",{exact:true}).selectOption("building-1");
+      await roomHeader.getByLabel("Kondygnacja",{exact:true}).selectOption("level-1");
+      await roomHeader.getByLabel("Pomieszczenie",{exact:true}).selectOption("salon");
+      await openRevision("Odkurzacz H40");
+      const sourceView=page.locator("[data-map-mode=source]:visible");
+      const paintedLayer = async layerId => {
+        await page.waitForFunction(layerId => {
+          const canvas = Array.from(document.querySelectorAll("[data-map-mode=source] canvas[data-map-kind]"))
+            .find(item => item.offsetWidth && item.getAttribute("aria-label")?.endsWith(" " + layerId));
+          return !!canvas?.getContext("2d").getImageData(0,0,canvas.width,canvas.height)
+            .data.some((value, i) => i % 4 === 3 && value > 0);
+        },layerId);
+      };
+      await paintedLayer("vacuum-grid");
+      await sourceView.getByLabel("Obszar skanu").selectOption({label:"Strefa dzienna"});
+      bindingConflict=true;
+      await sourceView.getByRole("button",{name:"Przypisz do pokoju",exact:true}).click();
+      await sourceView.getByText("Przypisania zmieniły się.",{exact:false}).waitFor();
+      await sourceView.getByRole("button",{name:"Ponów",exact:true}).click();
+      await sourceView.getByRole("button",{name:"Przypisz do pokoju",exact:true}).click();
+      await sourceView.getByText("Strefa dzienna · Budynek 1 / Poziom 1 / Salon główny").waitFor();
+      assert.deepEqual(roomBindings.bindings[0],{map:mapRef(mapRecords[0]),
+        room:{building_id:"building-1",level_id:"level-1",room_id:"salon"},zone_layer_id:"vacuum-grid",zone_id:"z1"});
+      await sourceView.getByText("Wstępnie zaakceptowana",{exact:true}).waitFor();
+      const savedBindings=roomBindings.bindings;
+      roomBindings={revision:roomBindings.revision+1,bindings:[]};
+      const refreshRoom=roomHeader.getByRole("button",{name:"Odśwież modele",exact:true});
+      await refreshRoom.click();
+      await sourceView.getByText("Brak przypisania do pokoju").waitFor();
+      assert.equal(await sourceView.getByText("Wstępnie zaakceptowana",{exact:true}).count(),0);
+      roomBindings={revision:roomBindings.revision+1,bindings:savedBindings};
+      await refreshRoom.click();
+      await sourceView.getByText("Wstępnie zaakceptowana",{exact:true}).waitFor();
+      await sourceView.getByText("Strefa dzienna · Budynek 1 / Poziom 1 / Salon główny").waitFor();
+      await page.evaluate(()=>{
+        const url=new URL(location.href);
+        url.searchParams.delete("map"); url.searchParams.delete("revision");
+        history.pushState(null,"",url); window.dispatchEvent(new Event("vision-route"));
+      });
+      await sourceView.getByRole("button",{name:"Kody surowe",exact:true}).click();
+      await sourceView.getByText("255 · vendor-code",{exact:true}).waitFor();
+      const originalSourceCanvas=await sourceView.locator("canvas[data-map-kind=grid]").elementHandle();
+      const delayedContext=holdRead();
+      roomContextGate=delayedContext;
+      try {
+        await refreshRoom.click();
+        await delayedContext.started;
+        await refreshRoom.waitFor({state:"visible"});
+        assert(await refreshRoom.isDisabled(),"room context request is pending");
+        assert(await originalSourceCanvas.evaluate(element=>element.isConnected),"default source viewport survives context reload");
+        assert(await sourceView.getByText("255 · vendor-code",{exact:true}).isVisible(),"source display mode survives context reload");
+      } finally { delayedContext.finish(); }
+      await roomHeader.locator("[data-room-status]").waitFor();
+      assert(await originalSourceCanvas.evaluate(element=>element.isConnected),"default source viewport survives returned context");
+      await originalSourceCanvas.dispose();
+      await sourceView.getByRole("button",{name:"Mapa zajętości",exact:true}).click();
+      await catalog();
       await page.getByLabel("Tylko skany przypisane do pokoju").check();
-      assert.equal(await page.getByLabel("Identyfikator").locator("option").count(), 1);
-      await page.getByLabel("Pomieszczenie", {exact: true}).selectOption("");
-      await page.getByText("Brak skanów przypisanych do wybranego pokoju.").waitFor();
+      assert.equal(await page.locator("article").filter({hasText:"Meta Quest 3"}).filter({visible:true}).count(),0);
       await page.getByLabel("Tylko skany przypisane do pokoju").uncheck();
-      await page.getByLabel("Pomieszczenie", {exact: true}).selectOption("salon");
-      await click("Usuń przypisanie");
-      await page.getByText("Brak przypisania do pokoju").waitFor();
-      assert.equal(roomBindings.bindings.length, 0);
-      await page.getByText("Brak kompletnego przeliczenia indeksów", { exact: false }).waitFor();
-      assert.equal(await page.locator("[data-map-bounds]").textContent(), "kolumna [0 … 2] · wiersz [0 … 2]");
-      await page.getByText("oczekuje na kwalifikację", { exact: true }).first().waitFor();
-      await page.getByLabel("Identyfikator").selectOption({ value: JSON.stringify(["room", "r2"]) });
-      await page.locator("canvas[data-map-kind=polygon]").waitFor();
-      await page.getByText("Materiał testowy").waitFor();
-      await page.goBack();
-      await page.locator("canvas[data-map-kind=grid]").waitFor();
-      await page.goForward();
-      await page.locator("canvas[data-map-kind=polygon]").waitFor();
-      await page.getByLabel("Rzut 2D").selectOption({ label: "right / back" });
-      assert.equal(await page.locator("[data-map-bounds]").textContent(), "right [-1 … 1] · back [-2 … 2]");
-      await page.getByText("Szczegóły techniczne", { exact: true }).click();
-      await page.getByText("quest-local", { exact: true }).waitFor();
-      await page.getByText("b".repeat(64), { exact: true }).waitFor();
-      await page.getByText("m", { exact: true }).first().waitFor();
-      for (const [layerId, kind] of [["mesh", "mesh"], ["cloud", "pointcloud"], ["samples", "points"], ["registered-grid", "grid"]]) {
-        await page.getByLabel("Warstwa", { exact: true }).selectOption(layerId);
-        const canvas = page.locator("canvas[data-map-kind=" + kind + "]");
-        await canvas.waitFor();
-        await page.waitForFunction(kind =>
-          document.querySelector("canvas[data-map-kind=" + kind + "]")
-            .getContext("2d").getImageData(0, 0, 640, 400).data.some((value, i) => i % 4 === 3 && value > 0), kind);
+      await openRevision("Odkurzacz H40");
+      await sourceView.getByRole("button",{name:"Usuń przypisanie",exact:true}).click();
+      await sourceView.getByText("Brak przypisania do pokoju").waitFor();
+      assert.equal(roomBindings.bindings.length,0);
+      await sourceView.getByText("Brak kompletnego przeliczenia indeksów",{exact:false}).waitFor();
+      assert.equal(await sourceView.locator("[data-map-bounds]").textContent(),"kolumna [0 … 2] · wiersz [0 … 2]");
+      await openRevision("Meta Quest 3");
+      await sourceView.getByLabel("Warstwa",{exact:true}).selectOption("surface");
+      await paintedLayer("surface");
+      await sourceView.getByText("Materiał testowy").waitFor();
+      await sourceView.getByLabel("Rzut 2D").selectOption({label:"right / back"});
+      assert.equal(await sourceView.locator("[data-map-bounds]").textContent(),"right [-1 … 1] · back [-2 … 2]");
+      for (const layerId of ["mesh","cloud","samples","registered-grid"]) {
+        await sourceView.getByLabel("Warstwa",{exact:true}).selectOption(layerId);
+        await paintedLayer(layerId);
       }
-      assert.equal(await page.locator("[data-map-bounds]").textContent(), "right [-1 … -0.8] · up [-2 … -1.8]");
-      await click("Widok 3D");
-      const orbit = page.locator("canvas[data-map-orbit]");
+      await sourceView.getByRole("button",{name:"Widok 3D",exact:true}).click();
+      const orbit=sourceView.locator("canvas[data-map-orbit]");
       await orbit.waitFor();
-      assert.equal(await orbit.getAttribute("data-map-up"), "up");
-      await page.waitForFunction(() => document.querySelector("canvas[data-map-orbit]").getContext("2d")
-        .getImageData(0, 0, 640, 400).data.some((value, i) => i % 4 === 1 && value > 150));
-      const initialOrbit = await orbit.evaluate(canvas => canvas.toDataURL());
-      await click("Obrót w prawo");
-      await page.waitForFunction(before => document.querySelector("canvas[data-map-orbit]").toDataURL() !== before, initialOrbit);
-      await click("Dopasuj widok");
-      await page.waitForFunction(before => document.querySelector("canvas[data-map-orbit]").toDataURL() === before, initialOrbit);
-      await page.getByText("Widoczne warstwy 3D", { exact: true }).first().click();
-      await page.getByLabel("surface · 4 wierzchołków").uncheck();
-      await page.waitForFunction(before => document.querySelector("canvas[data-map-orbit]").toDataURL() !== before, initialOrbit);
-      await click("Widok 2D");
-      await page.getByLabel("Warstwa", { exact: true }).selectOption("precision-grid");
-      await page.waitForFunction(() =>
-        document.querySelector("canvas[data-map-kind=grid]")
-          .getContext("2d").getImageData(0, 0, 640, 400).data.some((value, i) => i % 4 === 3 && value > 0));
-      failMapDetail = true;
-      await page.getByLabel("Identyfikator").selectOption({ value: JSON.stringify(["vacuum", "r1"]) });
-      await page.getByText("Nie udało się odczytać mapy.", { exact: false }).waitFor();
-      assert.equal(await page.locator("canvas[data-map-kind]").count(), 0);
-      failMapDetail = false;
-      invalidMapDetail = true;
+      assert.equal(await orbit.getAttribute("data-map-up"),"up");
+      await page.waitForFunction(() => {
+        const canvas=document.querySelector("[data-map-mode=source] canvas[data-map-orbit]");
+        return canvas?.getContext("2d").getImageData(0,0,canvas.width,canvas.height).data.some((value,i)=>i%4===1&&value>150);
+      });
+      const initialOrbit=await orbit.evaluate(canvas=>canvas.toDataURL());
+      await sourceView.getByRole("button",{name:"Obrót w prawo",exact:true}).click();
+      await page.waitForFunction(before => document.querySelector("[data-map-mode=source] canvas[data-map-orbit]").toDataURL()!==before,initialOrbit);
+      await sourceView.getByRole("button",{name:"Dopasuj widok",exact:true}).click();
+      await sourceView.getByLabel("floor · polygon").uncheck();
+      await sourceView.getByRole("button",{name:"Widok 2D",exact:true}).click();
+      await sourceView.getByLabel("Warstwa",{exact:true}).selectOption("precision-grid");
+      await paintedLayer("precision-grid");
+      failMapDetail=true;
+      await openRevision("Odkurzacz H40");
+      await page.getByText("Nie udało się odczytać mapy.",{exact:false}).waitFor();
+      failMapDetail=false;
+      invalidMapDetail=true;
       await click("Ponów");
-      await page.getByText("Nie udało się odczytać mapy.", { exact: false }).waitFor();
-      assert.equal(await page.locator("canvas[data-map-kind]").count(), 0, "references must match map provenance");
-      invalidMapDetail = false;
+      await page.getByText("Nie udało się odczytać mapy.",{exact:false}).waitFor();
+      invalidMapDetail=false;
       await click("Ponów");
-      await page.locator("canvas[data-map-kind=grid]").waitFor();
-      assert.equal(await page.locator("[data-live] img").count(), 7);
-      mapMode = "failed";
-      await page.evaluate(() => window.changeTransport());
-      await page.getByText("Nie udało się odczytać mapy.", { exact: false }).waitFor();
-      assert.equal(await page.locator("canvas[data-map-kind]").count(), 0, "transport change must not retain old maps");
-      assert.equal(await page.getByLabel("Identyfikator").count(), 0);
-      mapMode = "ready";
-      await click("Odśwież mapy");
-      await page.locator("canvas[data-map-kind=grid]").waitFor();
-      await page.setViewportSize({ width: 375, height: 800 });
-      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "mobile map overflow");
-      await click("Kody surowe");
-      await page.getByText("255 · vendor-code", {exact: true}).waitFor();
-      await click("Mapa zajętości");
-      await click("Kreator skanowania");
+      await sourceView.locator("canvas[data-map-kind=grid]").waitFor();
+      mapMode="failed";
+      await page.evaluate(()=>window.changeTransport());
+      await page.getByText("Nie udało się odczytać mapy.",{exact:false}).waitFor();
+      assert.equal(await sourceView.locator("canvas").count(),0,"transport change must not retain old maps");
+      mapMode="ready";
+      await click("Ponów");
+      await sourceView.locator("canvas[data-map-kind=grid]").waitFor();
+      await page.setViewportSize({width:375,height:800});
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"mobile map overflow");
+      await sourceView.getByRole("button",{name:"Kody surowe",exact:true}).click();
+      await sourceView.getByText("255 · vendor-code",{exact:true}).waitFor();
+      await sourceView.getByRole("button",{name:"Mapa zajętości",exact:true}).click();
+      assert.equal(occupancyRequests.length,0,"no fusion requests for source-local map");
+      sharedRoom=true;
+      await roomHeader.getByRole("button",{name:"Odśwież modele",exact:true}).click();
+      await sourceView.getByLabel("Wybierz model lub rewizję",{exact:true}).selectOption("shared");
+      await page.locator("[data-shared-occupancy]:visible").waitFor();
+      assert.equal(occupancyRequests.length,1,"shared occupancy fetched once for context revision");
+      const occupancyCanvas=page.locator("[data-shared-occupancy]:visible");
+      await occupancyCanvas.focus();
+      await occupancyCanvas.press("ArrowRight");
+      await occupancyCanvas.press("ArrowUp");
+      await page.locator("[data-cell-evidence]").getByText("Konflikt · Pochodzenie warstw").waitFor();
+      await page.locator("[data-cell-evidence]").getByText(/vacuum \/ r1/).waitFor();
+      await page.getByText("Obiekty pomieszczenia · 1",{exact:true}).click();
+      await page.getByRole("link",{name:"Laptop służbowy",exact:true}).waitFor();
+      await sourceTab("Kreator skanowania");
       await page.getByText("Brak skanów.").waitFor();
       await page.getByLabel("Nazwa skanu").fill("Test scan");
       await page.getByLabel("H40 · mapa odkurzacza").check();
@@ -1376,7 +1439,7 @@ async function run() {
       await page.locator("[data-scan-session=finished]").waitFor();
       await h40.getByRole("button", { name: "Pokaż zapisaną mapę" }).click();
       await page.locator("canvas[data-map-kind=grid]").waitFor();
-      await click("Kreator skanowania");
+      await sourceTab("Kreator skanowania");
       await page.getByLabel("Nazwa skanu").fill("Cancel me");
       await page.getByLabel("Quest · geometria pomieszczenia").check();
       await click("Rozpocznij skan");
@@ -1408,6 +1471,7 @@ async function run() {
           layer_count: null, sample_count: null, point_count: null, input_kind: "evidence", contribution: "observation", capture_available: false }],
       });
       await click("Odśwież skany");
+      await page.getByLabel("Tylko skany przypisane do pokoju").uncheck();
       await page.getByLabel("Wybierz skan").selectOption("usb-observation");
       await usb.getByText("Tryb obserwacji RGB/IR zapisuje dowody bez wymagania mapy głębi.").waitFor();
       assert.equal(await usb.locator("input[type=file]").count(), 0);
@@ -1415,7 +1479,7 @@ async function run() {
       await h40.locator("[data-scan-stage=waiting]").waitFor();
       assert.equal(await h40.getByRole("button", { name: "Pobierz listę odkurzaczy" }).count(), 0);
       assert.equal(await h40.locator("input[type=file]").count(), 0);
-      await click("Dopasowanie map");
+      await sourceTab("Dopasowanie map");
       const qualification = page.locator("[data-environment-qualification]");
       await qualification.getByText("Kwalifikacja fizyczna · niezweryfikowana", {exact:false}).waitFor();
       const checkReadiness = qualification.getByRole("button", {name:"Sprawdź gotowość Questa"});
@@ -1472,13 +1536,13 @@ async function run() {
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "mobile registration overflow");
       await require("./shared-space.cjs")(page, base);
       await require("./world-context.cjs")(page, base, [...mapSummaries]);
-      await click("Zapisane mapy");
-      await page.locator("canvas[data-map-kind=grid]").waitFor();
-      await click("Kreator skanowania");
+      await openRevision("Odkurzacz H40");
+      await page.locator("canvas[data-map-kind=grid]:visible").waitFor();
+      await sourceTab("Kreator skanowania");
+      await roomHeader.getByLabel("Budynek").selectOption("building-1");
+      await roomHeader.getByLabel("Kondygnacja").selectOption("level-1");
+      await roomHeader.getByLabel("Pomieszczenie", {exact: true}).selectOption("salon");
       await page.getByLabel("Nazwa skanu").fill("Direct scan");
-      await page.getByLabel("Budynek").selectOption("building-1");
-      await page.getByLabel("Kondygnacja").selectOption("level-1");
-      await page.getByLabel("Pomieszczenie", {exact: true}).selectOption("salon");
       await page.getByLabel("Quest · geometria pomieszczenia").check();
       await page.getByLabel("USB RGB-D · rekonstrukcja głębi").check();
       await page.getByLabel("Rodzaj wkładu USB").selectOption("observation");
@@ -1505,10 +1569,10 @@ async function run() {
       await quest.getByText("Szczegóły techniczne", {exact: true}).click();
       await quest.getByText("Przyjęte 7", {exact: true}).waitFor();
       await quest.getByRole("button", {name: "Podgląd pomiaru"}).click();
-      await page.locator("canvas[data-map-kind=polygon]").waitFor();
-      await page.getByRole("button", {name: "Widok 3D"}).click();
+      await page.locator("canvas[data-map-kind=polygon]:visible").waitFor();
+      await page.getByRole("button", {name: "Widok 3D"}).filter({visible:true}).click();
       await page.locator("[data-map-pose]").waitFor();
-      await click("Dopasowanie map");
+      await sourceTab("Dopasowanie map");
       await page.getByText("Edytor punktów FIT/CHECK", {exact: true}).click();
       await page.getByLabel("Mapa źródłowa").selectOption({label: "vacuum / r1 · cell"});
       await page.getByLabel("Mapa docelowa").selectOption({label: "room / r2 · m"});
@@ -1524,10 +1588,9 @@ async function run() {
       assert(await editorSubmit.isEnabled());
       await editorSubmit.click();
       await page.locator("[data-registration-status=pending]").waitFor();
-      await click("Zapisane mapy");
-      await page.locator("canvas[data-map-kind=grid]").waitFor();
-      await page.getByText("Mapy przestrzeni", { exact: true }).click();
-      await page.locator("canvas[data-map-kind]").waitFor({ state: "detached" });
+      await openRevision("Odkurzacz H40");
+      await page.locator("canvas[data-map-kind=grid]:visible").waitFor();
+
       await page.getByRole("button", { name: "Na żywo", exact: true }).click();
       console.log("Scan wizard OK: on-demand sessions, H40 read/retry, Quest upload/retry, USB JSONL counts, recover finish, cancel, open saved map, registration and mobile");
       assert.equal(await page.locator("[data-live] img").count(), 7);
@@ -1707,7 +1770,7 @@ async function run() {
       await page.goForward();
       await page.getByRole("button",{name:"Na żywo",exact:true}).waitFor();
       assert.equal(await page.getByRole("button",{name:"Na żywo",exact:true}).getAttribute("aria-pressed"),"true");
-      await page.getByRole("button",{name:"Mapy",exact:true}).click();
+      await page.getByRole("button",{name:"Pomieszczenia",exact:true}).click();
       await objectWorkspace.getByRole("button",{name:"Pokaż źródło kamery"}).waitFor();
       assert.equal(new URL(page.url()).searchParams.get("object"),"test-laptop");
       await objectWorkspace.getByRole("button",{name:"Dodaj obiekt"}).click();
@@ -1716,6 +1779,20 @@ async function run() {
       await objectWorkspace.getByRole("button",{name:"Pokaż źródło kamery"}).waitFor();
       assert.equal(new URL(page.url()).searchParams.get("object"),"test-laptop");
       console.log("Object and camera navigation OK: same object, unavailable source, link, Back/Forward, same document");
+      for (const [building,level] of [["home",""],["building-1","level-1"]]) {
+        await page.evaluate(({building,level})=>{
+          const url=new URL(location.href);
+          for(const [key,value] of Object.entries({view:"maps",section:"objects",map:"usb-room",revision:"r3",building,level})) {
+            if(value)url.searchParams.set(key,value); else url.searchParams.delete(key);
+          }
+          url.searchParams.delete("room"); url.searchParams.delete("object"); url.searchParams.delete("model");
+          history.pushState(null,"",url); window.dispatchEvent(new Event("vision-route"));
+        },{building,level});
+        await objectWorkspace.locator("canvas").waitFor();
+        assert.equal(await objectWorkspace.getByLabel("Budynek",{exact:true}).inputValue(),building);
+        assert.equal(await objectWorkspace.getByLabel("Kondygnacja",{exact:true}).inputValue(),level);
+        assert.equal(await objectWorkspace.getByLabel("Pomieszczenie",{exact:true}).inputValue(),"", "incomplete workspace location must not inherit room from map metadata");
+      }
 
     }
     if (origin) {

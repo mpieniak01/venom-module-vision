@@ -79,11 +79,14 @@ _INVALID = {
 def _object_catalog() -> ObjectCatalog:
     from venom_core.core.module_data_policy import resolve_module_state_path
 
+    from .room_map_bindings import _path as bindings_path
+
     return ObjectCatalog(
         resolve_module_state_path(
             module_id="vision", file_name="spatial-objects.sqlite3"
         ),
         _catalog(),
+        bindings_path(),
     )
 
 

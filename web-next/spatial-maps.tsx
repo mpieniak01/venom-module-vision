@@ -13,6 +13,10 @@ import { SpatialObjects } from "./spatial-objects";
 import { LocationManager, LocationProvider, type LocationValue } from "./spatial-locations";
 
 import { RoomMapContext, RoomMapControls, referenceMaps, roomMaps, useRoomMapBindings } from "./room-map-bindings";
+import type { RoomContext, RoomOccupancy } from "./room-context";
+import { SharedOccupancy } from "./spatial-room-occupancy";
+import { spatialText } from "./spatial-workspace-messages";
+import roomStyles from "./spatial-workspace.module.css";
 
 type Status = "pending" | "validated" | "invalid";
 type Point = [number, number, number];
@@ -352,8 +356,9 @@ function LayerPreview({ layer, frame, t }: Readonly<{ layer: Layer; frame: Frame
   );
 }
 
-function RevisionView({ summary, staged, request, t, pose, overview = false, preliminaryAccepted = false, renderControls }: Readonly<{
+function RevisionView({ summary, staged, request, t, pose, overview = false, preliminaryAccepted = false, renderControls, workspace }: Readonly<{
   summary?: Summary; staged?: { url: string; ref: MapRef }; pose?: ScanPose; request: Transport["request"]; t: Translate; overview?: boolean; preliminaryAccepted?: boolean; renderControls?: (record: MapRecord) => ReactNode;
+  workspace?: {controls: ReactNode; lang: Language};
 }>) {
   const [result, setResult] = useState<ReadResult<MapRecord>>();
   const [attempt, setAttempt] = useState(0);
@@ -361,6 +366,7 @@ function RevisionView({ summary, staged, request, t, pose, overview = false, pre
   const record = current?.failed === false ? current.value : undefined;
   const [selectedLayer, setSelectedLayer] = useState("");
   const [selectedView, setView3D] = useState<boolean>();
+  const [hiddenLayers, setHiddenLayers] = useState<string[]>([]);
   const geometry = useMemo(() => record?.document.layers.filter(layer => layer.kind !== "grid") ?? [], [record]);
   useEffect(() => {
     const controller = new AbortController();
@@ -378,13 +384,55 @@ function RevisionView({ summary, staged, request, t, pose, overview = false, pre
       });
     return () => controller.abort();
   }, [request, summary, staged, attempt]);
-  if (current?.failed) return <div role="alert" className={styles.alert}>
+  if (current?.failed) return <>{workspace?.controls}<div role="alert" className={styles.alert}>
     {t("mapReadFailed")} <button onClick={() => setAttempt(n => n + 1)}>{t("retry")}</button>
-  </div>;
-  if (!record) return <p role="status">{t("loading")}</p>;
+  </div></>;
+  if (!record) return <>{workspace?.controls}<p role="status">{t("loading")}</p></>;
   const { document: doc } = record;
   const layer = doc.layers.find(item => item.layer_id === selectedLayer) ?? doc.layers[0];
   const view3D = selectedView ?? (overview && geometry.length === doc.layers.length);
+  if (workspace) {
+    const text = (key: Parameters<typeof spatialText>[1]) => spatialText(workspace.lang, key);
+    const combined = geometry.length > 0 && (view3D || !selectedLayer);
+    return <div className={roomStyles.viewer} data-map-mode="source">
+      <div className={roomStyles.viewport}>
+        <strong>{sourcesLabel(doc, t)} · {doc.revision}</strong>
+        {doc.sources.some(source => (source.metadata?.producer ?? source.producer) === "quest-webxr-dev-cdp") &&
+          <p>{t("mapTestMaterial")}</p>}
+        <p className={roomStyles.warning}>{text("sourceWarning")}</p>
+        {combined ? <OrbitPreview layers={geometry} frame={doc.frame} t={t} compact plan={!view3D}
+          hiddenLayers={hiddenLayers} pose={pose} /> : <LayerPreview key={layer.layer_id} layer={layer} frame={doc.frame} t={t}/>}
+      </div>
+      <aside className={roomStyles.sidebar}>
+        {workspace.controls}
+        <div className={styles.scanActions}>
+          <button aria-pressed={!view3D} onClick={() => setView3D(false)}>{t("mapView2D")}</button>
+          <button aria-pressed={view3D} disabled={!geometry.length} onClick={() => setView3D(true)}>{t("mapView3D")}</button>
+        </div>
+        <strong>{text("sourceLocal")} · {qualification(t, doc.status)}</strong>
+        {preliminaryAccepted && doc.status === "pending" && <small>{t("mapPreliminaryAccepted")}</small>}
+        {doc.layers.length > 1 && <label>{t("mapLayer")}
+          <select aria-label={t("mapLayer")} value={combined ? "" : layer.layer_id} disabled={view3D} onChange={event => setSelectedLayer(event.target.value)}>
+            {!!geometry.length && <option value="">{text("geometry")}</option>}
+            {doc.layers.map(item => <option key={item.layer_id} value={item.layer_id}>{item.layer_id} · {item.kind}</option>)}
+          </select>
+        </label>}
+        {combined && <fieldset className={roomStyles.layers}><legend>{t("mapShowLayers")}</legend>
+          {geometry.map(item => <label key={item.layer_id}><input type="checkbox" checked={!hiddenLayers.includes(item.layer_id)} onChange={event =>
+            setHiddenLayers(previous => event.target.checked ? previous.filter(id => id !== item.layer_id) : [...previous, item.layer_id])}/>
+            <span>{item.semantic || item.layer_id} · {item.kind}</span></label>)}
+        </fieldset>}
+        {!geometry.length && <small>{t("mapNo3D")}</small>}
+        {renderControls?.(record)}
+        <details><summary>{t("mapTechnical")}</summary><div className={roomStyles.meta}>
+          <span>{doc.map_id} / {doc.revision}</span><span>SHA-256 {record.sha256}</span>
+          <span>{t("mapFrame")} {doc.frame.id} · {doc.frame.unit}</span>
+          <span>{t("mapAxes")} {doc.frame.axes.join(" / ")}</span>
+          <span>{t("mapHandedness")} {doc.frame.handedness}</span>
+        </div></details>
+      </aside>
+    </div>;
+  }
   return (
     <div className={styles.mapPreview}>
       <div className={styles.mapDetails}>
@@ -435,13 +483,14 @@ function StagedPreview({ url, refValue, request, t, pose }: Readonly<{
   return <RevisionView staged={staged} request={request} t={t} pose={pose} />;
 }
 
-function MapCatalog({ request, uuid, t, lang, initialSelection, initialObject, editor, onEdit, onDirty, onCamera, onSelect, room, onRoom, filter, setFilter }: Readonly<Transport & {
+function MapCatalog({ request, uuid, t, lang, initialSelection, initialObject, editor, onEdit, onDirty, onCamera, onSelect, room, onRoom, filter, setFilter, workspace, onOpenMap, bindingRevision }: Readonly<Transport & {
   t: Translate; lang:Language; initialSelection: string; initialObject?:string;editor:boolean;
   room: LocationValue; onRoom: (value: LocationValue) => void; filter: boolean; setFilter: (value: boolean) => void;
   onSelect: (map?: Summary, objectId?: string) => void; onEdit:(map:Summary)=>void;onDirty:(dirty:boolean)=>void;onCamera?:(source:string,device:string | undefined,id:string,map?:MapRef)=>void;
+  workspace?: boolean; onOpenMap?: (map: Summary) => void; bindingRevision?: number;
 }>) {
   const [result, setResult] = useState<ReadResult<Summary[]>>();
-  const bindings = useRoomMapBindings(request, true);
+  const bindings = useRoomMapBindings(request, true, bindingRevision);
   const [attempt, setAttempt] = useState(0);
   const loaded = result?.request === request && result.attempt === attempt ? result : undefined;
   const failed = loaded?.failed === true;
@@ -463,9 +512,11 @@ function MapCatalog({ request, uuid, t, lang, initialSelection, initialObject, e
     return () => controller.abort();
   }, [request, attempt]);
   const references = referenceMaps(bindings, maps ?? []);
-  const preferred = room.room ? roomMaps(bindings, room, references) : references;
+  const bound = room.room ? roomMaps(bindings, room, references) : references;
+  const preferred = workspace && room.room && maps ? [...bound, ...maps.filter(item => !bound.includes(item) &&
+    item.building === room.building && item.level === room.level && item.room === room.room)] : bound;
   const ordered = maps && [...preferred, ...references.filter(item => !preferred.includes(item)),
-    ...maps.filter(item => !references.includes(item))];
+    ...maps.filter(item => !references.includes(item) && !preferred.includes(item))];
   const visible = ordered && filter ? bindings.snapshot && roomMaps(bindings, room, ordered) : ordered;
   const preliminaryAccepted = (item: Summary) => item.status === "pending" && references.includes(item);
   const ready = !!bindings.snapshot || bindings.failed;
@@ -473,7 +524,7 @@ function MapCatalog({ request, uuid, t, lang, initialSelection, initialObject, e
   if (editor && ordered && (ready || initialSelection || initialObject)) return <SpatialObjects maps={ordered} request={request} uuid={uuid} t={t} lang={lang}
     initialObject={initialObject} selectedMap={initialSelection ? ordered.find(item => mapKey(item) === initialSelection) : preferred.find(item => item.frame.unit === "m") ?? preferred[0]}
     preliminaryMaps={references.filter(preliminaryAccepted)}
-    onDirty={onDirty} onCamera={onCamera} onMapChange={onSelect} initialRoom={filter ? room.room : ""}/>;
+    onDirty={onDirty} onCamera={onCamera} onMapChange={onSelect} initialRoom={filter || workspace ? room.room : ""} workspaceRoom={workspace ? room : undefined}/>;
   return (
     <div className={styles.mapPreview}>
       <div className={styles.bar}>
@@ -482,10 +533,19 @@ function MapCatalog({ request, uuid, t, lang, initialSelection, initialObject, e
       {failed && <p role="alert">{t("mapReadFailed")}</p>}
       {!failed && !maps && <p role="status">{t("loading")}</p>}
       {maps?.length === 0 && <p role="status">{t("mapEmpty")}</p>}
-      {maps && maps.length > 0 && <RoomMapContext room={room} onRoom={onRoom} filter={filter} setFilter={setFilter} state={bindings} t={t}/>}
+      {maps && maps.length > 0 && <RoomMapContext room={room} onRoom={onRoom} filter={filter} setFilter={setFilter} state={bindings} t={t} showLocation={!workspace}/>}
       {visible && filter && visible.length === 0 && <p role="status">{t("mapRoomEmpty")}</p>}
       {visible && initialSelection && !current && (!filter || visible.length > 0) && <p role="status">{t("mapSelectionMissing")}</p>}
-      {!!visible?.length && <label>{t("mapIdentifier")}
+      {workspace && visible && <div className={roomStyles.sourceTable}>
+        {visible.map(item => <article key={mapKey(item)} className={roomStyles.sourceRow}>
+          <div><strong>{sourcesLabel(item, t)} · {item.revision}</strong>
+            <small title={item.map_id}>{displayId(item.map_id)} · {item.frame.unit} · {qualification(t, item.status)}</small>
+            {preliminaryAccepted(item) && <small>{t("mapPreliminaryAccepted")}</small>}
+          </div>
+          <button onClick={() => onOpenMap?.(item)}>{spatialText(lang, "openMap")}</button>
+        </article>)}
+      </div>}
+      {!workspace && !!visible?.length && <label>{t("mapIdentifier")}
           <select aria-label={t("mapIdentifier")} value={current ? mapKey(current) : ""} onChange={event => onSelect(visible.find(item => mapKey(item) === event.target.value))}>
             {!current && <option value="">{t("locationSelect")}</option>}
             {visible.map(item => <option key={mapKey(item)} value={mapKey(item)}>
@@ -495,7 +555,7 @@ function MapCatalog({ request, uuid, t, lang, initialSelection, initialObject, e
             </option>)}
           </select>
         </label>}
-      {current && <>
+      {!workspace && current && <>
         <button onClick={()=>onEdit(current)}>{t("objectEdit")}</button>
         <RevisionView overview key={JSON.stringify([mapKey(current), current.sha256])} summary={current} request={request} t={t} preliminaryAccepted={preliminaryAccepted(current)} renderControls={record => <RoomMapControls record={record} room={room} state={bindings} t={t} />}/>
       </>}
@@ -503,9 +563,23 @@ function MapCatalog({ request, uuid, t, lang, initialSelection, initialObject, e
   );
 }
 
-export function SpatialMaps({ request, uuid, t, lang = "pl", objectId, onCamera, active = false }: Readonly<Transport & {
+type SpatialMapProps = Readonly<Transport & {
   t:Translate;lang?:Language;objectId?:string;onCamera?:(source:string,device:string | undefined,id:string,map?:MapRef)=>void;active?:boolean;
-}>) {
+}>;
+type SourceTab = "catalog" | "scans" | "registration" | "spaces" | "locations" | "world" | "calibration";
+type WorkspaceSection = "map" | "objects" | "sources";
+export type SpatialMapWorkspace = Readonly<{
+  section: WorkspaceSection; room: LocationValue; onRoom: (value: LocationValue) => void;
+  onSection: (section: WorkspaceSection) => void; context: RoomContext | null; occupancy: RoomOccupancy | null;
+  requestOccupancy: (enabled: boolean) => void; refreshContext: () => void;
+  onDirty?: (dirty: boolean) => void; canLeave?: () => boolean; calibration?: ReactNode;
+}>;
+
+export function SpatialMaps(props: SpatialMapProps & {workspace?: SpatialMapWorkspace}) {
+  return props.workspace ? <WorkspaceSpatialMaps {...props} workspace={props.workspace}/> : <LegacySpatialMaps {...props}/>;
+}
+
+function LegacySpatialMaps({ request, uuid, t, lang = "pl", objectId, onCamera, active = false }: SpatialMapProps) {
   const [open, setOpen] = useState(Boolean(objectId));
   const [tab, setTab] = useState<"maps" | "scans" | "registration" | "spaces" | "objects" | "locations" | "world">(objectId?"objects":"maps");
   const [selection, setSelection] = useState("");
@@ -628,4 +702,214 @@ export function SpatialMaps({ request, uuid, t, lang = "pl", objectId, onCamera,
       </LocationProvider>}
     </details>
   );
+}
+
+const sourceTabs: SourceTab[] = ["catalog", "calibration", "scans", "registration", "spaces", "locations", "world"];
+
+function readWorkspaceRoute() {
+  const params = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
+  const map = params.get("map"), revision = params.get("revision");
+  const tab = params.get("sourceTab") ?? params.get("view");
+  return {
+    selection: map && revision ? mapKey({map_id: map, revision}) : "",
+    object: params.get("object") ?? undefined,
+    tab: sourceTabs.find(value => value === tab) ?? "catalog" as SourceTab,
+    shared: params.get("model") === "shared",
+  };
+}
+
+function RoomMapViewer({request, t, lang, workspace, selection, preferShared, active, onSelect, onEdit, onSources}: Readonly<{
+  request: Transport["request"]; t: Translate; lang: Language; workspace: SpatialMapWorkspace;
+  selection: string; preferShared: boolean; active: boolean;
+  onSelect: (map?: Summary, shared?: boolean) => void; onEdit: (map: Summary) => void; onSources: () => void;
+}>) {
+  const {context, room, occupancy, requestOccupancy, refreshContext} = workspace;
+  const [outside, setOutside] = useState<{selection: string; request: Transport["request"]; value?: Summary; failed?: boolean} | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const refs = context?.source_refs.filter(item => validSummary(item.summary) && item.reference.sha256 === item.summary.sha256 &&
+    mapKey(item.reference) === mapKey(item.summary)) ?? [];
+  const exact = refs.find(item => mapKey(item.reference) === selection);
+  const cachedExact = useRef<{request: Transport["request"]; summary: Summary} | null>(null);
+  if (exact) cachedExact.current = {request, summary: exact.summary};
+  const previousExact = cachedExact.current?.request === request && mapKey(cachedExact.current.summary) === selection ? cachedExact.current.summary : undefined;
+  const needsOutside = !!selection && !exact && !previousExact && active;
+  useEffect(() => {
+    if (!needsOutside) return;
+    const controller = new AbortController();
+    request<{maps: Summary[]}>(mapPath, {signal: controller.signal, cache: "no-store"})
+      .then(result => {
+        if (!Array.isArray(result.maps) || !result.maps.every(validSummary)) throw new Error("map_catalog");
+        if (!controller.signal.aborted) setOutside({selection, request, value: result.maps.find(item => mapKey(item) === selection)});
+      }).catch(() => { if (!controller.signal.aborted) setOutside({selection, request, failed: true}); });
+    return () => controller.abort();
+  }, [needsOutside, request, selection, attempt]);
+  const preferred = refs.find(item => item.preferred && item.summary.status !== "invalid" && item.summary.frame.unit === "m") ??
+    refs.find(item => item.preferred && item.summary.status !== "invalid") ?? refs.find(item => item.summary.status !== "invalid") ?? refs[0];
+  const cachedDefault = useRef<{request: Transport["request"]; summary?: Summary; shared: boolean} | null>(null);
+  if (context) cachedDefault.current = {request, summary: preferred?.summary,
+    shared: Boolean(context.readiness.shared_geometry && context.shared_space_ref) || !preferred};
+  const previousDefault = cachedDefault.current?.request === request ? cachedDefault.current : null;
+  const currentOutside = outside?.request === request && outside.selection === selection ? outside : null;
+  const selected = selection ? exact?.summary ?? previousExact ?? currentOutside?.value : previousDefault?.summary;
+  const shared = !selection && (preferShared || (previousDefault?.shared ?? true));
+  const bindings = useRoomMapBindings(request, active && !shared && !!selected, context?.binding_revision);
+  const text = (key: Parameters<typeof spatialText>[1]) => spatialText(lang, key);
+  useEffect(() => {
+    const enabled = active && shared && !!context?.shared_space_ref;
+    requestOccupancy(enabled);
+    return () => { if (enabled) requestOccupancy(false); };
+  }, [active, shared, context?.shared_space_ref?.space_id, context?.shared_space_ref?.revision, requestOccupancy]);
+  function refresh() {
+    setOutside(null);
+    cachedExact.current = null;
+    setAttempt(value => value + 1);
+    if (!shared) bindings.reload();
+    refreshContext();
+  }
+  const controls = <>
+    <label>{text("selectRevision")}
+      <select aria-label={text("selectRevision")} value={shared ? "shared" : selected ? mapKey(selected) : ""} onChange={event => {
+        if (event.target.value === "shared") onSelect(undefined, true);
+        else onSelect(refs.find(item => mapKey(item.reference) === event.target.value)?.summary ??
+          (selected && mapKey(selected) === event.target.value ? selected : undefined));
+      }}>
+        <option value="shared">{text("shared")} · {text(context?.shared_space_status ?? "pending")}</option>
+        {!selected && !shared && <option value="">{t("locationSelect")}</option>}
+        {refs.map(item => <option key={mapKey(item.reference)} value={mapKey(item.reference)}>{sourcesLabel(item.summary, t)} · {displayId(item.reference.map_id)} / {item.reference.revision} · {text(item.registration_status)}</option>)}
+        {selected && !refs.some(item => mapKey(item.reference) === mapKey(selected)) && <option value={mapKey(selected)}>{sourcesLabel(selected, t)} · {displayId(selected.map_id)} / {selected.revision}</option>}
+      </select>
+    </label>
+    <button onClick={onSources}>{text("sourceCatalogue")}</button>
+    {!shared && <button onClick={refresh}>{t("mapRefresh")}</button>}
+  </>;
+  if (shared) return <SharedOccupancy context={context} occupancy={occupancy} controls={controls} t={t} lang={lang} refresh={refreshContext}/>;
+  if (!selected) return <div className={roomStyles.viewer}><div className={roomStyles.viewport}>
+    {currentOutside ? <p role="alert">{t(currentOutside.failed ? "mapReadFailed" : "mapSelectionMissing")} <button onClick={refresh}>{t("retry")}</button></p> : <p role="status">{t("loading")}</p>}
+  </div><aside className={roomStyles.sidebar}>{controls}</aside></div>;
+  return <RevisionView key={`${mapKey(selected)}/${selected.sha256}`} summary={selected} request={request} t={t}
+    preliminaryAccepted={refs.some(item => item.preferred && item.reference.sha256 === selected.sha256)}
+    workspace={{lang, controls: <>{controls}<button onClick={() => onEdit(selected)}>{t("objectEdit")}</button></>}}
+    renderControls={record => <><RoomMapControls record={record} room={room} state={bindings} t={t}/>
+      {(bindings.failed || bindings.error) && <p role="alert">{t(bindings.error === "conflict" ? "mapBindingConflict" : "mapBindingFailed")}
+        <button onClick={bindings.reload}>{t("retry")}</button></p>}
+    </>}/>;
+}
+
+function SourceOverview({context, lang, t, onOpen}: Readonly<{context: RoomContext | null; lang: Language; t: Translate; onOpen: (map: Summary) => void}>) {
+  const text = (key: Parameters<typeof spatialText>[1]) => spatialText(lang, key);
+  return <section>
+    <h3>{text("sources")}</h3>
+    {context && context.source_refs.length === 0 && <p>{text("emptyRoom")}</p>}
+    <div className={roomStyles.sourceCards}>
+      {context?.source_refs.map(item => <article key={mapKey(item.reference)} className={roomStyles.sourceCard}>
+        <strong>{sourcesLabel(item.summary, t)}</strong>
+        <small title={item.reference.map_id}>{displayId(item.reference.map_id)} / {item.reference.revision}</small>
+        <p>{item.summary.frame.unit} · {qualification(t, item.summary.status)} · {text(item.registration_status)}</p>
+        {item.preferred && <small>{text("preferred")}</small>}
+        <details><summary>{text("provenance")}</summary><div className={roomStyles.meta}>
+          <span>SHA-256 {item.reference.sha256}</span>
+          {item.bindings?.map(binding => <span key={`${binding.zone_layer_id}/${binding.zone_id}`}>{binding.zone_layer_id ? `${binding.zone_layer_id}${binding.zone_id ? ` / ${binding.zone_id}` : ""}` : t("mapWhole")}</span>)}
+          {item.layers?.map(layer => <div key={layer.layer_id} className={roomStyles.meta}>
+            <b>{layer.layer_id} · {layer.semantic}</b>
+            <small>{layer.status} · {text(layer.registration_status)}{!layer.room_assigned && ` · ${text("areaUnassigned")}`}</small>
+            <small>{layer.frame_id} · {layer.source_id} / {layer.source_revision}</small>
+          </div>)}
+        </div></details>
+        <button onClick={() => onOpen(item.summary)}>{text("openMap")}</button>
+      </article>)}
+      {context?.robots.map(robot => <article key={robot.source_id} className={roomStyles.sourceCard}>
+        <strong>{robot.source_id === "rider" ? "Rider-Pi" : "Loona"}</strong><p>{text("robotPose")} · {t("unknown")}</p>
+      </article>)}
+      {context?.camera_profiles.map(profile => <article key={`${profile.id}/${profile.revision}`} className={roomStyles.sourceCard}>
+        <strong>{text("calibration")}</strong><small>{profile.id} / {profile.revision}</small>
+        <p>{profile.status} · {text(profile.scope_status)}</p>
+        {profile.results.map(result => <small key={`${result.source_id}/${result.modality}`}>{result.source_id} · {result.modality} · {result.status}</small>)}
+      </article>)}
+    </div>
+  </section>;
+}
+
+function WorkspaceSpatialMaps({request, uuid, t, lang = "pl", objectId, onCamera, active = true, workspace}: SpatialMapProps & {workspace: SpatialMapWorkspace}) {
+  const [route, setRoute] = useState(readWorkspaceRoute);
+  const [filter, setFilter] = useState(false);
+  const [routeEpoch, setRouteEpoch] = useState(0);
+  const dirty = useRef(false);
+  const localHref = useRef(typeof window === "undefined" ? "" : window.location.href);
+  const markDirty = useCallback((value: boolean) => { dirty.current = value; workspace.onDirty?.(value); }, [workspace.onDirty]);
+  const {section, room} = workspace;
+  const text = (key: Parameters<typeof spatialText>[1]) => spatialText(lang, key);
+  const [initialMap, setInitialMap] = useState(section === "map");
+  useEffect(() => { if (section === "map") setInitialMap(true); }, [section]);
+  useEffect(() => {
+    function sync() {
+      if (localHref.current === window.location.href) return;
+      localHref.current = window.location.href;
+      dirty.current = false;
+      setRoute(readWorkspaceRoute());
+      setRouteEpoch(value => value + 1);
+    }
+    window.addEventListener("popstate", sync);
+    window.addEventListener("vision-route", sync);
+    sync();
+    return () => { window.removeEventListener("popstate", sync); window.removeEventListener("vision-route", sync); };
+  }, [section, room.building, room.level, room.room]);
+  useEffect(() => { if (objectId) setRoute(previous => ({...previous, object: objectId})); }, [objectId]);
+  function navigate(next: WorkspaceSection, selected = route.selection, object?: string, tab = route.tab, shared = false) {
+    if (next !== section || selected !== route.selection || object !== route.object || (next === "sources" && route.tab !== tab)) {
+      if (workspace.canLeave ? !workspace.canLeave() : dirty.current && !window.confirm(t("objectDraft"))) return;
+      markDirty(false);
+    }
+    const url = new URL(window.location.href);
+    for (const param of ["map", "revision", "object", "source", "device", "model", "sourceTab"]) url.searchParams.delete(param);
+    if (selected) {
+      const [mapId, revision] = JSON.parse(selected);
+      url.searchParams.set("map", mapId);
+      url.searchParams.set("revision", revision);
+    }
+    if (object) url.searchParams.set("object", object);
+    if (shared) url.searchParams.set("model", "shared");
+    if (next === "sources") url.searchParams.set("sourceTab", tab);
+    url.searchParams.set("view", "maps");
+    url.searchParams.set("section", next);
+    if (url.href !== window.location.href) window.history.pushState(null, "", url);
+    localHref.current = url.href;
+    setRoute({selection: selected, object, tab, shared});
+    if (next !== section) workspace.onSection(next);
+    window.dispatchEvent(new Event("vision-route"));
+  }
+  const openMap = (ref: MapRef | Summary) => navigate("map", mapKey(ref));
+  const editMap = (ref: Summary) => navigate("objects", mapKey(ref));
+  const selectMap = (map?: Summary, id?: string) => navigate(section, map ? mapKey(map) : "", id);
+  const roomKey = JSON.stringify([room.building, room.level, room.room]);
+  const label = (tab: SourceTab) => tab === "catalog" ? text("sourceCatalogue") : tab === "calibration" ? text("calibration") :
+    t(tab === "scans" ? "scanTitle" : tab === "registration" ? "registrationTitle" : tab === "spaces" ? "spaceTitle" : tab === "locations" ? "locationTitle" : "worldTitle");
+  return <>
+    {initialMap && <div hidden={section !== "map" || !active}>
+      <RoomMapViewer key={roomKey} request={request} t={t} lang={lang} workspace={workspace} selection={route.selection} preferShared={route.shared}
+        active={active && section === "map"} onSelect={(map, shared) => navigate("map", map ? mapKey(map) : "", undefined, route.tab, shared)}
+        onEdit={editMap} onSources={() => navigate("sources", route.selection, undefined, "catalog")}/>
+    </div>}
+    {active && section === "objects" && <MapCatalog key={`${roomKey}/${routeEpoch}`} request={request} uuid={uuid} t={t} lang={lang}
+      initialSelection={route.selection} initialObject={route.object} editor onEdit={editMap} onDirty={markDirty} onCamera={onCamera} onSelect={selectMap}
+      room={room} onRoom={workspace.onRoom} filter={filter} setFilter={setFilter} workspace bindingRevision={workspace.context?.binding_revision}/>}
+    {active && section === "sources" && <>
+      <nav className={styles.scanActions} aria-label={text("sources")}>
+        {sourceTabs.filter(tab => tab !== "calibration" || workspace.calibration !== undefined).map(tab =>
+          <button key={tab} aria-pressed={route.tab === tab} onClick={() => navigate("sources", route.selection, undefined, tab)}>{label(tab)}</button>)}
+      </nav>
+      {route.tab === "catalog" && <><SourceOverview context={workspace.context} lang={lang} t={t} onOpen={openMap}/>
+        <MapCatalog key={roomKey} request={request} uuid={uuid} t={t} lang={lang} initialSelection={route.selection} editor={false}
+          onEdit={editMap} onDirty={markDirty} onCamera={onCamera} onSelect={selectMap} room={room} onRoom={workspace.onRoom}
+          filter={filter} setFilter={setFilter} workspace onOpenMap={openMap} bindingRevision={workspace.context?.binding_revision}/></>}
+      {route.tab === "calibration" && workspace.calibration}
+      {route.tab === "scans" && <SpatialScans key={roomKey} workspaceRoom={room} request={request} uuid={uuid} t={t} onOpenMap={openMap}
+        renderPreview={(url, ref, pose) => <StagedPreview key={ref.sha256} url={url} refValue={ref} request={request} t={t} pose={pose}/>}/>}
+      {route.tab === "registration" && <><EnvironmentQualification request={request} t={t}/><SpatialRegistration request={request} t={t} validateMap={validSummary}
+        renderMap={summary => <RevisionView key={summary.sha256} summary={summary} request={request} t={t}/>}/></>}
+      {route.tab === "spaces" && <SpatialSpaces request={request} t={t} onOpenMap={openMap}/>}
+      {route.tab === "world" && <SpatialWorld request={request} t={t} validateMap={validSummary}
+        renderMap={summary => <RevisionView key={`${mapKey(summary)}/${summary.sha256}`} summary={summary} request={request} t={t}/>}/>}
+      {route.tab === "locations" && <LocationManager uuid={uuid} t={t} onDirty={markDirty}/>}
+    </>}
+  </>;
 }
