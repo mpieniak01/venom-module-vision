@@ -16,3 +16,11 @@
 .status [data-room-status="conflict"], .status [role="alert"] { color: #ffaba4; }
 .calibration { display: grid; gap: .8rem; min-width: 0; }
 @media (max-width: 580px) { .locationFields label { flex-basis: 100%; } .tabs button { flex-basis: 45%; } .header { padding: .7rem; } }
+
+.headerTop { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: .75rem; }
+.breadcrumb { display: block; color: #b6cadd; margin-bottom: .4rem; }
+.headerActions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.headerActions button { display: inline-flex; gap: .4rem; align-items: center; padding: .5rem .85rem; border-radius: .55rem; }
+.headerActions button[aria-pressed="true"] { border-color: #31d9ca; color: #70ebdc; }
+.headerActions .primary { background: #38d9bd; color: #072a28; border-color: #38d9bd; font-weight: 600; }
+@media (max-width: 580px) { .headerActions { width: 100%; } .headerActions button { flex: 1 1 auto; justify-content: center; } }

@@ -9,6 +9,7 @@ from typing import BinaryIO
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from starlette.concurrency import run_in_threadpool
+from starlette.responses import StreamingResponse
 
 from ..quest_pairing import (
     PairApproval,
@@ -17,10 +18,12 @@ from ..quest_pairing import (
     PairRequest,
     QuestPairing,
 )
+from ..scan_bundle import MAX_MANIFEST_BYTES, BundleView
 from ..scan_sessions import (
     MAX_RECONSTRUCTION_BYTES,
     CaptureRequest,
     CreateScan,
+    ScanAttemptSummary,
     ScanError,
     ScanSession,
     ScanStore,
@@ -65,6 +68,7 @@ def _invoke(action: Callable, *args):
         statuses = {
             "scan_not_found": 404,
             "scan_preview_not_found": 404,
+            "scan_bundle_not_found": 404,
             "scan_transfer_denied": 403,
             "scan_transfer_conflict": 409,
             "scan_contribution_mismatch": 409,
@@ -453,3 +457,186 @@ def get_scan_preview(session_id: str, request: Request, response: Response):
         }
 
     return _invoke(read)
+
+
+def _bundle_query(request: Request, name: str, pattern: str, *, optional=False):
+    values = request.query_params.getlist(name)
+    if optional and not values:
+        return None
+    if len(values) != 1 or re.fullmatch(pattern, values[0], re.ASCII) is None:
+        raise HTTPException(422, "invalid_scan", headers=_NO_STORE)
+    return values[0]
+
+
+def _capture_query(request: Request, *, optional=False):
+    return _bundle_query(
+        request, "capture_id", r"capture-[a-f0-9]{32}", optional=optional
+    )
+
+
+@router.get("/{session_id}/bundle")
+def get_capture_bundle(
+    session_id: str, request: Request, response: Response
+) -> BundleView:
+    token = _transfer_access(request, response)
+    capture = _capture_query(request, optional=token is None)
+    return _invoke(lambda: _store().bundle_view(session_id, capture, token))
+
+
+@router.get("/{session_id}/attempts")
+def get_capture_attempts(
+    session_id: str, request: Request, response: Response
+) -> dict[str, str | list[ScanAttemptSummary]]:
+    _operator_only(request, response)
+    return _invoke(
+        lambda: {"operation_id": session_id, "attempts": _store().attempts(session_id)}
+    )
+
+
+@router.post("/{session_id}/attempts/manifest")
+async def upload_attempt_manifest(
+    session_id: str, request: Request, response: Response
+) -> BundleView:
+    _mutation(request, response, "scan_chunk")
+    _reserve_upload()
+    try:
+        raw = await _read_json(request, MAX_MANIFEST_BYTES)
+        return await run_in_threadpool(
+            _invoke, lambda: _store().begin_attempt(session_id, raw)
+        )
+    finally:
+        _UPLOADS.release()
+
+
+@router.post("/{session_id}/bundle/manifest")
+async def upload_capture_manifest(
+    session_id: str, request: Request, response: Response
+) -> BundleView:
+    token = _transfer_access(request, response, "scan_chunk")
+    _reserve_upload()
+    try:
+        if token is not None:
+            await run_in_threadpool(
+                _invoke, lambda: _store().transfer_view(session_id, "quest", token)
+            )
+        raw = await _read_json(request, MAX_MANIFEST_BYTES)
+        return await run_in_threadpool(
+            _invoke, lambda: _store().begin_bundle(session_id, raw, token)
+        )
+    finally:
+        _UPLOADS.release()
+
+
+@router.post("/{session_id}/bundle/chunks")
+async def upload_capture_chunk(
+    session_id: str, request: Request, response: Response
+) -> BundleView:
+    token = _transfer_access(request, response, "scan_chunk")
+    capture = _capture_query(request)
+    artifact = _bundle_query(request, "artifact_id", r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+    seq = int(_bundle_query(request, "seq", r"[0-9]{1,3}"))
+    digests = request.headers.getlist("x-chunk-sha256")
+    if (
+        seq >= MAX_CHUNKS
+        or len(digests) != 1
+        or re.fullmatch(r"[0-9a-f]{64}", digests[0]) is None
+    ):
+        raise HTTPException(422, "invalid_scan", headers=_NO_STORE)
+    _reserve_upload()
+    try:
+        if token is not None:
+            await run_in_threadpool(
+                _invoke, lambda: _store().transfer_view(session_id, "quest", token)
+            )
+        _require_media(request, {"application/octet-stream"})
+        raw = await _read_body(request, MAX_CHUNK_BYTES)
+        return await run_in_threadpool(
+            _invoke,
+            lambda: _store().upload_bundle_chunk(
+                session_id, capture, artifact, seq, digests[0], raw, token
+            ),
+        )
+    finally:
+        _UPLOADS.release()
+
+
+@router.post("/{session_id}/bundle/commit")
+async def commit_capture_bundle(
+    session_id: str, request: Request, response: Response
+) -> BundleView:
+    token = _transfer_access(request, response, "commit_scan_transfer")
+    capture = _capture_query(request)
+    _reserve_upload()
+    try:
+        await _empty_body(request)
+        return await run_in_threadpool(
+            _invoke, lambda: _store().commit_bundle(session_id, capture, token)
+        )
+    finally:
+        _UPLOADS.release()
+
+
+@router.get("/{session_id}/bundle/artifacts/{artifact_id}")
+def get_capture_artifact(
+    session_id: str, artifact_id: str, request: Request, response: Response
+) -> Response:
+    _operator_only(request, response)
+    capture = _capture_query(request, optional=True)
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", artifact_id, re.ASCII) is None:
+        raise HTTPException(422, "invalid_scan", headers=_NO_STORE)
+
+    def read():
+        store = _store()
+        bundle = store.bundle_view(session_id, capture, None)
+        artifact = store.verify_bundle_artifact(bundle.capture_id, artifact_id)
+        return store, bundle.capture_id, artifact
+
+    store, capture, artifact = _invoke(read)
+    inline = artifact.modality == "rgb" and artifact.media_type in {
+        "image/jpeg",
+        "image/png",
+    }
+    return StreamingResponse(
+        store.iter_bundle_artifact(capture, artifact_id),
+        media_type=artifact.media_type
+        if artifact.media_type
+        in {
+            "image/jpeg",
+            "image/png",
+            "application/json",
+            "application/x-ndjson",
+            "text/csv",
+        }
+        else "application/octet-stream",
+        headers={
+            **_NO_STORE,
+            "Content-Length": str(artifact.size_bytes),
+            "X-Content-Type-Options": "nosniff",
+            "Content-Disposition": f'{"inline" if inline else "attachment"}; filename="{artifact.path.split("/")[-1]}"',
+        },
+    )
+
+
+@router.get("/{session_id}/bundle/artifacts/{artifact_id}/preview")
+def get_depth_preview(
+    session_id: str, artifact_id: str, request: Request, response: Response
+) -> Response:
+    _operator_only(request, response)
+    capture = _capture_query(request, optional=True)
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", artifact_id, re.ASCII) is None:
+        raise HTTPException(422, "invalid_scan", headers=_NO_STORE)
+
+    def read():
+        store = _store()
+        bundle = store.bundle_view(session_id, capture, None)
+        return store.depth_bundle_preview(bundle.capture_id, artifact_id)
+
+    _reserve_upload()
+    try:
+        return Response(
+            _invoke(read),
+            media_type="image/png",
+            headers={**_NO_STORE, "X-Content-Type-Options": "nosniff"},
+        )
+    finally:
+        _UPLOADS.release()

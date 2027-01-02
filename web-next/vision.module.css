@@ -792,6 +792,23 @@
   border-radius: 8px;
   overflow-wrap: anywhere;
 }
+.scanSource h4 { margin: 0; }
+.scanSource progress { width: 100%; accent-color: var(--accent, #43d8cd); }
+.scanModalities {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+  gap: 8px;
+}
+.scanModalities > div {
+  display: grid;
+  gap: 4px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.scanModalities span { font-size: 13px; }
+.scanModalities small { overflow-wrap: anywhere; }
+.scanRawPreview { display: block; width: min(100%, 640px); max-height: 360px; object-fit: contain; margin-top: 12px; background: #070e17; border-radius: 8px; }
 .scanSource > button { justify-self: start; }
 .scanActions, .scanChoices {
   display: flex;

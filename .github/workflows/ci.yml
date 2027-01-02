@@ -54,3 +54,11 @@ jobs:
         working-directory: host/modules/venom-module-vision
       - run: node tests/web/object-catalog.cjs
         working-directory: host/modules/venom-module-vision
+      - run: node tests/web/capture-registration.cjs
+        working-directory: host/modules/venom-module-vision
+      - run: node tests/web/quest-reference-layout.cjs
+        working-directory: host/modules/venom-module-vision
+      - run: node tests/web/reconstruction-history.cjs
+        working-directory: host/modules/venom-module-vision
+      - run: node tests/web/scan-coverage.cjs
+        working-directory: host/modules/venom-module-vision

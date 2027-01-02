@@ -135,7 +135,7 @@ def test_minimum_time_against_independent_oracle_for_every_3x3_obstacle_layout()
 
 
 @pytest.mark.parametrize(
-    "patch", [[], [""], [".", ".."], ["X"], ["#"], ["?"], ["." * 65], ["."] * 65]
+    "patch", [[], [""], [".", ".."], ["X"], ["#"], ["?"], ["." * 129], ["."] * 129]
 )
 def test_bad_unobserved_or_oversized_map_is_not_traversable(patch):
     assert plan_route(patch, (0, 0), (0, 0), 0, SMALL) is None

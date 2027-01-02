@@ -32,7 +32,7 @@ from .map_catalog import _write
 from .object_observations import FrameRef
 from .room_map_bindings import RoomRef
 from .sources import SOURCES, Contract, Id
-from .spatial_map import Identifier
+from .spatial_map import Digest, Identifier
 
 TEMPLATE_ID = "salon-natural-v1"
 PLANE_POINTS = {
@@ -323,6 +323,23 @@ class StationRequest(Contract):
     def distinct(self):
         if math.dist(self.position, self.heading) < 3:
             raise ValueError("station_heading_not_resolved")
+        return self
+
+
+class StationHeadingCorrection(Contract):
+    base_profile_id: Id
+    scene_capture_id: Id
+    scene_image_sha256: Digest
+    expected_heading: Point
+    heading: Point
+    reason: str = Field(min_length=1, max_length=512)
+
+    @model_validator(mode="after")
+    def correction(self):
+        if not self.reason.strip():
+            raise ValueError("station_heading_reason_required")
+        if self.expected_heading == self.heading:
+            raise ValueError("station_heading_unchanged")
         return self
 
 
@@ -1807,6 +1824,10 @@ class RoomCalibrationStore:
                     captures=deepcopy(previous["captures"]),
                     stations=deepcopy(previous["stations"]),
                 )
+                if "station_heading_corrections" in latest:
+                    session["station_heading_corrections"] = deepcopy(
+                        latest["station_heading_corrections"]
+                    )
                 self._refresh_stations(session)
             state["sessions"][session["id"]] = session
             return deepcopy(session)
@@ -1878,6 +1899,75 @@ class RoomCalibrationStore:
                 heading_reference="local_floor_a_to_b_degrees",
             )
             self._edited(session)
+            return deepcopy(session)
+
+    def correct_station_heading(self, session_id, station_id, request):
+        with self._locked(write=True) as state:
+            session = self._session(state, session_id, editable=True)
+            base = self._latest(state, session)
+            if base is None or session["base_profile_id"] is None:
+                raise CalibrationError("station_heading_clone_required")
+            if (
+                base["id"] != session["base_profile_id"]
+                or base["id"] != request.base_profile_id
+            ):
+                raise CalibrationError("profile_revision_conflict")
+            station = self._station(session, station_id)
+            previous = self._session(state, base["session_id"])
+            original = self._station(previous, station_id)
+            scene = self._capture(session, request.scene_capture_id)
+            original_scene = self._capture(previous, original["scene_capture_id"])
+            identity_fields = (
+                "source_id",
+                "position",
+                "scene_capture_id",
+                "scene_frame_ref",
+                "scene_image_sha256",
+            )
+            if (
+                any(station.get(key) != original.get(key) for key in identity_fields)
+                or scene != original_scene
+                or scene["id"] != station["scene_capture_id"]
+                or scene["image_sha256"] != request.scene_image_sha256
+                or station["scene_image_sha256"] != request.scene_image_sha256
+            ):
+                raise CalibrationError("station_heading_evidence_changed")
+            if not any(c.get("station_id") == station_id for c in previous["captures"]):
+                raise CalibrationError("station_heading_evidence_changed")
+            if [
+                c for c in session["captures"] if c.get("station_id") == station_id
+            ] != [c for c in previous["captures"] if c.get("station_id") == station_id]:
+                raise CalibrationError("station_heading_evidence_changed")
+            if list(request.expected_heading) != station["heading"]:
+                raise CalibrationError("station_heading_conflict")
+            if math.dist(station["position"], request.heading) < 3:
+                raise CalibrationError("station_heading_not_resolved")
+            _station_scene_bounds(scene, station["position"], request.heading)
+            digest = scene["image_sha256"]
+            if (
+                sha256(
+                    _read_bounded(self._image_path(digest), MAX_IMAGE_BYTES)
+                ).hexdigest()
+                != digest
+            ):
+                raise CalibrationError("capture_digest_mismatch")
+            station["heading"] = list(request.heading)
+            self._edited(session)
+            session.setdefault("station_heading_corrections", []).append(
+                {
+                    "station_id": station_id,
+                    "source_id": station["source_id"],
+                    "base_profile_id": base["id"],
+                    "scene_capture_id": scene["id"],
+                    "scene_image_sha256": digest,
+                    "previous_heading": list(request.expected_heading),
+                    "heading": list(request.heading),
+                    "reason": request.reason.strip(),
+                    "corrected_at": session["updated_at"],
+                    "session_id": session_id,
+                    "session_revision": session["revision"],
+                }
+            )
             return deepcopy(session)
 
     def delete_station(self, session_id, station_id):
@@ -2070,6 +2160,10 @@ class RoomCalibrationStore:
                     "stations",
                 )
             }
+            if "station_heading_corrections" in session:
+                profile["station_heading_corrections"] = deepcopy(
+                    session["station_heading_corrections"]
+                )
             profile.update(
                 id=token_hex(16),
                 revision=latest["revision"] + 1 if latest else 1,

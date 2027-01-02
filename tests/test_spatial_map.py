@@ -169,6 +169,18 @@ def test_catalogue_revisions_activation_and_reopen(grid, tmp_path):
     first = catalog.import_map(MapDocument.model_validate(grid))
     assert catalog.get("home", "r1") == first
     assert catalog.summaries() == [first.summary()]
+    assert first.summary()["layer_summaries"] == [
+        {
+            "layer_id": "g",
+            "kind": "grid",
+            "semantic": None,
+            "source_id": "h40",
+            "source_revision": "s1",
+            "status": "pending",
+        }
+    ]
+    assert first.summary()["sources"][0]["captured_ms"] is None
+
     grid["created_ms"] = 2000
     assert catalog.import_map(MapDocument.model_validate(grid)) == first
     with pytest.raises(CatalogError, match="map_not_validated"):

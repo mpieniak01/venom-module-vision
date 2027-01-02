@@ -13,6 +13,7 @@ from venom_module_vision.locations import Locations
 from venom_module_vision.map_catalog import MapCatalog
 from venom_module_vision.object_catalog import ObjectCatalog
 from venom_module_vision.object_contracts import CreateObject, PatchObject
+from venom_module_vision.robot_room_model import _planning_grid
 from venom_module_vision.room_calibration import RoomCalibrationStore
 from venom_module_vision.room_context import (
     RoomSource,
@@ -127,6 +128,73 @@ def context(workspace, *, profiles=(), bindings=None, semantic_objects=None):
         ROOM,
         semantic_objects,
     )
+
+
+def test_saved_model_supplies_planning_grid_and_fixed_start(
+    workspace, monkeypatch, tmp_path
+):
+    maps, _, bindings, target, source = workspace
+    square = [[0, 0], [1, 0], [1, 1], [0, 1]]
+    grid = _planning_grid(
+        {
+            "origin_xy_m": [0, 0],
+            "cell_m": 0.2,
+            "width": 5,
+            "height": 5,
+            "evidence": ["00000", "04400", "01000", "00000", "00000"],
+        },
+        {
+            "floor": square,
+            "furniture": [],
+            "h40_contours": [],
+            "rug_visible_area": [[0.2, 0.2], [0.4, 0.2], [0.4, 0.4], [0.2, 0.4]],
+        },
+        [],
+    )
+    cells = np.asarray(grid["cells"]).reshape(5, 5)
+    assert cells[1, 1] == 0  # depth-only hit on photographed rug
+    assert cells[1, 2] == -1  # depth-only hit without support
+    assert cells[2, 1] == 1  # geometric obstacle
+    assert cells[2, 2] == 0  # estimated interior clearance
+    assert cells[0, 0] == -1  # room boundary
+    start = {
+        "point_id": "G",
+        "position_xy_m": [0.5, 0.5],
+        "heading_point_xy_m": [0.8, 0.5],
+    }
+    saved = {
+        "robot_model": {
+            "planning_grid": grid,
+            "fixed_start": start,
+            "target": target.reference().model_dump(),
+            "h40": bindings.bindings[0].map.model_dump(),
+            "group_model": {"map_ref": source.reference().model_dump()},
+        }
+    }
+    monkeypatch.setattr(
+        "venom_module_vision.room_context.read_reference_layout", lambda *args: saved
+    )
+    result = build_room_context(
+        maps,
+        DIRECTORY,
+        bindings,
+        [],
+        [],
+        [],
+        ROOM,
+        reference_layout_path=tmp_path / "layout.json",
+    )
+    assert result.payload["readiness"]["offline_planning"]
+    assert result.payload["readiness"]["reasons"] == []
+    assert all(
+        robot["pose"] == start and robot["pose_status"] == "fixed_start"
+        for robot in result.payload["robots"]
+    )
+    occupancy = build_room_occupancy(result)
+    assert occupancy["status"] == "estimated"
+    assert occupancy["grid"] == grid
+    assert occupancy["context_revision"] == result.payload["context_revision"]
+    assert not result.payload["readiness"]["robot_navigation"]
 
 
 def test_qualified_sources_fuse_and_preserve_unqualified_h40(workspace):

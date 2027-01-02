@@ -172,6 +172,8 @@ def native_frame(item: EnvironmentObservation, repeated: set[str]) -> Frame:
         raise ValueError(reasons[0])
     depth = item.depth
     raw = b64decode(depth.data_base64, validate=True)
+    if len(raw) != depth.width * depth.height * 4:
+        raise ValueError("depth_payload_size")
     native = np.frombuffer(raw, dtype="<f4").reshape(depth.height, depth.width)
     valid = np.isfinite(native) & (native >= 0.001) & (native <= 65.534)
     mm = np.zeros(native.shape, dtype=np.uint16)

@@ -9,13 +9,72 @@ from venom_module_vision.map_catalog import MapCatalog
 from venom_module_vision.spatial_map import MapDocument
 from venom_module_vision.spatial_registration import (
     RegistrationRequest,
+    SpatialRegistrationRequest,
     main,
     register_catalogued,
     register_planar,
+    register_spatial,
 )
 
 FIT = ((0, 0), (4, 0), (0, 3), (4, 3))
 CHECK = ((1, 1), (2, 1), (1, 2))
+
+
+def spatial_request(transform=lambda p: (-p[1] + 8, p[0] + 2, p[2] + 0.5)):
+    fit = ((0, 0, 0), (3, 0, 0), (0, 2, 0), (0, 0, 2))
+    check = ((1, 1, 1), (2, 1, 1), (1, 2, 1), (1, 1, 2))
+    base = request().model_dump()
+
+    def controls(points, prefix):
+        return tuple(
+            {
+                "point_id": f"{prefix}-{i}",
+                "source_xyz": point,
+                "target_xyz": transform(point),
+                "measurement_sha256": "a" * 64,
+            }
+            for i, point in enumerate(points)
+        )
+
+    base.update(fit=controls(fit, "fit"), check=controls(check, "check"))
+    return SpatialRegistrationRequest.model_validate(base)
+
+
+def test_spatial_fit_independent_metric_control_volume():
+    original = spatial_request()
+    result = register_spatial(original)
+    assert result.status == "validated"
+    np.testing.assert_allclose(
+        result.rotation, ((0, -1, 0), (1, 0, 0), (0, 0, 1)), atol=1e-9
+    )
+    np.testing.assert_allclose(result.translation_m, (8, 2, 0.5), atol=1e-9)
+    assert result.check.max_m < 1e-9
+    bad = original.check[0].model_copy(update={"target_xyz": (9, 3, 1.5)})
+    changed = register_spatial(
+        original.model_copy(update={"check": (bad, *original.check[1:])})
+    )
+    assert changed.status == "invalid"
+    assert changed.fit == result.fit
+    assert changed.reason == "residual_threshold_exceeded"
+    unverified = original.source.model_copy(update={"metric_verified": False})
+    assert (
+        register_spatial(original.model_copy(update={"source": unverified})).status
+        == "pending"
+    )
+
+
+def test_spatial_reflection_and_degenerate_floor_only_controls():
+    reflected = register_spatial(spatial_request(lambda p: (-p[0], p[1], p[2])))
+    assert reflected.reason == "reflection_detected"
+    original = spatial_request()
+    plane = tuple(
+        item.model_copy(update={"source_xyz": (*item.source_xyz[:2], 0)})
+        for item in original.fit
+    )
+    assert (
+        register_spatial(original.model_copy(update={"fit": plane})).reason
+        == "degenerate_controls"
+    )
 
 
 def request(transform=lambda p: (-p[1] + 8, p[0] + 2), **changes):

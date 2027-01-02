@@ -271,7 +271,7 @@ def test_invalid_route_cost_rejected(cost):
         {"views": [FIRST, FIRST]},
         {"views": [FIRST | {"regions": ["unknown"]}]},
         {"views": [FIRST | {"heading": 8}]},
-        {"views": [FIRST | {"x": 64}]},
+        {"views": [FIRST | {"x": 128}]},
         {"views": [FIRST] * 13},
         {"views": [FIRST], "history": [VISIT | {"checked_ms": 2100}]},
         {"views": [SECOND], "history": [VISIT]},

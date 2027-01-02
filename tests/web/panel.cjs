@@ -272,8 +272,9 @@ async function run() {
           { ...baseLayer, source_id: "vision-rgbd-reconstruction", source_revision: "s3", kind: "points", layer_id: "usb-points", vertices: [[0, 0, 0]] },
         ] } },
     ];
-    const mapSummaries = mapRecords.map(({ sha256, document: { layers, schema_version, sources, ...doc } }) =>
-      ({ ...doc, sha256, sources, layer_count: layers.length }));
+    const mapSummaries = mapRecords.map(({ sha256, document: { layers, schema_version, sources, ...doc } }, index) =>
+      ({ ...doc, created_ms: (index + 1) * 1000, sha256, sources, layer_count: layers.length,
+        layer_summaries: layers.map(({layer_id, kind, semantic, source_id, source_revision, status}) => ({layer_id, kind, semantic, source_id, source_revision, status})) }));
     let locations = {buildings: [
       {id: "home", name: "Dom", levels: [{id: "ground", name: "Parter", rooms: []}]},
       {id: "building-1", name: "Budynek 1", levels: [{id: "level-1", name: "Poziom 1", rooms: [{id: "salon", name: "Salon"}]}]},
@@ -305,9 +306,15 @@ async function run() {
           const summary = mapSummaries.find(item => item.map_id === binding.map.map_id && item.revision === binding.map.revision && item.sha256 === binding.map.sha256);
           return summary ? [{reference:binding.map, summary, binding, preferred:true, registration_status:"pending"}] : [];
         });
+        const cameraProfiles = room.room_id === "salon" ? [
+          {id:"profile-salon-history",revision:1,room,template_id:"salon-natural",scope_status:"scoped"},
+          {id:"profile-salon-current",revision:2,room,template_id:"salon-natural",scope_status:"scoped"},
+          {id:"profile-other-template",revision:1,room,template_id:"other-template",scope_status:"scoped"},
+          {id:"profile-unverified",revision:3,room:null,template_id:"salon-natural",scope_status:"unverified"},
+        ].map(profile => ({...profile,room_id:"salon",status:"committed",results:[{source_id:"xiaomi",modality:"rgb",status:"validated"}]})) : [];
         return route.fulfill({json:{schema_version:1,context_revision:`fixture-${roomBindings.revision}-${sharedRoom}`, room,
           locations,binding_revision:roomBindings.revision,bindings,source_refs:sources,shared_space_ref:space,
-          shared_space_status:sharedRoom?"qualified":"pending",shared_space_candidates:[],registrations:[],camera_profiles:[],
+          shared_space_status:sharedRoom?"qualified":"pending",shared_space_candidates:[],registrations:[],camera_profiles:cameraProfiles,
           semantic_objects:{status:"available",revision:"objects-fixture",count:1,truncated:false,objects:[{object_id:"test-laptop",revision:1,display_name:"Laptop służbowy",category_id:"unknown",placement:null}]},
           robots:[{source_id:"rider",pose:null,pose_status:"unknown"},{source_id:"loona",pose:null,pose_status:"unknown"}],
           readiness:{shared_geometry:sharedRoom,occupancy:sharedRoom,robot_navigation:false,reasons:[]}}});
@@ -458,6 +465,28 @@ async function run() {
           check: { residuals_m: [0.06, 0.02, 0.03], median_m: 0.03, max_m: 0.06 },
         } });
       }
+      if (!origin && req.url().startsWith(base + "/api/vision/v1/reconstruction/history?")) {
+        const sessions = [...scanSessions.values()];
+        const attempts = sessions.flatMap(session => session.sources.filter(source => source.bundle).map(source => ({
+          session_id: session.session_id, parent_session_id: null, status: session.status,
+          created_ms: session.created_ms, updated_ms: session.updated_ms,
+          capture_id: source.bundle.capture_id, attempt_id: source.bundle.attempt_id,
+          transfer_status: source.bundle.status, manifest_sha256: source.bundle.manifest_sha256,
+          modality_counts: {scene: {total: 1, verified: 1}}, artifacts_total: 1, artifacts_verified: 1,
+          bytes_total: 100, bytes_received: 100, map: source.bundle.map, completeness: {}
+        })));
+        return route.fulfill({ json: {schema_version: 1, sessions, attempts, results: [], offset: 0, limit: 250, total: 0, damaged: 0} });
+      }
+      if (!origin && req.url().startsWith(base + "/api/vision/v1/reconstruction/captures/capture-test")) {
+        const capture_id = "capture-test";
+        if (req.method() === "GET") return route.fulfill({ json: {capture_id, status: "not_built"} });
+        assert.equal(req.method(), "POST");
+        assert.deepEqual(req.postDataJSON(), {});
+        return route.fulfill({ json: {capture_id, result_id:"result-test", status:"pending",
+          qualification:{geometry:"pending", color:"unavailable", shared_space:"pending", navigation:"unavailable",
+            reasons:["depth_timestamp_unknown"]}, observations:{accepted:1,rejected:2},
+          counts:{points:10,triangles:2,colored_vertices:0},artifacts:[]} });
+      }
       if (!origin && req.url().startsWith(base + "/api/vision/v1/scans")) {
         const url = new URL(req.url());
         const [id, command] = url.pathname.substring("/api/vision/v1/scans".length).split("/").filter(Boolean);
@@ -472,11 +501,19 @@ async function run() {
         }
         if (!id && req.method() === "GET") return route.fulfill({ json: { sessions: [...scanSessions.values()] } });
         if (!id && req.method() === "POST") {
-          const { session_id, label, sources, contributions, building_id, level_id, room_id } = req.postDataJSON();
+          const { session_id, label, sources, contributions, building_id, level_id, room_id, scan_profile } = req.postDataJSON();
           const session = { schema_version: 1, session_id, label, status: "open", created_ms: 1, updated_ms: 1, building_id, level_id, room_id,
             sources: sources.map(source => ({ source, status: "waiting", error: null, map: null, input_map: null,
               layer_count: null, sample_count: null, point_count: null, input_kind: source === "usb" ? "reconstruction" : "map",
               capture_available: false })) };
+          if (scan_profile === "quest_comprehensive") {
+            assert.equal(building_id, "building-1");
+            assert.equal(level_id, "level-1");
+            assert.equal(room_id, "salon");
+            assert.deepEqual(sources, ["quest"]);
+            session.scan_profile = scan_profile;
+            Object.assign(session.sources[0], {capabilities:["chunk_transfer","map_upload"], capture_status:"waiting"});
+          }
           if (label === "Direct scan") {
             assert.equal(building_id, "building-1");
             assert.equal(level_id, "level-1");
@@ -752,7 +789,7 @@ async function run() {
     let mapsAfterCalibration = 0;
     if (!origin) {
       await click("Pomieszczenia");
-      await click("Źródła i kalibracja");
+      await click("Ustawienia i diagnostyka");
       await click("Kalibracja kamer");
       await page.getByRole("button", { name: "USB · wzornik i optyka", exact: true }).click();
       const usb = page.locator("section").filter({ has: page.getByRole("heading", { name: "USB RGB–IR · kamera i kalibracja", exact: true }) }).last();
@@ -1230,10 +1267,10 @@ async function run() {
       await pairedRefresh;
       await page.getByRole("heading", { name: "Aktywne podglądy · 7" }).waitFor();
       assert.equal(mapRequests.length, mapsAfterCalibration, "live view does not fetch maps");
-      assert.equal(scanRequests.length, 0, "scans are fetched only on demand");
+      assert(scanRequests.every(([method, path]) => method === "GET" && path === "/api/vision/v1/scans"), "catalogue reads the session list without fetching details");
       const roomHeader = page.locator("[data-room-context]");
-      const catalog = async () => { await click("Źródła i kalibracja"); await click("Katalog rewizji"); };
-      const sourceTab = async name => { await click("Źródła i kalibracja"); await click(name); };
+      const catalog = async () => { await click("Dane pomiarowe"); await click("Katalog rewizji"); };
+      const sourceTab = async name => { if (name === "Kreator skanowania") await click("Skanowanie"); else { await click("Ustawienia i diagnostyka"); await click(name); } };
       const openRevision = async name => {
         await catalog();
         await page.locator("article").filter({hasText:name}).filter({has:page.getByRole("button",{name:"Otwórz mapę",exact:true})})
@@ -1242,7 +1279,7 @@ async function run() {
       await click("Pomieszczenia");
       await catalog();
       await page.getByText("Brak zapisanych map.", { exact: true }).waitFor();
-      await click("Lokalizacje");
+      await sourceTab("Lokalizacje");
       const locationEditor = label => page.locator("section").filter({has:page.getByRole("heading",{name:label,exact:true})}).last();
       await locationEditor("Budynek").getByLabel("Budynek",{exact:true}).selectOption("building-1");
       await locationEditor("Kondygnacja").getByLabel("Kondygnacja",{exact:true}).selectOption("level-1");
@@ -1251,7 +1288,7 @@ async function run() {
       await roomEditor.getByLabel("Zmień nazwę", {exact:true}).fill("Salon główny");
       await roomEditor.getByRole("button", {name:"Zmień nazwę",exact:true}).click();
       page.once("dialog", dialog => dialog.dismiss());
-      await click("Katalog rewizji");
+      await click("Dane pomiarowe");
       await page.getByRole("heading",{name:"Pomieszczenie",exact:true}).waitFor();
       page.once("dialog", dialog => dialog.dismiss());
       await click("Ponów");
@@ -1259,7 +1296,7 @@ async function run() {
       await click("Zapisz lokalizacje");
       await page.getByText("Zapisano lokalizacje.",{exact:true}).waitFor();
       assert.equal(locations.buildings[1].levels[0].rooms[0].name,"Salon główny");
-      await click("Katalog rewizji");
+      await catalog();
       await page.getByText("Brak zapisanych map.",{exact:true}).waitFor();
       mapMode="failed";
       await click("Odśwież mapy");
@@ -1267,9 +1304,30 @@ async function run() {
       mapMode="ready";
       await click("Odśwież mapy");
       await page.locator("article").filter({hasText:"Odkurzacz H40"}).last().waitFor();
+      const revisions = page.locator("[data-map-catalogue]");
+      await revisions.getByText("Siatka zajętości 2D",{exact:false}).first().waitFor();
+      const revisionRows = revisions.locator("article");
+      assert.match(await revisionRows.first().innerText(),/USB RGB-D/);
+      assert.match(await revisionRows.last().innerText(),/Odkurzacz H40/);
+      await revisions.getByLabel("Sortowanie").selectOption("oldest");
+      assert.match(await revisionRows.first().innerText(),/Odkurzacz H40/);
+      await revisions.getByLabel("Sortowanie").selectOption("newest");
+
       await roomHeader.getByLabel("Budynek",{exact:true}).selectOption("building-1");
       await roomHeader.getByLabel("Kondygnacja",{exact:true}).selectOption("level-1");
       await roomHeader.getByLabel("Pomieszczenie",{exact:true}).selectOption("salon");
+      await page.getByText("profile-salon-current / 2",{exact:true}).waitFor();
+      await roomHeader.getByText("Pozycje robotów na mapie niepotwierdzone",{exact:true}).waitFor();
+      const currentProfiles = page.locator("article").filter({hasText:"Bieżąca kalibracja kamer"});
+      assert.equal(await currentProfiles.count(),2);
+      assert.equal(await currentProfiles.getByText("profile-other-template / 1",{exact:true}).count(),1);
+      const oldProfile = page.getByText("profile-salon-history / 1",{exact:true});
+      const unverifiedProfile = page.getByText("profile-unverified / 3",{exact:true});
+      assert.equal(await oldProfile.isVisible(),false);
+      assert.equal(await unverifiedProfile.isVisible(),false);
+      await page.getByText("Historia i pozostałe profile kalibracji (2)",{exact:true}).click();
+      await oldProfile.waitFor();
+      await unverifiedProfile.waitFor();
       await openRevision("Odkurzacz H40");
       const sourceView=page.locator("[data-map-mode=source]:visible");
       const paintedLayer = async layerId => {
@@ -1396,7 +1454,7 @@ async function run() {
       await page.getByText("Obiekty pomieszczenia · 1",{exact:true}).click();
       await page.getByRole("link",{name:"Laptop służbowy",exact:true}).waitFor();
       await sourceTab("Kreator skanowania");
-      await page.getByText("Brak skanów.").waitFor();
+      await page.getByText("Brak aktywnych skanów w tym pomieszczeniu.").waitFor();
       await page.getByLabel("Nazwa skanu").fill("Test scan");
       await page.getByLabel("H40 · mapa odkurzacza").check();
       await page.getByLabel("Quest · geometria pomieszczenia").check();
@@ -1463,6 +1521,51 @@ async function run() {
       await click("Anuluj skan");
       await click("Potwierdź anulowanie skanu");
       await page.locator("[data-scan-session=cancelled]").waitFor();
+      await click("Nowy kompleksowy skan Quest 3");
+      await page.getByLabel("Nazwa skanu").fill("Kompleksowy test");
+      assert(await page.getByLabel("Quest · geometria pomieszczenia").isChecked());
+      assert(await page.getByLabel("Quest · geometria pomieszczenia").isDisabled());
+      await click("Rozpocznij skan");
+      await page.locator("[data-scan-bundle=waiting]").waitFor();
+      assert.equal(await quest.locator("input[type=file]").count(), 0, "legacy map upload cannot finish a comprehensive scan");
+      assert(await page.getByRole("button", {name:"Zakończ i zapisz mapy"}).isDisabled());
+      const complex = [...scanSessions.values()].find(session => session.label === "Kompleksowy test");
+      const artifact = {artifact_id:"artifact-1", modality:"scene", media_type:"application/json",
+        size_bytes:100, received_bytes:50, verified:false};
+      complex.sources[0].bundle = {capture_id:"capture-test", attempt_id:"attempt-test", status:"uploading",
+        manifest_sha256:"d".repeat(64), artifacts:[artifact], map:null};
+      complex.updated_ms++;
+      await click("Odśwież skany");
+      await page.locator("[data-scan-bundle=uploading]").waitFor();
+      assert(await page.getByRole("button",{name:"Zakończ i zapisz mapy"}).isDisabled());
+      assert.equal(await page.locator("progress").getAttribute("value"), "50");
+      Object.assign(artifact,{received_bytes:100,verified:true});
+      Object.assign(complex.sources[0].bundle,{status:"committed",map:mapRef(mapRecords[1])});
+      Object.assign(complex.sources[0],{status:"ready",map:mapRef(mapRecords[1])});
+      complex.updated_ms++;
+      await click("Odśwież skany");
+      await page.locator("[data-scan-bundle=committed]").waitFor();
+      await page.locator("[data-scan-modality=depth]").getByText("Brak w archiwum").waitFor();
+      await click("Rekonstrukcja offline · Dane źródłowe skanu");
+      await page.locator("[data-scan-reconstruction=not_built]").waitFor();
+      const requestsBeforeCaptureCatalogue = scanRequests.length;
+      await click("Dane pomiarowe");
+      const captureCatalogue = page.locator("[data-scan-catalogue]");
+      await captureCatalogue.locator(`[data-scan-attempt-row="${complex.session_id}"]`).getByRole("button", {name: "Dane z pomiaru"}).click();
+      const captureDetails = captureCatalogue.locator(`[data-catalogue-capture="${complex.session_id}"]`);
+      await captureDetails.getByLabel("Dane źródłowe skanu").waitFor();
+      assert.equal(await captureDetails.getByLabel("Dane źródłowe skanu").inputValue(), "scene");
+      await captureDetails.getByRole("button", {name:"Pokaż geometrię 2D/3D"}).click();
+      await captureDetails.getByRole("button", {name:"Widok 3D",exact:true}).waitFor();
+      assert(scanRequests.slice(requestsBeforeCaptureCatalogue).every(([method]) => method === "GET"));
+      await captureDetails.getByRole("button", {name:"Otwórz sesję"}).click();
+      await click("Rekonstrukcja offline · Dane źródłowe skanu");
+      await page.locator("[data-scan-reconstruction=not_built]").waitFor();
+      await click("Przelicz model");
+      await page.locator("[data-scan-reconstruction=pending]").waitFor();
+      await page.getByText("Wynik dostępny, oczekuje na kwalifikację.").waitFor();
+      await click("Zakończ i zapisz mapy");
+      await page.locator("[data-scan-session=finished]").waitFor();
       scanSessions.set("usb-observation", {
         schema_version: 1, session_id: "usb-observation", label: "USB observations", status: "open", created_ms: 1, updated_ms: 1,
         sources: [{ source: "usb", status: "waiting", error: null, map: null, input_map: null,

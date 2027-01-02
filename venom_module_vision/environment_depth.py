@@ -58,6 +58,21 @@ class ImageRecord(Contract):
         return self
 
 
+class Camera2CaptureMetadata(Contract):
+    source_width: Dimension
+    source_height: Dimension
+    sampling_step: Annotated[int, Field(ge=1, le=16)]
+    image_crop_region: tuple[int, int, int, int]
+    received_elapsed_realtime_ns: Ns
+    matched_sensor_timestamp_ns: Ns | None = None
+    scaler_crop_region: tuple[int, int, int, int] | None = None
+    distortion_correction_mode: int | None = None
+    exposure_ns: Ns | None = None
+    rolling_shutter_skew_ns: Ns | None = None
+    lens_intrinsic_calibration: tuple[float, float, float, float, float] | None = None
+    distortion: tuple[float, ...] | None = Field(default=None, max_length=16)
+
+
 class RGBGeometry(Contract):
     projection_source: Literal["camera2_factory"]
     lens_pose_reference: Literal["gyroscope", "undefined", "primary_camera"]
@@ -66,6 +81,20 @@ class RGBGeometry(Contract):
     distortion: tuple[float, ...] | None = Field(default=None, max_length=16)
     lens_intrinsic_calibration: tuple[float, float, float, float, float] | None = None
     pre_correction_active_array: tuple[int, int, int, int] | None = None
+    capture_metadata: Camera2CaptureMetadata | None = None
+
+
+class PCAGeometry(Contract):
+    projection_source: Literal["meta_passthrough_camera_access"]
+    tracking_frame_id: Id
+    position_m: tuple[float, float, float]
+    orientation_xyzw: tuple[float, float, float, float]
+    pose_timestamp: Timestamp
+    sensor_focal_length: tuple[float, float]
+    sensor_principal_point: tuple[float, float]
+    sensor_resolution: tuple[Dimension, Dimension]
+    lens_position_m: tuple[float, float, float]
+    lens_orientation_xyzw: tuple[float, float, float, float]
 
 
 class DepthGeometry(Contract):
@@ -76,11 +105,18 @@ class DepthGeometry(Contract):
     orientation_xyzw: tuple[float, float, float, float]
     view_projection_row_major: tuple[float, ...] = Field(min_length=16, max_length=16)
     sample_timestamp: Timestamp | None = None
+    sample_association: Literal["sdk_texture_view_projection"] | None = None
+    source_width: Dimension | None = None
+    source_height: Dimension | None = None
+    sampling_step: Annotated[int, Field(ge=1, le=16)] | None = None
 
 
 class RGBRecord(ImageRecord):
     jpeg_base64: Image64 | None = None
-    geometry: RGBGeometry | None = None
+    geometry: (
+        Annotated[RGBGeometry | PCAGeometry, Field(discriminator="projection_source")]
+        | None
+    ) = None
 
     @model_validator(mode="after")
     def payload(self):

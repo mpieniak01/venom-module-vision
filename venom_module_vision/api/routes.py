@@ -51,9 +51,11 @@ from .objects import router as objects_router
 from .observations import decorate
 from .observations import router as observations_router
 from .perception import router as perception_router
+from .reconstruction import router as reconstruction_router
 from .room_calibration import router as room_calibration_router
 from .room_map_bindings import router as room_map_bindings_router
 from .rooms import router as rooms_router
+from .scan_coverage import router as scan_coverage_router
 from .scans import _read_json
 from .scans import router as scans_router
 from .spaces import router as spaces_router
@@ -88,8 +90,10 @@ router.include_router(rooms_router)
 router.include_router(objects_router)
 router.include_router(observations_router)
 router.include_router(perception_router)
+router.include_router(reconstruction_router)
 router.include_router(room_calibration_router)
 router.include_router(scans_router)
+router.include_router(scan_coverage_router)
 router.include_router(spaces_router)
 router.include_router(usb_router)
 router.include_router(usb_calibration_router)

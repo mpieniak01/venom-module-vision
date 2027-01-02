@@ -39,12 +39,18 @@ async function run() {
     let releaseA;
     let pendingA = true;
     let failGrid = false;
+    let releaseRefresh;
+    let waitRefresh = false;
     const mock = async (path, method) => {
       const url = new URL(path,"http://fixture");
       const room = url.searchParams.get("room_id");
       calls.push({path:url.pathname, room, method});
       if (url.pathname.endsWith("/context")) {
         const result = {context_revision:`${room}${revision}`, room:{building_id:"home",level_id:"first",room_id:room}};
+        if (waitRefresh) {
+          waitRefresh = false;
+          await new Promise(resolve => { releaseRefresh = resolve; });
+        }
         if (room === "a" && pendingA) {
           pendingA = false;
           await new Promise(resolve => {releaseA = resolve;});
@@ -89,6 +95,13 @@ async function run() {
     await page.getByRole("button",{name:"Refresh"}).click();
     await page.waitForFunction(()=>document.querySelector("#grid").textContent === "a2");
     assert.equal(await page.locator("#context").textContent(),"a2");
+    waitRefresh = true;
+    await page.getByRole("button", {name:"Refresh"}).click();
+    for (let attempt=0; !releaseRefresh && attempt<100; attempt++) await new Promise(resolve=>setTimeout(resolve,10));
+    assert.ok(releaseRefresh,"refresh started");
+    assert.equal(await page.locator("#context").textContent(),"a2","last ready model remains visible during refresh");
+    assert.equal(await page.locator("#grid").textContent(),"a2","last ready grid remains visible during refresh");
+    releaseRefresh();
     const second = await browserContext.newPage();
     await second.exposeFunction("mock", mock);
     await second.goto("http://fixture/");

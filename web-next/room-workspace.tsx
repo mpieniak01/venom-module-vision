@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Map, Box, Scan, Route, Activity } from "lucide-react";
+import { Map, Box, Scan, Route, Settings, Database, History, Plus } from "lucide-react";
 import { api, type Frame, type Transport } from "./stream";
 import { type Language, type Translate } from "./messages";
 import { LocationFields, LocationProvider, type LocationValue } from "./spatial-locations";
@@ -10,31 +10,49 @@ import { UsbCamera } from "./usb-camera";
 import { useRoomContext, type RoomRef } from "./room-context";
 import styles from "./room-workspace.module.css";
 
-type Section = "map" | "objects" | "sources" | "navigation" | "diagnostics";
+type Section = "map" | "sources" | "reconstructions" | "scanning" | "navigation" | "objects" | "settings";
 const emptyRoom: LocationValue = {building: "", level: "", room: ""};
 const sections = [
   {id: "map", label: "workspaceMap", Icon: Map},
-  {id: "objects", label: "workspaceObjects", Icon: Box},
-  {id: "sources", label: "workspaceSources", Icon: Scan},
+  {id: "sources", label: "workspaceSources", Icon: Database},
+  {id: "reconstructions", label: "workspaceReconstructions", Icon: History},
+  {id: "scanning", label: "workspaceScanning", Icon: Scan},
   {id: "navigation", label: "workspaceNavigation", Icon: Route},
-  {id: "diagnostics", label: "workspaceDiagnostics", Icon: Activity},
+  {id: "objects", label: "workspaceObjects", Icon: Box},
 ] as const;
 const hasRoom = (room: LocationValue) => !!(room.building && room.level && room.room);
-const statusMessage = {qualified: "workspaceQualified", partial: "workspacePartial", pending: "workspacePending", conflict: "workspaceConflict"} as const;
+const statusMessage = {qualified: "workspaceQualified", partial: "workspacePartial", pending: "workspacePending", conflict: "workspaceConflict", estimated: "workspaceModelReady"} as const;
 function fromRef(room: RoomRef): LocationValue {
   return {building: room.building_id, level: room.level_id, room: room.room_id};
 }
 function routeRoom(params: URLSearchParams): LocationValue {
   return {building: params.get("building") ?? "", level: params.get("level") ?? "", room: params.get("room") ?? ""};
 }
+const settingsTabs = ["registration", "spaces", "locations", "world", "calibration", "mission"];
 function routeSection(params: URLSearchParams): Section {
   const view = params.get("view");
-  if (view === "objects") return "objects";
-  if (["scans", "registration", "spaces", "locations", "world", "calibration"].includes(view ?? "")) return "sources";
   const section = params.get("section");
+  const sourceTab = params.get("sourceTab");
+  if (view === "objects" || params.has("object")) return "objects";
+  if (view === "scans" || (section === "sources" && sourceTab === "scans")) return "scanning";
+  if (section === "diagnostics" || settingsTabs.includes(view ?? "") || (section === "sources" && settingsTabs.includes(sourceTab ?? ""))) return "settings";
+  if (section === "settings") return "settings";
   if (sections.some(item => item.id === section)) return section as Section;
-  if (params.has("object")) return "objects";
   return "map";
+}
+function normalizeLegacyRoute(url: URL, next: Section) {
+  const params = url.searchParams;
+  if (next === "settings") {
+    const view = params.get("view");
+    const sourceTab = params.get("sourceTab");
+    const tab = params.get("section") === "diagnostics" ? "mission" : settingsTabs.includes(sourceTab ?? "") ? sourceTab : settingsTabs.includes(view ?? "") ? view : "registration";
+    if (tab) params.set("sourceTab", tab);
+  }
+  if (next === "scanning" && params.get("sourceTab") === "scans") params.delete("sourceTab");
+  if (["scanning", "settings"].includes(next)) {
+    params.set("view", "maps");
+    params.set("section", next);
+  }
 }
 function writeRoom(url: URL, room: LocationValue) {
   for (const field of ["building", "level", "room"] as const) {
@@ -108,7 +126,7 @@ export function RoomWorkspace({request, uuid, t, lang, active, missionFrames, ca
     window.addEventListener("popstate", guard, true);
     return () => window.removeEventListener("popstate", guard, true);
   }, [active, canLeave, markDirty]);
-  const spatialVisible = section === "map" || section === "objects" || section === "sources";
+  const spatialVisible = section !== "navigation";
   const state = useRoomContext(request, room, active && resolution !== "loading", section === "navigation" || (spatialVisible && spatialOccupancy));
   useEffect(() => {if (active) setMounted(true);}, [active]);
   useEffect(() => {if (section === "navigation") setNavigationSeen(true);}, [section]);
@@ -121,7 +139,11 @@ export function RoomWorkspace({request, uuid, t, lang, active, missionFrames, ca
       const params = url.searchParams;
       if (params.get("view") === "live" || params.get("view") === "library") return;
       setAllowDefault(params.get("view") !== "calibration");
-      setSection(routeSection(params));
+      const next = routeSection(params);
+      setSection(next);
+      const originalHref = url.href;
+      normalizeLegacyRoute(url, next);
+      if (originalHref !== url.href) window.history.replaceState(null, "", url);
       const selected = routeRoom(params);
       if (selected.building || selected.level || selected.room) {setRoom(selected); setResolution("ready"); return;}
       const map = params.get("map"), revision = params.get("revision");
@@ -159,7 +181,7 @@ export function RoomWorkspace({request, uuid, t, lang, active, missionFrames, ca
     setRoom(next); setResolution("ready"); setSpatialOccupancy(false);
     const url = new URL(window.location.href);
     writeRoom(url, next);
-    for (const param of ["map", "revision", "object", "model"]) url.searchParams.delete(param);
+    for (const param of ["map", "revision", "object", "model", "scan"]) url.searchParams.delete(param);
     url.searchParams.set("view", "maps");
     url.searchParams.set("section", section);
     window.history.pushState(null, "", url);
@@ -172,15 +194,25 @@ export function RoomWorkspace({request, uuid, t, lang, active, missionFrames, ca
     const url = new URL(window.location.href);
     url.searchParams.set("view", "maps");
     url.searchParams.set("section", next);
-    if (next !== "sources") url.searchParams.delete("sourceTab");
+    for (const param of ["map", "revision", "object", "model", "sourceTab", "scan", "source", "device"]) url.searchParams.delete(param);
+    if (next === "settings") url.searchParams.set("sourceTab", "registration");
     window.history.pushState(null, "", url);
     window.dispatchEvent(new Event("vision-route"));
   }
+  const building = state.context?.locations?.buildings.find(item => item.id === room.building);
+  const level = building?.levels.find(item => item.id === room.level);
+  const roomName = level?.rooms.find(item => item.id === room.room)?.name;
   if (!mounted && !active) return null;
   return <div hidden={!active} className={styles.workspace} data-room-workspace>
     <LocationProvider request={state.request} roomCatalogue={state.context?.locations}>
       <header className={styles.header} data-room-context>
-        <div><h2>{t("workspaceRooms")}</h2><p>{t("workspaceIntro")}</p></div>
+        <div className={styles.headerTop}>
+          <div>{building && level && <small className={styles.breadcrumb}>{building.name} / {level.name}</small>}<h2>{roomName || t("workspaceRooms")}</h2><p>{t("workspaceIntro")}</p></div>
+          <div className={styles.headerActions}>
+            <button type="button" aria-pressed={section === "settings"} onClick={() => changeSection("settings")}><Settings size={16}/>{t("workspaceSettings")}</button>
+            <button type="button" className={styles.primary} onClick={() => changeSection("scanning")}><Plus size={16}/>{t("workspaceNewCapture")}</button>
+          </div>
+        </div>
         <div className={styles.locationFields}>
           <LocationFields value={room} onChange={changeRoom} onDefault={defaultRoom} autoDefault={allowDefault && resolution === "ready"} disabled={resolution === "loading"} t={t}/>
           <button disabled={!hasRoom(room) || state.loading} onClick={state.refreshContext}>{t("roomRefresh")}</button>
@@ -191,7 +223,7 @@ export function RoomWorkspace({request, uuid, t, lang, active, missionFrames, ca
           {resolution === "unassigned" && <span>{t("workspaceUnassigned")}</span>}
           {(resolution === "failed" || state.failed) && <span role="alert">{t("roomError")}</span>}
           {!hasRoom(room) && resolution === "ready" && <span>{t("workspaceSelectRoom")}</span>}
-          {state.context && <><span data-room-status={state.context.shared_space_status}>{t(statusMessage[state.context.shared_space_status])}</span><span>{t("workspaceSourceCount")} {state.context.source_refs.length}</span><span>{t("workspaceRobotUnknown")}</span></>}
+          {state.context && <><span data-room-status={state.context.shared_space_status}>{t(statusMessage[state.context.shared_space_status])}</span><span>{t("workspaceSourceCount")} {state.context.source_refs.length}</span><span>{t(state.context.readiness.offline_planning ? "workspaceFixedStart" : state.context.reference_layout ? "workspaceRobotReference" : "workspaceRobotUnknown")}</span></>}
           {state.occupancyFailed && <span role="alert">{t("roomError")}</span>}
         </div>
       </header>
@@ -200,12 +232,12 @@ export function RoomWorkspace({request, uuid, t, lang, active, missionFrames, ca
       </nav>
       <div hidden={!spatialVisible}>
         <SpatialMaps request={state.request} uuid={uuid} t={t} lang={lang} active={active && spatialVisible} onCamera={onCamera}
-          workspace={{section: spatialVisible ? section : "map", room, onRoom: changeRoom, onSection: setSection, context: state.context,
+          workspace={{section: spatialVisible ? section : "map", room, onRoom: changeRoom, onSection: setSection, onNavigate: () => changeSection("navigation"), context: state.context,
             occupancy: state.occupancy, requestOccupancy: setSpatialOccupancy, refreshContext: state.refreshContext, onDirty: markDirty, canLeave,
-            calibration: <CalibrationTools key={JSON.stringify(room)} request={state.request} t={t} frames={calibrationFrames} room={room} onDirty={markDirty}/>}}/>
+            calibration: <CalibrationTools key={JSON.stringify(room)} request={state.request} t={t} frames={calibrationFrames} room={room} onDirty={markDirty}/>,
+            diagnostics: <DiagnosticWorkspace request={state.request} t={t} lang={lang} room={room} frames={() => missionFrames.current}/>}}/>
       </div>
       {(navigationSeen || section === "navigation") && <div hidden={!active || section !== "navigation"}><NavigationWorkspace request={state.request} t={t} lang={lang} room={room} context={state.context} occupancy={state.occupancy}/></div>}
-      {active && section === "diagnostics" && <DiagnosticWorkspace request={state.request} t={t} lang={lang} room={room} frames={() => missionFrames.current}/>}
     </LocationProvider>
   </div>;
 }

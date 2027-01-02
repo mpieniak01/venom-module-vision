@@ -8,6 +8,7 @@ from pydantic import Field, model_validator
 
 from .mission import Mission, Preview, Row, preview
 from .mission_pose import PoseRequest
+from .mission_route import MAX_GRID_SIDE
 from .sources import Contract
 
 
@@ -20,7 +21,7 @@ class CompareRequest(Contract):
 
     mission: Mission
     pose: PoseRequest
-    xiaomi_grid: list[Row] = Field(min_length=1, max_length=64)
+    xiaomi_grid: list[Row] = Field(min_length=1, max_length=MAX_GRID_SIDE)
 
     @model_validator(mode="after")
     def consistent(self):

@@ -9,7 +9,7 @@ const { build } = fromHost("esbuild");
 const root = resolve(__dirname, "../..");
 
 const image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2ioAAAAASUVORK5CYII=";
-const points = { A:[10,10], B:[90,10], C:[90,90], D:[10,90], E:[20,20], F:[80,20], G:[80,80], H:[20,80] };
+const points = { A:[12,24], B:[60,14], C:[94,60], D:[28,90], E:[32,35], F:[80,20], G:[50,60], H:[20,80] };
 const corners = { A:points.A, B:points.B, C:points.C, D:points.D };
 const cabinetCorners = { CA:[10,90], CB:[90,90], CC:[90,10], CD:[10,10] };
 const template = {
@@ -20,6 +20,24 @@ const template = {
 const room = { building_id:"home", level_id:"i", room_id:"salon" };
 const frame_ref = { source_id:"xiaomi", device_id:"cam", session_id:"stream", epoch:"e", sequence:1, captured_ms:123, sha256:"a".repeat(64), width:100, height:100, modality:"rgb" };
 
+const correctedHeading = [64,54];
+function assertProjectedHeading(position, heading) {
+  // Intersection of the fixture's AB and DC, calculated independently from their slopes.
+  const vanishX = (90 + 30 * 28 / 66 - 24 - 10 * 12 / 48) / (30 / 66 - 10 / 48);
+  const vanishY = 24 - 10 * (vanishX - 12) / 48;
+  const dx = heading[0] - position[0], dy = heading[1] - position[1];
+  const vx = vanishX - position[0], vy = vanishY - position[1];
+  assert.ok(Math.abs(dx * vy - dy * vx) / (Math.hypot(dx, dy) * Math.hypot(vx, vy)) < 1e-8);
+  assert.ok(dx * vx + dy * vy > 0);
+  // A raw image-space vector parallel to AB is not the floor direction from P.
+  assert.ok(Math.abs(dx * -10 - dy * 48) / (Math.hypot(dx, dy) * Math.hypot(48, 10)) > .01);
+}
+async function displayedDirection(photo) {
+  const marker = photo.locator("[data-direction] line").first();
+  await marker.waitFor();
+  const values = await Promise.all(["x1", "y1", "x2", "y2"].map(attribute => marker.getAttribute(attribute)));
+  return { position:values.slice(0,2).map(Number), heading:values.slice(2).map(Number) };
+}
 async function run() {
   const bundle = await build({
     stdin: { contents: `
@@ -92,7 +110,10 @@ async function run() {
         assert.equal(body.scene_capture_id, "c1");
         const id = body.source_id === "rider" ? "r1" : "r2";
         if (body.id) assert.equal(body.id, id);
+        if (!body.id) assertProjectedHeading(body.position, body.heading);
         const item = { ...body, id, status:body.cabinet_distance_cm === null ? "awaiting_distance" : "awaiting_cabinet_calibration" };
+        // Represent a stored station whose operator adjusted the heading.
+        if (!body.id && body.source_id === "rider") item.heading = correctedHeading;
         session.stations = [...session.stations.filter(previous => previous.id !== id), item];
       }
       if (path.endsWith("/correspondences")) {
@@ -114,6 +135,8 @@ async function run() {
           const linked = session.captures.find(item => item.station_id === station.id && item.confirmed);
           if (station.cabinet_distance_cm && linked && session.measurements.cabinet_width && session.measurements.cabinet_height) {
             station.status = "complete";
+            station.position_cm = [28.2, 56.78];
+            station.heading_deg = station.source_id === "rider" ? 358.67 : 0;
             session.results.push({source_id:station.source_id, plane_id:"cabinet", capture_id:linked.id, cabinet_region:linked.cabinet_region, status:"calibrated", fit_count:4, validation_kind:"rectangle_dimensions"});
           }
         }
@@ -176,6 +199,8 @@ async function run() {
     assert.equal(await measurementPhoto.locator("[data-point=P]").count(), 1);
     assert.equal(await measurementPhoto.locator("[data-point=K]").count(), 1);
     assert.equal(await measurementPhoto.locator("[data-direction]").count(), 1);
+    const initialDirection = await displayedDirection(measurementPhoto);
+    assertProjectedHeading(initialDirection.position, initialDirection.heading);
     assert.equal(await page.getByText("100 × 100 px · natywne ujęcie", { exact:true }).count(), 2);
     await page.getByRole("button", { name:"Zapisz wymiary" }).click();
     await page.getByRole("button", { name:"Oblicz i sprawdź kalibrację" }).click();
@@ -221,7 +246,7 @@ async function run() {
     await svg.waitFor();
     bounds = await svg.boundingBox();
     await editor.getByRole("button", { name:/E kontrola/ }).click();
-    await svg.click({ position:{ x:bounds.width * .2, y:bounds.height * .2 } });
+    await svg.click({ position:{ x:bounds.width * points.E[0] / 100, y:bounds.height * points.E[1] / 100 } });
     await editor.getByRole("button", { name:"Pomiń punkty kontroli" }).click();
     await editor.getByRole("button", { name:"Potwierdź i zapisz punkty" }).click();
     await page.getByRole("button", { name:"Oblicz i sprawdź kalibrację" }).click();
@@ -231,9 +256,9 @@ async function run() {
     await svg.waitFor();
     bounds = await svg.boundingBox();
     await editor.getByRole("button", { name:/E kontrola/ }).click();
-    await svg.click({ position:{ x:bounds.width * .2, y:bounds.height * .2 } });
+    await svg.click({ position:{ x:bounds.width * points.E[0] / 100, y:bounds.height * points.E[1] / 100 } });
     await editor.getByRole("button", { name:/G kontrola/ }).click();
-    await svg.click({ position:{ x:bounds.width * .8, y:bounds.height * .8 } });
+    await svg.click({ position:{ x:bounds.width * points.G[0] / 100, y:bounds.height * points.G[1] / 100 } });
     await editor.getByRole("button", { name:"Potwierdź i zapisz punkty" }).click();
     await page.getByRole("button", { name:"Oblicz i sprawdź kalibrację" }).click();
     await page.locator("article").getByText("Sprawdzone odcinkiem", { exact:true }).waitFor();
@@ -278,6 +303,10 @@ async function run() {
     assert.equal(session.captures[1].source_id, "rider");
     assert.equal(session.captures[1].station_id, "r1");
     assert.equal(session.stations[0].cabinet_distance_cm, null);
+    assert.deepEqual((await displayedDirection(stationPhoto)).heading, correctedHeading);
+    await page.getByRole("button", { name:/Xiaomi · Dywan/ }).click();
+    assert.deepEqual((await displayedDirection(svg)).heading, correctedHeading);
+    await page.getByRole("button", { name:/Rider-Pi · Szafka/ }).click();
     await editor.getByRole("button", { name:"Potwierdź i zapisz punkty" }).click();
     await station.getByLabel("Odległość od P do frontu szafki (cm)").fill("152,5");
     await page.waitForFunction(() => window.calibrationDirty === true);
@@ -290,15 +319,21 @@ async function run() {
     // Position the second robot at the same marker and retain its independent image.
     await page.getByRole("button", { name:"Zdjęcie dywanu · kolejny robot" }).click();
     await direct.waitFor();
+    await direct.getByRole("combobox").selectOption("rider");
+    assert.deepEqual((await displayedDirection(measurementPhoto)).heading, correctedHeading);
     await page.evaluate(rgb => window.frames.current.push({source_id:"loona", session_id:"loona-live", origin:"upload", images:{rgb}}), image);
     await direct.getByRole("combobox").selectOption("loona");
+    const secondDirection = await displayedDirection(measurementPhoto);
+    assertProjectedHeading(secondDirection.position, secondDirection.heading);
+    assert.ok(Math.hypot(secondDirection.position[0] - points.G[0], secondDirection.position[1] - points.G[1]) < 1);
     await direct.getByRole("button", { name:/Zrób zdjęcie referencyjne robota/ }).click();
     await station.waitFor();
     assert.equal(await station.getByRole("combobox", { name:"Robot" }).inputValue(), "loona");
     assert.equal(session.captures[2].source_id, "loona");
     assert.equal(session.captures[2].station_id, "r2");
     assert.deepEqual(session.stations[0].position, session.stations[1].position);
-    assert.deepEqual(session.stations[0].heading, session.stations[1].heading);
+    assert.deepEqual(session.stations[0].heading, correctedHeading);
+    assert.deepEqual(session.stations[1].heading, secondDirection.heading);
     await editor.getByRole("combobox", { name:"Widoczny front szafki" }).selectOption("right_door");
     bounds = await svg.boundingBox();
     for (const [x, y] of Object.values(cabinetCorners)) {
@@ -327,6 +362,21 @@ async function run() {
     assert.equal(calls.filter(item => item.path.endsWith("/captures")).length, 4);
     assert.equal(calls.filter(item => item.path.includes("/templates/") && item.path.includes("/references/")).length, 0);
     assert.equal(await page.getByRole("button", { name:"Usuń szkic" }).count(), 0);
+    await page.getByRole("button", {name:"Zobacz ustawienia robotów"}).click();
+    await station.getByText("Stanowisko referencyjne",{exact:true}).waitFor();
+    await station.getByText("Położenie P w układzie dywanu (X, Y) · 28,2 cm / 56,78 cm",{exact:true}).waitFor();
+    await station.getByText("Kierunek P → K względem osi A→B · 358,67°",{exact:true}).waitFor();
+    await page.getByRole("button",{name:"Loona · pozycja 2", exact:true}).click();
+    await station.getByText("Kierunek P → K względem osi A→B · 0°",{exact:true}).waitFor();
+    await page.getByRole("button", {name:"Wynik i zapis"}).click();
+    await page.locator("article").filter({hasText:"Xiaomi · Dywan"}).getByRole("button", {name:"Zobacz ujęcie"}).click();
+    const recordedStation = editor.getByRole("combobox", {name:"Zapisane ustawienie robota"});
+    await recordedStation.selectOption("r1");
+    assert.deepEqual((await displayedDirection(svg)).heading, correctedHeading);
+    await editor.getByText("Kierunek P → K względem osi A→B · 358,67°",{exact:true}).waitFor();
+    await recordedStation.selectOption("r2");
+    assert.deepEqual((await displayedDirection(svg)).heading, secondDirection.heading);
+    assert.deepEqual((await displayedDirection(measurementPhoto)).heading, secondDirection.heading);
     assert.deepEqual(errors, []);
     await page.setViewportSize({ width:390, height:844 });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);

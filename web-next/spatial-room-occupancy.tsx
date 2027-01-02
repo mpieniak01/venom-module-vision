@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Language, Translate } from "./messages";
-import type { RoomContext, RoomOccupancy } from "./room-context";
+import type { FixedStart, MapReference, RoomContext, RoomOccupancy } from "./room-context";
 import { ObjectCardLink } from "./object-presentation";
+import { ReferenceLayoutView, ReferenceModelDetails, ReferenceViewTabs, referenceViewText, RobotModelView, type ReferenceLayout, type ReferenceViewMode } from "./spatial-reference-layout";
 import { spatialReason, spatialText } from "./spatial-workspace-messages";
 import styles from "./spatial-workspace.module.css";
 
@@ -17,7 +18,22 @@ export function validOccupancyGrid(grid: Grid): boolean {
     grid.cells.every(cell => cell === -1 || cell === 0 || cell === 1 || cell === 2);
 }
 
-function OccupancyCanvas({grid, label, cell, onCell}: Readonly<{grid: Grid; label: string; cell: number | null; onCell: (index: number) => void}>) {
+function FixedStartOverlay({grid, start}: Readonly<{grid: Grid; start: FixedStart}>) {
+  const point = ([x,y]: [number,number]) => [(x-grid.origin_xy_m[0])/grid.cell_m, grid.height-(y-grid.origin_xy_m[1])/grid.cell_m];
+  const [x,y] = point(start.position_xy_m), [xt,yt] = point(start.heading_point_xy_m);
+  const length = Math.hypot(xt-x,yt-y);
+  if (![x,y,xt,yt,length].every(Number.isFinite) || length <= 0 || x < 0 || y < 0 || x > grid.width || y > grid.height) return null;
+  const dx = (xt-x)/length, dy = (yt-y)/length;
+  const tipX = x+dx*Math.min(length,8), tipY = y+dy*Math.min(length,8);
+  return <svg className={styles.gridOverlay} viewBox={`0 0 ${grid.width} ${grid.height}`} aria-hidden data-fixed-start-g>
+    <path d={`M${x} ${y}L${tipX} ${tipY}`} stroke="#35efd1" strokeWidth="1.3"/>
+    <path d={`M${tipX} ${tipY}l${-dx*2-dy} ${-dy*2+dx}l${2*dy} ${-2*dx}Z`} fill="#35efd1"/>
+    <circle cx={x} cy={y} r="2.1" fill="#35efd1" stroke="#082a2c" strokeWidth=".5"/>
+    <text x={x} y={y+.85} fontSize="2.5" fontWeight="700" textAnchor="middle" fill="#082a2c">{start.point_id}</text>
+  </svg>;
+}
+
+function OccupancyCanvas({grid, label, cell, onCell, start}: Readonly<{grid: Grid; label: string; cell: number | null; onCell: (index: number) => void; start?: FixedStart}>) {
   const canvas = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const ctx = canvas.current?.getContext("2d");
@@ -54,6 +70,7 @@ function OccupancyCanvas({grid, label, cell, onCell}: Readonly<{grid: Grid; labe
       left: `${(cell % grid.width) * 100 / grid.width}%`, top: `${(grid.height - 1 - Math.floor(cell / grid.width)) * 100 / grid.height}%`,
       width: `${100 / grid.width}%`, height: `${100 / grid.height}%`,
     }}/>}
+    {start && <FixedStartOverlay grid={grid} start={start}/>}
   </div>;
 }
 
@@ -69,18 +86,22 @@ function hasBit(bytes: string | null, index: number) {
   return !!bytes && Boolean(bytes.charCodeAt(Math.floor(index / 8)) & (1 << index % 8));
 }
 
-function CellEvidence({grid, occupancy, t, lang}: Readonly<{grid: Grid; occupancy: RoomOccupancy; t: Translate; lang: Language}>) {
+function CellEvidence({grid, occupancy, t, lang, start}: Readonly<{grid: Grid; occupancy: RoomOccupancy; t: Translate; lang: Language; start?: FixedStart}>) {
   const [selected, setSelected] = useState<number | null>(null);
   const text = (key: Parameters<typeof spatialText>[1]) => spatialText(lang, key);
   const sources = useMemo(() => occupancy.sources.map(source => ({source,
     free: decodeMask(source.free_mask_base64, grid.cells.length),
     blocked: decodeMask(source.occupied_mask_base64, grid.cells.length),
   })), [occupancy.sources, grid.cells.length]);
-  const labels = [t("mapCellUnknown"), t("mapCellFree"), t("mapCellOccupied"), text("conflict")];
+  const labels = [t("mapCellUnknown"), occupancy.status === "estimated" ? text("estimatedFree") : t("mapCellFree"), t("mapCellOccupied"), text("conflict")];
   return <>
-    <OccupancyCanvas grid={grid} label={text("occupancy")} cell={selected} onCell={setSelected}/>
+    <OccupancyCanvas grid={grid} label={text("occupancy")} cell={selected} onCell={setSelected} start={start}/>
+    {grid.width * grid.cell_m >= 1 && <div className={styles.gridScale} style={{width: `min(100%, ${Math.min(800, 570 * grid.width / grid.height)}px)`}}>
+      <span style={{width:`${100 / (grid.width * grid.cell_m)}%`}}>1 m</span>
+    </div>}
     <div className={styles.legend}>
       {labels.map((label, index) => <span key={index}><i style={{background:`rgb(${colors[index].join(",")})`}}/>{label}</span>)}
+      {start && <span><i style={{background:"#35efd1"}}/>{start.point_id} · {t("workspaceFixedStart")}</span>}
     </div>
     <small>{text("cellHelp")}</small>
     {selected !== null && <section className={styles.cellEvidence} aria-live="polite" data-cell-evidence>
@@ -94,32 +115,46 @@ function CellEvidence({grid, occupancy, t, lang}: Readonly<{grid: Grid; occupanc
   </>;
 }
 
-export function SharedOccupancy({context, occupancy, controls, t, lang, refresh}: Readonly<{
+export function SharedOccupancy({context, occupancy, controls, t, lang, refresh, mode, onMode, active = true, onOpenSource, onHistory, onNavigate, visualLayout, visualNote}: Readonly<{
   context: RoomContext | null; occupancy: RoomOccupancy | null; controls: React.ReactNode;
   t: Translate; lang: Language; refresh: () => void;
+  mode: ReferenceViewMode; onMode: (mode: ReferenceViewMode) => void; active?: boolean;
+  onOpenSource: (ref: MapReference) => void; onHistory: (id?: string) => void; onNavigate?: () => void;
+  visualLayout?: ReferenceLayout; visualNote?: string;
 }>) {
   const text = (key: Parameters<typeof spatialText>[1]) => spatialText(lang, key);
+  const [evidence, setEvidence] = useState(false);
+  const layout = context?.reference_layout;
+  const modelText = referenceViewText(lang);
   const exact = occupancy && occupancy.context_revision === context?.context_revision &&
     occupancy.shared_space_ref?.space_id === context.shared_space_ref?.space_id &&
     occupancy.shared_space_ref?.revision === context.shared_space_ref?.revision &&
     occupancy.shared_space_ref?.sha256 === context.shared_space_ref?.sha256 ? occupancy : null;
   const grid = exact?.grid && validOccupancyGrid(exact.grid) ? exact.grid : null;
-  const status = exact?.status ?? context?.shared_space_status ?? "pending";
+  const status = exact?.status ?? (context?.readiness.offline_planning ? "estimated" : context?.shared_space_status) ?? "pending";
   return <div className={styles.viewer} data-map-mode="shared">
     <div className={styles.viewport}>
-      <div className={styles.occupancy}>
+      {layout && <div className={styles.modelHeading}><strong>{modelText.model}</strong><span>{text(status)}</span></div>}
+      {layout && <ReferenceViewTabs mode={mode} onMode={onMode} lang={lang}/>}
+      {visualNote && <small role="status">{visualNote}</small>}
+      {layout && mode !== "passability" ? (active && <ReferenceLayoutView layout={mode === "textures" ? visualLayout ?? layout : layout} lang={lang} mode={mode} showDetails={false}/>) : <div className={styles.occupancy}>
         <strong>{text("occupancy")}</strong>
-        {grid && exact ? <>
-          <CellEvidence key={exact.context_revision} grid={grid} occupancy={exact} t={t} lang={lang}/>
+        {layout?.robot_model && <nav className={styles.modelModes} aria-label={modelText.passability}>
+          <button aria-pressed={!evidence} onClick={() => setEvidence(false)}>{modelText.occupancy}</button>
+          <button aria-pressed={evidence} onClick={() => setEvidence(true)}>{modelText.evidence}</button>
+        </nav>}
+        {evidence && layout?.robot_model ? <RobotModelView model={layout.robot_model} lang={lang}/> : grid && exact ? <>
+          <CellEvidence key={exact.context_revision} grid={grid} occupancy={exact} t={t} lang={lang} start={exact.status === "estimated" ? layout?.robot_model?.fixed_start : undefined}/>
           <small>{grid.width} × {grid.height} · {grid.cell_m} m · X → · Y ↑</small>
           <small>X [{grid.origin_xy_m[0]} … {(grid.origin_xy_m[0] + grid.width * grid.cell_m).toFixed(3)}] m · Y [{grid.origin_xy_m[1]} … {(grid.origin_xy_m[1] + grid.height * grid.cell_m).toFixed(3)}] m</small>
         </> : <p role="status">{text("occupancyMissing")}</p>}
-      </div>
+      </div>}
     </div>
     <aside className={styles.sidebar}>
-      {controls}
       <strong>{text("shared")} · {text(status)}</strong>
-      <p className={styles.warning}>{text("shared3D")}</p>
+      <p className={styles.warning}>{text(status === "estimated" ? "estimatedOccupancy" : "shared3D")}</p>
+      {layout && <ReferenceModelDetails layout={visualLayout ?? layout} lang={lang} onOpenSource={onOpenSource} onHistory={onHistory} onNavigate={onNavigate}/>}
+      {controls}
       {context?.shared_space_ref && <details><summary>{t("mapTechnical")}</summary><div className={styles.meta}>
         <span>{context.shared_space_ref.space_id} / {context.shared_space_ref.revision}</span>
         <span>SHA-256 {context.shared_space_ref.sha256}</span>
@@ -128,7 +163,7 @@ export function SharedOccupancy({context, occupancy, controls, t, lang, refresh}
       </div></details>}
       {context?.readiness.reasons?.map(reason => <small key={reason} title={reason}>{spatialReason(lang, reason)}</small>)}
       {exact?.reason && <small title={exact.reason}>{spatialReason(lang, exact.reason)}</small>}
-      <details open><summary>{text("provenance")}</summary>
+      <details><summary>{text("provenance")}</summary>
         {exact?.sources.map(source => <p key={`${source.reference.sha256}/${source.zone_layer_id}/${source.zone_id}`} className={styles.meta}>
           <b>{source.reference.map_id} / {source.reference.revision}</b>
           <span>{source.status === "included" || source.status === "excluded" || source.status === "no_evidence" ? text(source.status) : source.status}</span>
@@ -146,7 +181,7 @@ export function SharedOccupancy({context, occupancy, controls, t, lang, refresh}
         {context.semantic_objects.truncated && <small>{t("objectMore")}</small>}
       </details>}
       <button onClick={refresh}>{t("mapRefresh")}</button>
-      {context?.robots.map(robot => <small key={robot.source_id}>{text("robotPose")} · {robot.source_id} · {t("unknown")}</small>)}
+      {context?.readiness.offline_planning ? <small>{t("workspaceFixedStart")}</small> : context?.robots.map(robot => <small key={robot.source_id}>{robot.source_id === "rider" && context.reference_layout ? text("referenceRobot") : `${text("robotPose")} · ${robot.source_id} · ${t("unknown")}`}</small>)}
     </aside>
   </div>;
 }

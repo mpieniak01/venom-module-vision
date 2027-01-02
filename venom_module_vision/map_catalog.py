@@ -55,10 +55,22 @@ class MapRecord(Contract):
             "room": self.document.room,
             "frame": self.document.frame.model_dump(mode="json"),
             "layer_count": len(self.document.layers),
+            "layer_summaries": [
+                {
+                    "layer_id": layer.layer_id,
+                    "kind": layer.kind,
+                    "semantic": layer.semantic,
+                    "source_id": layer.source_id,
+                    "source_revision": layer.source_revision,
+                    "status": layer.status,
+                }
+                for layer in self.document.layers
+            ],
             "sources": [
                 {
                     "source_id": source.source_id,
                     "producer": source.metadata.get("producer"),
+                    "captured_ms": source.captured_ms,
                 }
                 for source in self.document.sources
             ],
