@@ -53,6 +53,7 @@ from .observations import router as observations_router
 from .perception import router as perception_router
 from .room_calibration import router as room_calibration_router
 from .room_map_bindings import router as room_map_bindings_router
+from .rooms import router as rooms_router
 from .scans import _read_json
 from .scans import router as scans_router
 from .spaces import router as spaces_router
@@ -83,6 +84,7 @@ router.include_router(maps_router)
 router.include_router(missions_router)
 router.include_router(locations_router)
 router.include_router(room_map_bindings_router)
+router.include_router(rooms_router)
 router.include_router(objects_router)
 router.include_router(observations_router)
 router.include_router(perception_router)

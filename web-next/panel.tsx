@@ -1,7 +1,6 @@
 "use client";
 
-import { UsbCamera, useUsbPreview } from "./usb-camera";
-import { RoomCalibration } from "./room-calibration";
+import { useUsbPreview } from "./usb-camera";
 import { ObjectMemory } from "./object-memory";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -48,10 +47,7 @@ import { RobotCameraControls } from "./robot-camera-control";
 import { NativeImage, useNativeCameras, type NativeCamera, type PreviewState } from "./native-cameras";
 import styles from "./vision.module.css";
 import { CatalogNames, ObjectName, ManualObjectLink, ObjectCardLink } from "./object-presentation";
-import { SpatialMaps } from "./spatial-maps";
-import { MissionPreview } from "./mission-preview";
-import { MissionTimeline } from "./mission-timeline";
-import { ActiveReplayPreview } from "./active-replay-preview";
+import { RoomWorkspace } from "./room-workspace";
 
 const icons = {
   xiaomi: Wifi,
@@ -535,8 +531,8 @@ type WorkspaceProps = PanelProps & {
   refresh: () => void;
   refreshing: boolean;
   checked: string;
-  tab: "live" | "library" | "maps" | "calibration";
-  setTab: (tab: "live" | "library" | "maps" | "calibration") => void;
+  tab: "live" | "library" | "maps";
+  setTab: (tab: "live" | "library" | "maps") => void;
   cameraContext?: React.ReactNode;
 };
 const panels = [
@@ -1171,7 +1167,6 @@ function Workspace(props: Readonly<WorkspaceProps>) {
   const { language } = props;
   const t = translate(language);
   const { tab, setTab } = props;
-  const [calibrationMode, setCalibrationMode] = useState<"room" | "usb">("room");
 
   return (
     <>
@@ -1193,24 +1188,14 @@ function Workspace(props: Readonly<WorkspaceProps>) {
             <FileVideo size={16} /> {t("library")}
           </button>
           <button aria-pressed={tab === "maps"} onClick={() => setTab("maps")}>
-            <Layers size={16} /> {t("mapsTab")}
-          </button>
-          <button aria-pressed={tab === "calibration"} onClick={() => setTab("calibration")}>
-            <Focus size={16} /> {t("calibrationTab")}
+            <Layers size={16} /> {t("workspaceRooms")}
           </button>
         </div>
       </div>
       {props.cameraContext}
-      <div hidden={tab === "maps" || tab === "calibration"}>
+      <div hidden={tab === "maps"}>
         {tab !== "library" ? <LiveViews {...props} /> : <Library {...props} />}
       </div>
-      {tab === "calibration" && <>
-        <div className={styles.layers} role="group" aria-label="Tryb kalibracji">
-          <button type="button" aria-pressed={calibrationMode === "room"} onClick={() => setCalibrationMode("room")}>Pomieszczenie · naturalne punkty</button>
-          <button type="button" aria-pressed={calibrationMode === "usb"} onClick={() => setCalibrationMode("usb")}>USB · wzornik i optyka</button>
-        </div>
-        {calibrationMode === "room" ? <RoomCalibration request={props.request} frames={props.calibrationFrames} /> : <UsbCamera request={props.request} t={t} />}
-      </>}
     </>
   );
 }
@@ -1357,7 +1342,9 @@ export default function VisionPanel(props: Readonly<PanelProps>) {
   const cameraFocus = useRef<number | undefined>(undefined);
   const lastMapHref = useRef<string | undefined>(undefined);
   const [refreshing, setRefreshing] = useState(false);
-  const [tab, setTab] = useState<"live" | "library" | "maps" | "calibration">("live");
+  const [tab, setTab] = useState<"live" | "library" | "maps">("live");
+  const roomDirty = useRef(false);
+  const markRoomDirty = useCallback((value: boolean) => {roomDirty.current = value;}, []);
   useEffect(() => {
     function readRoute() {
       const params = new URLSearchParams(window.location.search);
@@ -1369,7 +1356,7 @@ export default function VisionPanel(props: Readonly<PanelProps>) {
       } else {
         setCameraTarget(undefined);
         setCameraNavigationError(false);
-        if (view === "library" || view === "calibration") setTab(view);
+        if (view === "library") setTab(view);
         else if (object || view || (params.has("map") && params.has("revision"))) {
           lastMapHref.current = window.location.href;
           setTab("maps");
@@ -1385,9 +1372,12 @@ export default function VisionPanel(props: Readonly<PanelProps>) {
     };
   }, []);
   function openObject(id:string) {
+    if (roomDirty.current && !window.confirm(t("objectDraft"))) return;
     const url = new URL(window.location.href);
     url.searchParams.set("object", id);
     url.searchParams.set("view", "objects");
+    url.searchParams.delete("section");
+    url.searchParams.delete("sourceTab");
     url.searchParams.delete("source");
     url.searchParams.delete("device");
     if (url.href !== window.location.href) window.history.pushState(null, "", url);
@@ -1397,6 +1387,8 @@ export default function VisionPanel(props: Readonly<PanelProps>) {
     const url = new URL(window.location.href);
     url.searchParams.set("object", id);
     url.searchParams.set("view", "objects");
+    url.searchParams.delete("section");
+    url.searchParams.delete("sourceTab");
     if (map) {
       url.searchParams.set("map", map.map_id);
       url.searchParams.set("revision", map.revision);
@@ -1431,10 +1423,12 @@ export default function VisionPanel(props: Readonly<PanelProps>) {
   }, [cameraTarget, tab, catalog]);
   function changeTab(next: typeof tab) {
     if (next === tab) return;
+    if (roomDirty.current && !window.confirm(t("objectDraft"))) return;
+    roomDirty.current = false;
     if (tab === "maps") lastMapHref.current = window.location.href;
     const url = new URL(next === "maps" && lastMapHref.current ? lastMapHref.current : window.location.href);
     if (next !== "maps" || !lastMapHref.current) {
-      for (const param of ["map", "revision", "object", "source", "device"]) url.searchParams.delete(param);
+      for (const param of ["map", "revision", "object", "source", "device", "section", "sourceTab", "building", "level", "room", "model"]) url.searchParams.delete(param);
       url.searchParams.set("view", next);
     }
     if (url.href !== window.location.href) window.history.pushState(null, "", url);
@@ -1501,12 +1495,8 @@ export default function VisionPanel(props: Readonly<PanelProps>) {
           </section> : undefined}
         />
       )}
-      <div hidden={tab !== "maps"}>
-      <SpatialMaps request={request} uuid={props.uuid} t={t} lang={props.language} active={tab === "maps"} onCamera={openCamera}/>
-      <MissionPreview frames={() => missionFrames.current} request={request} t={t} lang={props.language} />
-      <MissionTimeline request={request} t={t} lang={props.language} />
-      <ActiveReplayPreview t={t} />
-      </div>
+      <RoomWorkspace request={request} uuid={props.uuid} t={t} lang={props.language} active={tab === "maps"} onCamera={openCamera}
+        missionFrames={missionFrames} calibrationFrames={calibrationFrames} onDirty={markRoomDirty}/>
     </section>
     </CatalogNames>
   );

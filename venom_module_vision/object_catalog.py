@@ -243,6 +243,56 @@ class ObjectCatalog:
             ).fetchall()
             return _window(rows, ObjectRecord, "object_id", limit, "objects")
 
+    def room_refs(self, building_id, level_id, room_id):
+        """Bounded room summary and revision of its complete active object set."""
+        scope = tuple(_validate(_id, item) for item in (building_id, level_id, room_id))
+        references = []
+        revision = sha256()
+        count = 0
+        with self._connection(write=False) as connection:
+            rows = connection.execute(
+                "SELECT record FROM objects WHERE building_id=? AND level_id=? AND room_id=? AND state='active' ORDER BY id",
+                scope,
+            )
+            for (record_json,) in rows:
+                data = record_json.encode("utf-8")
+                revision.update(len(data).to_bytes(8, "big"))
+                revision.update(data)
+                count += 1
+                if len(references) == 100:
+                    continue
+                record = _decode(ObjectRecord, record_json)
+                if (
+                    record.building_id,
+                    record.level_id,
+                    record.room_id,
+                ) != scope or record.state != "active":
+                    raise ObjectError("object_storage_corrupt")
+                placement = record.current_placement
+                references.append(
+                    {
+                        "object_id": record.object_id,
+                        "revision": record.revision,
+                        "display_name": record.display_name,
+                        "category_id": record.category_id,
+                        "placement": {
+                            "map": placement.map.model_dump(mode="json"),
+                            "frame_id": placement.frame_id,
+                            "placement_id": placement.placement_id,
+                            "status": placement.status,
+                        }
+                        if placement
+                        else None,
+                    }
+                )
+        return {
+            "status": "available",
+            "revision": revision.hexdigest(),
+            "count": count,
+            "objects": references,
+            "truncated": count > len(references),
+        }
+
     def history(self, object_id, *, cursor=None, limit=50):
         return self._timeline(
             object_id,

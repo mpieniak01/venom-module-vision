@@ -7,6 +7,7 @@ import { GridPicker, mask } from "./mission-grid-picker";
 import styles from "./mission-preview.module.css";
 
 type Props = { t: Translate; request: Transport["request"] };
+type RoomProps = Props & { room?: LocationValue; expanded?: boolean };
 type Point = [number, number];
 type Zone = {
   kind: "h40"; status: "preview"; grid: string[]; origin: Point;
@@ -211,23 +212,25 @@ function EvidencePanel({ t, request, body }: Readonly<Props & { body: string }>)
   </>;
 }
 
-function SelectRoom({ request, t }: Readonly<Props>) {
-  const [room, setRoom] = useState<LocationValue>({building:"",level:"",room:""});
+function SelectRoom({ request, t, room: controlledRoom }: Readonly<RoomProps>) {
+  const [localRoom, setRoom] = useState<LocationValue>({building:"",level:"",room:""});
+  const room = controlledRoom ?? localRoom;
   const [epoch, setEpoch] = useState(0);
   const body = JSON.stringify({building_id:room.building, level_id:room.level, room_id:room.room});
   return <>
     <div className={styles.roomFields}>
-      <LocationFields autoDefault value={room} onChange={setRoom} t={t}/>
+      {!controlledRoom && <LocationFields autoDefault value={room} onChange={setRoom} t={t}/>}
       {room.room && <button type="button" onClick={() => setEpoch(value => value+1)}>{t("roomRefresh")}</button>}
     </div>
     {room.room && <EvidencePanel key={body+epoch} t={t} request={request} body={body}/>}
   </>;
 }
 
-export function MissionRoom({ request, t }: Readonly<Props>) {
-  const [open, setOpen] = useState(false);
+export function MissionRoom({ request, t, room, expanded = false }: Readonly<RoomProps>) {
+  const [open, setOpen] = useState(expanded);
   return <div className={styles.room}>
     <button type="button" aria-expanded={open} onClick={() => setOpen(value => !value)}>{t("roomModels")}</button>
-    {open && <LocationProvider request={request}><SelectRoom request={request} t={t}/></LocationProvider>}
+    {open && (room ? <SelectRoom request={request} t={t} room={room}/>
+      : <LocationProvider request={request}><SelectRoom request={request} t={t}/></LocationProvider>)}
   </div>;
 }

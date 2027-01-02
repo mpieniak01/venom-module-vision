@@ -92,13 +92,13 @@ export function useRoomMapBindings(request: Transport["request"], enabled: boole
 
 type BindingsState = ReturnType<typeof useRoomMapBindings>;
 
-export function RoomMapContext({room, onRoom, filter, setFilter, state, t}: Readonly<{
+export function RoomMapContext({room, onRoom, filter, setFilter, state, t, showLocation = true}: Readonly<{
   room: LocationValue; onRoom: (value: LocationValue) => void; filter: boolean;
-  setFilter: (filter: boolean) => void; state: BindingsState; t: Translate;
+  setFilter: (filter: boolean) => void; state: BindingsState; t: Translate; showLocation?: boolean;
 }>) {
   return <section className={styles.scanPane}>
     <div className={styles.scanActions}>
-      <LocationFields value={room} onChange={onRoom} t={t} autoDefault disabled={state.busy}/>
+      {showLocation && <LocationFields value={room} onChange={onRoom} t={t} autoDefault disabled={state.busy}/>}
       <label><input type="checkbox" checked={filter} onChange={event => setFilter(event.target.checked)}
         disabled={state.busy || (!filter && (!state.snapshot || !room.room))}/>{t("mapRoomOnly")}</label>
     </div>

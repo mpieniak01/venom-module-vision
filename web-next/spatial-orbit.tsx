@@ -26,16 +26,18 @@ function headsetForward(pose: ScanPose | undefined, frame: Frame) {
   return [-2 * (x * z + w * y), -2 * (y * z - w * x), -(1 - 2 * (x * x + y * y))];
 }
 
-export function OrbitPreview({ layers, frame, t, pose, guide, layerStyles, compact = false, plan = false, onPick, markers = [], selection, onSelectMarker }: Readonly<{
+export function OrbitPreview({ layers, frame, t, pose, guide, layerStyles, compact = false, plan = false, onPick, markers = [], selection, onSelectMarker, hiddenLayers }: Readonly<{
   layers: Layer[]; frame: Frame; t: Translate; pose?: ScanPose;
   guide?: Guide; layerStyles?: Record<string, LayerStyle>; compact?: boolean;
   plan?: boolean; onPick?: (hits: MapHit[]) => void; markers?: EditorMarker[]; selection?: MapHit; onSelectMarker?: (id: string) => void;
+  hiddenLayers?: string[];
 }>) {
   const marker = qualifiedPose(pose, frame);
   const direction = headsetForward(pose, frame);
   const { up } = frameAxes(frame);
   const [camera, setCamera] = useState(initialCamera);
-  const [hidden, setHidden] = useState<string[]>([]);
+  const [localHidden, setHidden] = useState<string[]>([]);
+  const hidden = hiddenLayers ?? localHidden;
   const canvas = useRef<HTMLCanvasElement>(null);
   const drag = useRef<{ id: number; x: number; y: number; moved: boolean } | null>(null);
   const visible = useMemo(()=>layers.filter(layer=>!hidden.includes(layer.layer_id)),[layers,hidden]);
@@ -163,7 +165,7 @@ export function OrbitPreview({ layers, frame, t, pose, guide, layerStyles, compa
   return <div className={styles.mapPreview}>
     <p>{plan ? t("objectPlanHelp") : compact ? t("mapOrbitSimple") : `${t("mapOrbitHelp")} ${t("mapOrbitUp")} · ${frame.axes[up]}.`}</p>
     {marker && <p data-map-pose>{t("mapTrackedPose")}</p>}
-    <details open={compact ? undefined : true} className={styles.sources}>
+    {hiddenLayers === undefined && <details open={compact ? undefined : true} className={styles.sources}>
       <summary>{t("mapShowLayers")}</summary>
     <fieldset className={styles.scanChoices}><legend>{t("mapShowLayers")}</legend>
       {layers.map((layer, index) => <label key={layer.layer_id}>
@@ -173,7 +175,7 @@ export function OrbitPreview({ layers, frame, t, pose, guide, layerStyles, compa
         {layerStyles?.[layer.layer_id]?.label ?? layer.layer_id} · {layer.kind === "grid" ? layer.cells.length : layer.vertices.length} {t(layer.kind==="grid"?"mapCells":"mapVertices")}
       </label>)}
     </fieldset>
-    </details>
+    </details>}
     {guide && <p data-orbit-guide>{guide.label}</p>}
     {onPick&&<p>{frame.axes.join(" / ")} · 100 px ≈ {(100/projection.pixelsPerUnit).toPrecision(3)} {frame.unit}</p>}
     <canvas ref={canvas} width={width} height={height} className={styles.mapCanvas + " " + styles.mapOrbitCanvas}

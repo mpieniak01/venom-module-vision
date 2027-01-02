@@ -1,0 +1,42 @@
+.viewer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(220px, 280px);
+  gap: 16px;
+  align-items: start;
+}
+.viewport, .sidebar, .sourceCard {
+  min-width: 0;
+  border: 1px solid rgba(135, 174, 211, .24);
+  border-radius: 12px;
+  padding: 14px;
+}
+.viewport { background: #0a1622; }
+.viewport canvas { max-width: 100%; width: 100%; height: auto; }
+.sidebar { display: grid; gap: 14px; }
+.sidebar label { display: grid; gap: 5px; }
+.sidebar select { min-width: 0; width: 100%; }
+.layers { display: grid; gap: 8px; max-height: 330px; overflow: auto; }
+.layers label { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+.legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: .85rem; }
+.legend span { display: inline-flex; gap: 7px; align-items: center; }
+.legend i { width: 12px; height: 12px; border-radius: 3px; }
+.sourceCards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 10px; }
+.sourceCard { display: grid; gap: 8px; overflow-wrap: anywhere; }
+.sourceCard p { margin: 0; }
+.sourceCard small { opacity: .8; }
+.sourceCard button { justify-self: start; }
+.sourceTable { display: grid; gap: 8px; }
+.sourceRow { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 10px; border: 1px solid rgba(135,174,211,.2); border-radius: 8px; }
+.sourceRow > div { min-width: 0; overflow-wrap: anywhere; }
+.sourceRow small { display: block; opacity: .8; }
+.occupancy { display: grid; justify-items: center; gap: 12px; }
+.occupancyRaster { position: relative; max-width: 100%; }
+.occupancy canvas { display: block; width: 100%; height: auto; image-rendering: pixelated; cursor: crosshair; }
+.selectedCell { position: absolute; outline: 2px solid #fff; pointer-events: none; }
+.cellEvidence { width: 100%; overflow-wrap: anywhere; }
+.warning { color: #f7ce8c; font-size: .88rem; }
+.meta { display: grid; gap: 6px; overflow-wrap: anywhere; font-size: .85rem; }
+@media (max-width: 760px) {
+  .viewer { grid-template-columns: minmax(0, 1fr); }
+  .viewport, .sidebar, .sourceCard { padding: 10px; }
+}

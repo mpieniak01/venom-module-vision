@@ -6,23 +6,29 @@ import styles from "./vision.module.css";
 type Location = {id: string; name: string; is_default?: boolean};
 type Level = Location & {rooms: Location[]};
 type Building = Location & {levels: Level[]};
-type Catalogue = {buildings: Building[]};
+export type LocationCatalogue = {buildings: Building[]};
+type Catalogue = LocationCatalogue;
 export type LocationValue = {building: string; level: string; room: string};
 const empty: Catalogue = {buildings: []};
 const Context = createContext({catalogue: empty, failed: false, ready: false, refresh: () => {},
   save: async (_expected: Catalogue, _updated: Catalogue): Promise<Catalogue | null> => null});
 
-export function LocationProvider({request, children}: Readonly<{request: Transport["request"]; children: React.ReactNode}>) {
+export function LocationProvider({request, children, roomCatalogue}: Readonly<{request: Transport["request"]; children: React.ReactNode; roomCatalogue?: LocationCatalogue}>) {
   const [catalogue, setCatalogue] = useState<Catalogue>(empty);
   const [failed, setFailed] = useState(false);
   const [ready, setReady] = useState(false);
   const [epoch, setEpoch] = useState(0);
+  const catalogueVersion = useRef(0);
+  useEffect(() => {
+    if (roomCatalogue) {catalogueVersion.current++; setCatalogue(roomCatalogue); setReady(true); setFailed(false);}
+  }, [roomCatalogue]);
   useEffect(() => {
     const controller = new AbortController();
+    const version = catalogueVersion.current;
     setReady(false);
     request<Catalogue>(api + "/locations", {cache: "no-store", signal: controller.signal})
-      .then(value => {if (!controller.signal.aborted) {setCatalogue(value); setFailed(false); setReady(true);}})
-      .catch(() => {if (!controller.signal.aborted) setFailed(true);});
+      .then(value => {if (!controller.signal.aborted && version === catalogueVersion.current) {setCatalogue(value); setFailed(false); setReady(true);}})
+      .catch(() => {if (!controller.signal.aborted && version === catalogueVersion.current) setFailed(true);});
     return () => controller.abort();
   }, [request, epoch]);
   async function save(expected: Catalogue, updated: Catalogue) {
@@ -31,7 +37,7 @@ export function LocationProvider({request, children}: Readonly<{request: Transpo
         method: "PUT", headers: {"Content-Type": "application/json"},
         body: JSON.stringify({expected, updated}), signal: AbortSignal.timeout(10000),
       });
-      setCatalogue(result); setFailed(false); return result;
+      catalogueVersion.current++; setCatalogue(result); setFailed(false); setReady(true); return result;
     } catch {setFailed(true); return null;}
   }
   return <Context.Provider value={{catalogue, failed, ready, refresh: () => {setReady(false); setEpoch(value => value + 1);}, save}}>{children}</Context.Provider>;

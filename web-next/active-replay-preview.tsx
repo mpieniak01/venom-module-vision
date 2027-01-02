@@ -95,9 +95,9 @@ function ReplayFile({ t }: Readonly<{ t: Translate }>) {
   </div>;
 }
 
-export function ActiveReplayPreview({ t }: Readonly<{ t: Translate }>) {
-  const [open, setOpen] = useState(false);
-  return <details className={styles.sources} onToggle={event => setOpen(event.currentTarget.open)}>
+export function ActiveReplayPreview({ t, expanded }: Readonly<{ t: Translate; expanded?: boolean }>) {
+  const [open, setOpen] = useState(expanded ?? false);
+  return <details className={styles.sources} open={expanded} onToggle={event => setOpen(event.currentTarget.open)}>
     <summary><span className={styles.mapTitle}><Layers size={18}/>{t("replayTitle")}</span></summary>
     {open && <ReplayFile t={t} />}
   </details>;
