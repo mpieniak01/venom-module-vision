@@ -36,9 +36,23 @@ const labels = {
   objects: ["Obiekty pomieszczenia", "Room objects", "Raumobjekte"],
   objectProjection: ["Położenia katalogowe wymagają kwalifikacji do wspólnego układu.", "Catalogue placements require qualification in the shared frame.", "Katalogpositionen benötigen eine Qualifizierung im gemeinsamen Koordinatensystem."],
   emptyRoom: ["Brak map przypisanych do tego pomieszczenia. Wybierz rewizję z katalogu, aby dodać przypisanie.", "No maps assigned to this room. Choose a revision from the catalogue to assign it.", "Keine Karten diesem Raum zugewiesen. Wählen Sie eine Revision aus dem Katalog."] ,
+  robot_pose_unknown: ["Nie potwierdzono pozycji robotów.", "Robot poses have not been verified.", "Roboterpositionen sind noch nicht bestätigt."],
+  shared_space_missing: ["Źródła nie mają jeszcze wspólnego układu współrzędnych.", "Sources do not yet have a shared coordinate frame.", "Die Quellen haben noch kein gemeinsames Koordinatensystem."],
+  shared_space_conflict: ["Wykryto kilka konkurencyjnych wspólnych modeli. Wybierz właściwy model.", "Several competing shared models were found. Choose the correct model.", "Mehrere konkurrierende gemeinsame Modelle gefunden. Wählen Sie das passende Modell."],
+  room_geometry_unqualified: ["Geometria pomieszczenia wymaga weryfikacji pomiarów.", "Room geometry requires measurement verification.", "Die Raumgeometrie erfordert eine Überprüfung der Messungen."],
+  qualified_occupancy_missing: ["Brak zweryfikowanej siatki wolnych i zajętych pól.", "No verified grid of free and occupied cells.", "Kein verifiziertes Raster freier und belegter Zellen."],
+  source_occupancy_disagreement: ["Źródła wskazują różną zajętość tych samych pól.", "Sources disagree about occupancy of the same cells.", "Die Quellen melden unterschiedliche Belegungen derselben Zellen."],
+  qualified_geometry: ["Zweryfikowana geometria źródła.", "Verified source geometry.", "Verifizierte Quellgeometrie."],
+  supported_occupancy_missing: ["Źródło nie dostarcza danych zajętości odpowiednich do połączenia.", "The source provides no supported occupancy evidence for fusion.", "Die Quelle liefert keine geeigneten Belegungsdaten zur Zusammenführung."],
+  source_registration_unqualified: ["Powiązanie źródła ze wspólnym modelem wymaga weryfikacji.", "Source registration with the shared model requires verification.", "Die Registrierung der Quelle im gemeinsamen Modell muss überprüft werden."],
+  unknownReason: ["Nieznana przyczyna. Sprawdź szczegóły techniczne.", "Unknown reason. Check the technical details.", "Unbekannter Grund. Prüfen Sie die technischen Details."],
 } as const;
 
 export type SpatialLabel = keyof typeof labels;
 export function spatialText(lang: Language, key: SpatialLabel): string {
   return labels[key][lang === "pl" ? 0 : lang === "en" ? 1 : 2];
+}
+
+export function spatialReason(lang: Language, reason: string): string {
+  return spatialText(lang, Object.hasOwn(labels, reason) ? reason as SpatialLabel : "unknownReason");
 }

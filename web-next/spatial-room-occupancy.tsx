@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Language, Translate } from "./messages";
 import type { RoomContext, RoomOccupancy } from "./room-context";
 import { ObjectCardLink } from "./object-presentation";
-import { spatialText } from "./spatial-workspace-messages";
+import { spatialReason, spatialText } from "./spatial-workspace-messages";
 import styles from "./spatial-workspace.module.css";
 
 const colors = [[78, 93, 109], [179, 212, 204], [248, 154, 105], [245, 204, 74]] as const;
@@ -126,15 +126,15 @@ export function SharedOccupancy({context, occupancy, controls, t, lang, refresh}
         {context.coordinate_frame && <><span>{context.coordinate_frame.frame_id} · {context.coordinate_frame.unit} · {context.coordinate_frame.axes.join(" / ")}</span>
           <span>{context.coordinate_frame.target.map_id} / {context.coordinate_frame.target.revision}</span></>}
       </div></details>}
-      {context?.readiness.reasons?.map(reason => <small key={reason}>{reason}</small>)}
-      {exact?.reason && <small>{exact.reason}</small>}
+      {context?.readiness.reasons?.map(reason => <small key={reason} title={reason}>{spatialReason(lang, reason)}</small>)}
+      {exact?.reason && <small title={exact.reason}>{spatialReason(lang, exact.reason)}</small>}
       <details open><summary>{text("provenance")}</summary>
         {exact?.sources.map(source => <p key={`${source.reference.sha256}/${source.zone_layer_id}/${source.zone_id}`} className={styles.meta}>
           <b>{source.reference.map_id} / {source.reference.revision}</b>
           <span>{source.status === "included" || source.status === "excluded" || source.status === "no_evidence" ? text(source.status) : source.status}</span>
           {source.layer_ids?.length ? <span>{source.layer_ids.join(" / ")}</span> : null}
           {source.registration_id && <small>{source.registration_id}</small>}
-          <small>{source.reason}</small>
+          {source.reason && <small title={source.reason}>{spatialReason(lang, source.reason)}</small>}
         </p>)}
       </details>
       {context?.semantic_objects && <details><summary>{text("objects")} · {context.semantic_objects.count ?? t("unknown")}</summary>

@@ -12,6 +12,7 @@ import { MissionTimeline } from "./mission-timeline";
 import { ActiveReplayPreview } from "./active-replay-preview";
 import { MissionEvidenceReview } from "./mission-evidence-review";
 import { endpoint, readOptions, type ObjectRecord } from "./spatial-objects-contract";
+import { spatialReason, spatialText } from "./spatial-workspace-messages";
 import styles from "./mission-workspace.module.css";
 
 const words = {
@@ -122,7 +123,7 @@ export function NavigationWorkspace({ context, occupancy, room, ...props }: Read
         grid={current.grid} context={current.context} sources={current.sources} valid={!!grid} {...props}/>
     </div>}
     {!grid && <div className={styles.notice} role="status">
-      <p>{w(explanation)}</p>{context?.readiness.reasons?.map(reason => <p key={reason}><small>{reason}</small></p>)}
+      <p>{w(explanation)}</p>{context?.readiness.reasons?.map(reason => <p key={reason}><small title={reason}>{spatialReason(props.lang, reason)}</small></p>)}
     </div>}
   </section>;
 }
@@ -350,7 +351,7 @@ function RoomPlanner({ grid, context, sources, valid, request, t, lang }: Readon
         <small>{w("unsafe")}</small>
         {overlay && <small>{w("centresHint")}</small>}
         <details><summary>{w("sourceEvidence")}</summary>{sources.map(source => <p key={source.reference.map_id + source.reference.revision}>
-          <small>{source.reference.map_id} · {source.reference.revision} · {source.status} {source.reason ?? ""}</small>
+          <small>{source.reference.map_id} · {source.reference.revision} · {source.status === "included" || source.status === "excluded" || source.status === "no_evidence" ? spatialText(lang, source.status) : t("unknown")} {source.reason && <span title={source.reason}>{spatialReason(lang, source.reason)}</span>}</small>
         </p>)}</details>
       </div>
       <div className={styles.controls}>

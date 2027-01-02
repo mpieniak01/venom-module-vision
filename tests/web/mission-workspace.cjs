@@ -90,8 +90,10 @@ async function run() {
     const occupancy = { context_revision: "rev1", shared_space_ref: ref, status: "qualified", sources: [],
       grid: { origin_xy_m: [2, -3], cell_m: .25, width: 8, height: 8, cells: Array(64).fill(0) } };
     const render = value => page.evaluate(value => window.render(value), value);
-    await render({ room, context: { ...context, shared_space_status: "pending" }, occupancy });
+    await render({ room, context: { ...context, shared_space_status: "pending", readiness:{reasons:["shared_space_missing", "qualified_occupancy_missing", "robot_pose_unknown"]} }, occupancy });
     await page.getByText(/^Brak wspólnej siatki/).waitFor();
+    await page.getByText("Źródła nie mają jeszcze wspólnego układu współrzędnych.", {exact:true}).waitFor();
+    assert.equal(await page.getByText("shared_space_missing", {exact:true}).count(), 0);
     assert.equal(await page.getByRole("button", { name: "Porównaj oba roboty" }).count(), 0);
     assert.equal(calls.length, 0);
     await render({ room, context, occupancy });
