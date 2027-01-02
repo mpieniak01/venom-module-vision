@@ -1,5 +1,6 @@
 import json
 import sqlite3
+import struct
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -12,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from PIL import Image
 from test_reconstruction import document, setup
 
 from venom_module_vision.api import routes, scans
@@ -72,6 +74,202 @@ def raw_map(source="h40", **kwargs):
 
 def request(*sources, session_id="run_1"):
     return CreateScan(session_id=session_id, label="Room", sources=list(sources))
+
+
+def comprehensive_request(session_id="scan_full"):
+    return CreateScan(
+        session_id=session_id,
+        label="Room",
+        sources=["quest"],
+        scan_profile="quest_comprehensive",
+        building_id="home",
+        level_id="first",
+        room_id="salon",
+    )
+
+
+def capture_payload():
+    scene = neutral("quest")
+    scene["frame"]["axes"] = ["right", "up", "back"]
+    scene["layers"][0]["status"] = "pending"
+    payloads = {
+        "scene": json.dumps(scene).encode(),
+        "trajectory": b'{"tracked":true}\n',
+        "rgb": b"a" * MAX_CHUNK_BYTES + b"b",
+    }
+    manifest = {
+        "schema_version": 2,
+        "capture_id": "capture-" + "a" * 32,
+        "source": "quest-native",
+        "started_at": "2027-01-02T00:00:00Z",
+        "finished_at": "2027-01-02T00:01:00Z",
+        "artifacts": [
+            {
+                "artifact_id": key,
+                "modality": key,
+                "path": f"data/{key}.bin",
+                "media_type": "application/json"
+                if key == "scene"
+                else "application/octet-stream",
+                "size_bytes": len(raw),
+                "sha256": sha256(raw).hexdigest(),
+            }
+            for key, raw in payloads.items()
+        ],
+        "statuses": {"depth": "unavailable"},
+    }
+    return manifest, payloads
+
+
+def test_capture_bundle_resumable_immutable_verified_and_room_bound(tmp_path):
+    path = tmp_path / "scans.sqlite3"
+    catalog = MapCatalog(tmp_path / "maps")
+    store = ScanStore(path)
+    store.create(comprehensive_request())
+    store.create(comprehensive_request("other"))
+    manifest, payloads = capture_payload()
+    raw = json.dumps(manifest).encode()
+    capture = manifest["capture_id"]
+    token = store.issue_token("scan_full", "quest").token
+    begin = store.begin_bundle("scan_full", raw, token)
+    assert begin.status == "uploading"
+    assert begin.manifest_sha256 == sha256(raw).hexdigest()
+    with pytest.raises(ScanError, match="scan_transfer_denied"):
+        store.bundle_view("scan_full", capture, "invalid")
+    with pytest.raises(ScanError, match="scan_transfer_conflict"):
+        store.begin_bundle("other", raw, None)
+    with pytest.raises(ScanError, match="scan_transfer_conflict"):
+        store.begin_bundle("scan_full", raw + b" ", token)
+    with pytest.raises(ScanError, match="scan_not_ready"):
+        store.commit_bundle("scan_full", capture, token)
+    with pytest.raises(ScanError, match="scan_not_ready"):
+        store.finish("scan_full", catalog)
+    with pytest.raises(ScanError, match="scan_transfer_conflict"):
+        store.upload_map("scan_full", "quest", payloads["scene"])
+
+    def upload(store, artifact, seq, data):
+        return store.upload_bundle_chunk(
+            "scan_full", capture, artifact, seq, sha256(data).hexdigest(), data, token
+        )
+
+    first = payloads["rgb"][:MAX_CHUNK_BYTES]
+    with pytest.raises(ScanError, match="scan_transfer_conflict"):
+        upload(store, "rgb", 1, b"b")
+    uploaded = upload(store, "rgb", 0, first)
+    store = ScanStore(path)
+    assert store.begin_bundle("scan_full", raw, token) == uploaded
+    assert upload(store, "rgb", 0, first) == uploaded
+    with pytest.raises(ScanError, match="scan_transfer_conflict"):
+        upload(store, "rgb", 0, b"c" * MAX_CHUNK_BYTES)
+    assert (
+        store.get("scan_full").sources[0].bundle.artifacts[2].received_bytes
+        == MAX_CHUNK_BYTES
+    )
+    upload(store, "rgb", 1, b"b")
+    upload(store, "scene", 0, payloads["scene"])
+    upload(store, "trajectory", 0, payloads["trajectory"])
+    committed = store.commit_bundle("scan_full", capture, token)
+    assert committed.status == "committed" and all(
+        a.verified for a in committed.artifacts
+    )
+    assert store.read_bundle(capture) == committed
+    assert store.read_bundle_artifact(capture, "rgb") == payloads["rgb"]
+    assert store.commit_bundle("scan_full", capture, token) == committed
+    assert not catalog.summaries()
+    finished = store.finish("scan_full", catalog)
+    assert finished.status == "finished"
+    assert store.get("scan_full").sources[0].bundle.status == "committed"
+    record = catalog.get(committed.map.map_id, committed.map.revision)
+    assert record.document.room == "salon" and record.document.status == "pending"
+    assert record.document.metadata["scan_capture"]["capture_id"] == capture
+    assert store.read_bundle_artifact(capture, "rgb") == payloads["rgb"]
+
+
+def test_committed_child_attempts_release_active_transfer_capacity(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr("venom_module_vision.scan_sessions.MAX_OPEN_SESSIONS", 2)
+    store = ScanStore(tmp_path / "scans.sqlite3")
+    catalog = MapCatalog(tmp_path / "maps")
+    root_id = "scan_full"
+    store.create(comprehensive_request(root_id))
+    captures = []
+
+    for index in range(10):
+        manifest, payloads = capture_payload()
+        # A small verified artefact is sufficient for the capacity regression.
+        payloads["rgb"] = b"rgb"
+        manifest["artifacts"][-1]["size_bytes"] = len(payloads["rgb"])
+        manifest["artifacts"][-1]["sha256"] = sha256(payloads["rgb"]).hexdigest()
+        capture = "capture-" + f"{index:032x}"
+        manifest["capture_id"] = capture
+        raw = json.dumps(manifest).encode()
+        attempt = store.begin_attempt(root_id, raw)
+        if index:
+            # One root plus one unfinished child still fills the active quota.
+            other_manifest = {**manifest, "capture_id": "capture-" + "f" * 32}
+            with pytest.raises(ScanError, match="scan_capacity"):
+                store.begin_attempt(root_id, json.dumps(other_manifest).encode())
+            with pytest.raises(ScanError, match="scan_capacity"):
+                store.create(comprehensive_request("other"))
+        for key, data in payloads.items():
+            store.upload_bundle_chunk(
+                attempt.session_id,
+                capture,
+                key,
+                0,
+                sha256(data).hexdigest(),
+                data,
+                None,
+            )
+        receipt = store.commit_bundle(attempt.session_id, capture, None)
+        assert receipt.status == "committed"
+        assert store.begin_attempt(root_id, raw) == receipt
+        captures.append((capture, receipt, raw))
+
+    attempts = store.attempts(root_id)
+    assert len(attempts) == 10
+    assert all(item.status == "open" for item in attempts)
+    assert all(item.transfer_status == "committed" for item in attempts)
+    assert not catalog.summaries()
+    assert store.create(comprehensive_request("other")).status == "open"
+    capture, receipt, raw = captures[1]
+    assert store.read_bundle_artifact(capture, "rgb") == b"rgb"
+    finished = store.finish(receipt.session_id, catalog)
+    assert finished.status == "finished"
+    assert (
+        catalog.get(receipt.map.map_id, receipt.map.revision).reference() == receipt.map
+    )
+    retry = store.begin_attempt(root_id, raw)
+    assert retry.session_id == receipt.session_id and retry.status == "committed"
+    assert store.get(root_id).status == "open"
+
+
+def test_capture_bundle_rejects_bad_paths_and_whole_file_hash(tmp_path):
+    store = ScanStore(tmp_path / "scans.sqlite3")
+    store.create(comprehensive_request())
+    manifest, payloads = capture_payload()
+    manifest["artifacts"][0]["path"] = "../scene.json"
+    with pytest.raises(ValueError):
+        store.begin_bundle("scan_full", json.dumps(manifest).encode(), None)
+    manifest, payloads = capture_payload()
+    manifest["artifacts"][1]["sha256"] = "f" * 64
+    capture = manifest["capture_id"]
+    store.begin_bundle("scan_full", json.dumps(manifest).encode(), None)
+    for key, raw in payloads.items():
+        for seq, start in enumerate(range(0, len(raw), MAX_CHUNK_BYTES)):
+            chunk = raw[start : start + MAX_CHUNK_BYTES]
+            store.upload_bundle_chunk(
+                "scan_full", capture, key, seq, sha256(chunk).hexdigest(), chunk, None
+            )
+    with pytest.raises(ScanError, match="scan_hash_mismatch"):
+        store.commit_bundle("scan_full", capture, None)
+    store.cancel("scan_full")
+    with pytest.raises(ScanError, match="scan_bundle_not_found"):
+        store.read_bundle(capture)
+    store.create(comprehensive_request("new"))
+    with pytest.raises(ScanError, match="scan_transfer_conflict"):
+        store.begin_bundle("new", json.dumps(manifest).encode(), None)
 
 
 def reconstruction(capture=None):
@@ -271,6 +469,247 @@ def client(tmp_path, monkeypatch):
 
 
 BASE = "/api/vision/v1/scans"
+
+
+def test_capture_bundle_api_and_operator_only_artifact_stream(client):
+    api, _, _ = client
+    manifest, payloads = capture_payload()
+    capture = manifest["capture_id"]
+    assert (
+        api.post(BASE, json=comprehensive_request().model_dump(mode="json")).status_code
+        == 200
+    )
+    url = BASE + "/scan_full"
+    token = api.post(url + "/transfer-token", json={"source": "quest"}).json()["token"]
+    auth = {"authorization": "Bearer " + token}
+    response = api.post(url + "/bundle/manifest", json=manifest, headers=auth)
+    assert response.status_code == 200, response.text
+    rgb_url = url + "/bundle/artifacts/rgb"
+    assert api.get(rgb_url).status_code == 409
+    assert api.get(rgb_url, headers=auth).status_code == 403
+    for key, raw in payloads.items():
+        for seq, start in enumerate(range(0, len(raw), MAX_CHUNK_BYTES)):
+            chunk = raw[start : start + MAX_CHUNK_BYTES]
+            query = {"capture_id": capture, "artifact_id": key, "seq": seq}
+            response = api.post(
+                url + "/bundle/chunks",
+                params=query,
+                content=chunk,
+                headers={
+                    **auth,
+                    "content-type": "application/octet-stream",
+                    "x-chunk-sha256": sha256(chunk).hexdigest(),
+                },
+            )
+            assert response.status_code == 200, response.text
+    response = api.post(
+        url + "/bundle/commit", params={"capture_id": capture}, headers=auth
+    )
+    assert response.status_code == 200, response.text
+    summary = api.get(url).json()["sources"][0]["bundle"]
+    assert summary["statuses"] == {"depth": "unavailable"}
+    assert "manifest" not in summary
+    response = api.get(rgb_url)
+    assert response.status_code == 200 and response.content == payloads["rgb"]
+    assert response.headers["cache-control"] == "no-store"
+    assert int(response.headers["content-length"]) == len(payloads["rgb"])
+    assert api.get(rgb_url, headers=auth).status_code == 403
+    assert (
+        api.get(rgb_url, params={"capture_id": "capture-" + "b" * 32}).status_code
+        == 409
+    )
+
+
+def test_operation_admits_independent_capture_attempts(client):
+    api, _, _ = client
+    assert (
+        api.post(BASE, json=comprehensive_request().model_dump(mode="json")).status_code
+        == 200
+    )
+    assert (
+        api.post(
+            BASE, json=comprehensive_request("other").model_dump(mode="json")
+        ).status_code
+        == 200
+    )
+    root = BASE + "/scan_full"
+    waiting = api.get(root + "/attempts").json()
+    assert waiting["operation_id"] == "scan_full"
+    assert waiting["attempts"][0]["transfer_status"] == "waiting"
+
+    ids = []
+    maps = []
+    manifests = []
+    for index in range(2):
+        manifest, payloads = capture_payload()
+        capture = "capture-" + str(index + 1) * 32
+        manifest["capture_id"] = capture
+        manifest["tracking_epoch"] = index + 10
+        manifest["metadata"] = {"coverage": {"head_pitch_max_deg": index + 1}}
+        raw = json.dumps(manifest).encode()
+        manifests.append(raw)
+        response = api.post(
+            root + "/attempts/manifest",
+            content=raw,
+            headers={"content-type": "application/json"},
+        )
+        assert response.status_code == 200, response.text
+        target_id = response.json()["session_id"]
+        ids.append(target_id)
+        target = BASE + "/" + target_id
+        for key, data in payloads.items():
+            for seq, start in enumerate(range(0, len(data), MAX_CHUNK_BYTES)):
+                chunk = data[start : start + MAX_CHUNK_BYTES]
+                response = api.post(
+                    target + "/bundle/chunks",
+                    params={"capture_id": capture, "artifact_id": key, "seq": seq},
+                    content=chunk,
+                    headers={
+                        "x-chunk-sha256": sha256(chunk).hexdigest(),
+                        "content-type": "application/octet-stream",
+                    },
+                )
+                assert response.status_code == 200, response.text
+        response = api.post(target + "/bundle/commit", params={"capture_id": capture})
+        assert response.status_code == 200, response.text
+        maps.append(response.json()["map"]["map_id"])
+        retry = api.post(
+            root + "/attempts/manifest",
+            content=raw,
+            headers={"content-type": "application/json"},
+        )
+        assert retry.json()["session_id"] == target_id
+        assert retry.json()["status"] == "committed"
+    assert ids[0] == "scan_full" and ids[0] != ids[1]
+    assert maps[0] != maps[1]
+    child = api.get(BASE + "/" + ids[1]).json()
+    assert child["parent_session_id"] == "scan_full"
+    assert child["room_id"] == "salon"
+    attempts = api.get(root).json()["attempts"]
+    assert child["attempts"] == attempts
+    assert api.get(root + "/attempts").json()["attempts"] == attempts
+    assert [item["tracking_epoch"] for item in attempts] == [10, 11]
+    assert [item["coverage"]["head_pitch_max_deg"] for item in attempts] == [1, 2]
+    for item in attempts:
+        assert item["transfer_status"] == "committed"
+        assert item["completeness"]["status"] == "partial"
+        assert item["completeness"]["depth"] == "missing"
+        assert item["modality_counts"]["scene"] == {"total": 1, "verified": 1}
+        assert item["artifacts_total"] == item["artifacts_verified"] == 3
+    assert (
+        api.post(
+            root + "/attempts/manifest",
+            content=manifests[1] + b" ",
+            headers={"content-type": "application/json"},
+        ).status_code
+        == 409
+    )
+    assert (
+        api.post(
+            BASE + "/other/attempts/manifest",
+            content=manifests[1],
+            headers={"content-type": "application/json"},
+        ).status_code
+        == 409
+    )
+    token = api.post(root + "/transfer-token", json={"source": "quest"}).json()["token"]
+    assert (
+        api.get(
+            root + "/attempts", headers={"authorization": "Bearer " + token}
+        ).status_code
+        == 403
+    )
+    assert (
+        api.post(
+            root + "/attempts/manifest",
+            content=manifests[1],
+            headers={
+                "authorization": "Bearer " + token,
+                "content-type": "application/json",
+            },
+        ).status_code
+        == 403
+    )
+    assert api.post(root + "/finish").status_code == 200
+    retry = api.post(
+        root + "/attempts/manifest",
+        content=manifests[1],
+        headers={"content-type": "application/json"},
+    )
+    assert retry.json()["session_id"] == ids[1]
+    manifest, _ = capture_payload()
+    assert api.post(root + "/attempts/manifest", json=manifest).status_code == 409
+
+
+def test_depth_preview_uses_verified_observation_dimensions(client):
+    api, _, _ = client
+    manifest, payloads = capture_payload()
+    payloads["depth"] = struct.pack("<4f", 0.3, 3.0, float("nan"), 0.0)
+    payloads["observations"] = (
+        json.dumps(
+            {
+                "depth": {
+                    "artifact_id": "depth",
+                    "width": 2,
+                    "height": 2,
+                    "valid": True,
+                    "encoding": "float32-le-meters",
+                }
+            }
+        ).encode()
+        + b"\n"
+    )
+    for key in ("depth", "observations"):
+        raw = payloads[key]
+        manifest["artifacts"].append(
+            {
+                "artifact_id": key,
+                "modality": key,
+                "path": key + ".bin",
+                "media_type": "application/octet-stream",
+                "size_bytes": len(raw),
+                "sha256": sha256(raw).hexdigest(),
+            }
+        )
+    assert (
+        api.post(BASE, json=comprehensive_request().model_dump(mode="json")).status_code
+        == 200
+    )
+    url = BASE + "/scan_full/bundle"
+    assert api.post(url + "/manifest", json=manifest).status_code == 200
+    for key, raw in payloads.items():
+        for seq, start in enumerate(range(0, len(raw), MAX_CHUNK_BYTES)):
+            chunk = raw[start : start + MAX_CHUNK_BYTES]
+            assert (
+                api.post(
+                    url + "/chunks",
+                    params={
+                        "capture_id": manifest["capture_id"],
+                        "artifact_id": key,
+                        "seq": seq,
+                    },
+                    content=chunk,
+                    headers={
+                        "content-type": "application/octet-stream",
+                        "x-chunk-sha256": sha256(chunk).hexdigest(),
+                    },
+                ).status_code
+                == 200
+            )
+    assert (
+        api.post(
+            url + "/commit", params={"capture_id": manifest["capture_id"]}
+        ).status_code
+        == 200
+    )
+    response = api.get(url + "/artifacts/depth/preview")
+    assert (
+        response.status_code == 200 and response.headers["content-type"] == "image/png"
+    )
+    image = Image.open(BytesIO(response.content))
+    assert image.size == (2, 2)
+    assert image.getpixel((0, 0))[0] > image.getpixel((1, 0))[0]
+    assert image.getpixel((0, 1))[3] == image.getpixel((1, 1))[3] == 0
 
 
 def test_scan_api(client):
@@ -1146,3 +1585,48 @@ def test_quest_pairing_resets_stale_progress_and_rejects_rotated_token(
         ).status_code
         == 409
     )
+
+
+def test_attempt_type_annotations_use_builtin_list():
+    from typing import get_type_hints
+
+    from venom_module_vision.scan_sessions import ScanAttemptSummary
+
+    for method in (ScanStore.attempts, ScanStore._attempts_locked):
+        assert get_type_hints(method)["return"] == list[ScanAttemptSummary]
+
+
+def test_operation_attempt_capacity_preserves_committed_coverage(tmp_path, monkeypatch):
+    monkeypatch.setattr("venom_module_vision.scan_sessions.MAX_OPERATION_CAPTURES", 2)
+    store = ScanStore(tmp_path / "scans.sqlite3")
+    store.create(comprehensive_request())
+    manifest, payloads = capture_payload()
+    payloads["rgb"] = b"rgb"
+    manifest["artifacts"][-1].update(size_bytes=3, sha256=sha256(b"rgb").hexdigest())
+    root = "scan_full"
+    first = json.dumps(manifest).encode()
+    attempt = store.begin_attempt(root, first)
+    for key, data in payloads.items():
+        store.upload_bundle_chunk(
+            attempt.session_id,
+            attempt.capture_id,
+            key,
+            0,
+            sha256(data).hexdigest(),
+            data,
+            None,
+        )
+    committed = store.commit_bundle(attempt.session_id, attempt.capture_id, None)
+    second = json.dumps({**manifest, "capture_id": "capture-" + "b" * 32}).encode()
+    pending = store.begin_attempt(root, second)
+    third = json.dumps({**manifest, "capture_id": "capture-" + "c" * 32}).encode()
+    with pytest.raises(ScanError, match="scan_capacity"):
+        store.begin_attempt(root, third)
+    assert len(store.attempts(root)) == 2
+    assert store.begin_attempt(root, first) == committed
+    assert store.begin_attempt(root, second) == pending
+    store.cancel(pending.session_id)
+    assert store.begin_attempt(root, third).status == "uploading"
+    from venom_module_vision.scan_coverage import operation_coverage
+
+    assert len(operation_coverage(store, root, [])["groups"]) == 1

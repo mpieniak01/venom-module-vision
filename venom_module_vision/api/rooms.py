@@ -16,8 +16,10 @@ from ..shared_space import SharedSpaceCatalog, SpaceError
 from ..spatial_map import Digest, Identifier
 from . import locations, maps, objects, room_calibration, room_map_bindings
 from .maps import _NO_STORE, _operator_view
+from .room_visual_variant import router as visual_variant_router
 
 router = APIRouter(prefix="/rooms")
+router.include_router(visual_variant_router)
 
 
 def _call(action: Callable):
@@ -68,6 +70,7 @@ def _context(room):
         room_calibration._store().profiles(),
         room,
         semantic,
+        reference_layout_path=path.parent / "room-reference-layout.json",
     )
     if bindings != read_bindings(binding_path) or directory != read_locations(
         path, catalogue

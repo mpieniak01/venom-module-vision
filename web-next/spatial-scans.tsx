@@ -1,9 +1,16 @@
 import { LocationFields, useLocationNames, type LocationValue } from "./spatial-locations";
 import { UsbCamera } from "./usb-camera";
-import { useEffect, useRef, useState } from "react";
-import { type Translate } from "./messages";
+import { ComprehensiveScan, RawArtifacts, validBundle, type ScanBundle } from "./spatial-comprehensive-scan";
+import { latestCaptureAttempt, validAttempts, type ScanAttempt } from "./spatial-scan-coverage";
+import { OperationCoverage } from "./spatial-operation-coverage";
+import { Fragment, useEffect, useRef, useState } from "react";
+import { type Translate, type Language } from "./messages";
 import { api, type Transport } from "./stream";
 import styles from "./vision.module.css";
+import roomStyles from "./spatial-workspace.module.css";
+import { byDate, dateLabel, CatalogueSortField, type CatalogueSort } from "./spatial-catalogue";
+
+import { ReferenceTexturedModel, type ReferenceLayout } from "./spatial-reference-layout";
 
 const path = api + "/scans";
 const sourceIds = ["h40", "quest", "usb"] as const;
@@ -12,6 +19,7 @@ export type ScanPose = { frame_id?: string; tracking: string; kind?: string; pos
 export type MapRef = { map_id: string; revision: string; sha256: string };
 type Stage = "waiting" | "unavailable" | "failed" | "ready" | "published";
 type SessionState = "open" | "finalizing" | "finished" | "cancelled";
+type ScanProfile = "standard" | "quest_comprehensive";
 type Source = {
   source: SourceId; status: Stage; error: string | null;
   map: MapRef | null; input_map: MapRef | null;
@@ -24,10 +32,14 @@ type Source = {
     frame_id?: string; reason?: string; pose?: Omit<ScanPose, "frame_id"> };
   transfer?: { received_bytes: number; next_seq: number; expires_ms?: number };
   evidence?: { observations: unknown[] } | null;
+  bundle?: ScanBundle | null;
 };
 type Session = {
   schema_version: 1; session_id: string; label: string; status: SessionState;
   created_ms: number; updated_ms: number; sources: Source[]; building_id?: string | null; level_id?: string | null; room_id?: string | null;
+  scan_profile?: ScanProfile;
+  parent_session_id?: string | null;
+  attempts?: ScanAttempt[];
 };
 type Request = Transport["request"];
 type Message = Parameters<Translate>[0];
@@ -43,10 +55,13 @@ function validRef(ref: MapRef | null) {
 function validSession(session: Session): boolean {
   return Boolean(session && session.schema_version === 1 && sessionPattern.test(session.session_id)
     && typeof session.label === "string" && Object.prototype.hasOwnProperty.call(states, session.status)
+    && (session.parent_session_id == null || (sessionPattern.test(session.parent_session_id) && session.parent_session_id !== session.session_id))
+    && (session.scan_profile === undefined || ["standard", "quest_comprehensive"].includes(session.scan_profile))
     && Array.isArray(session.sources) && session.sources.length >= 1 && session.sources.length <= 3
     && new Set(session.sources.map(source => source.source)).size === session.sources.length
     && session.sources.every(source => sourceIds.includes(source.source) && Object.prototype.hasOwnProperty.call(stages, source.status)
       && validRef(source.map) && validRef(source.input_map)
+      && (!source.bundle || validBundle(source.bundle))
       && [source.layer_count, source.sample_count, source.point_count].every(count => count === null || (Number.isSafeInteger(count) && count >= 0))
       && typeof source.capture_available === "boolean" && (source.error === null || typeof source.error === "string")
       && (source.input_kind === (source.source === "usb" ? "reconstruction" : "map")
@@ -82,7 +97,10 @@ function QuestPairRequests({ session, request, t }: Readonly<{ session: Session;
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
+    let running = false;
     async function refresh() {
+      if (running || controller.signal.aborted || document.hidden) return;
+      running = true;
       try {
         const result = await request<{ requests: QuestPairRequest[] }>(path + "/quest-pairing/requests", read(controller.signal));
         if (!controller.signal.aborted) {
@@ -94,11 +112,17 @@ function QuestPairRequests({ session, request, t }: Readonly<{ session: Session;
       } catch (error) {
         if (!controller.signal.aborted) { setPending([]); setListFailure(errorMessage(error)); }
       } finally {
-        if (!controller.signal.aborted) timer = setTimeout(() => void refresh(), 2500);
+        running = false;
+        if (!controller.signal.aborted && !document.hidden) timer = setTimeout(() => void refresh(), 6000);
       }
     }
+    function visible() {
+      clearTimeout(timer);
+      if (!document.hidden) void refresh();
+    }
+    document.addEventListener("visibilitychange", visible);
     void refresh();
-    return () => { controller.abort(); clearTimeout(timer); approval.current?.abort(); };
+    return () => { controller.abort(); clearTimeout(timer); document.removeEventListener("visibilitychange", visible); approval.current?.abort(); };
   }, [request]);
   async function act(item: QuestPairRequest, action: "approve" | "dismiss") {
     if (busy) return;
@@ -133,9 +157,12 @@ function QuestPairRequests({ session, request, t }: Readonly<{ session: Session;
   </section>;
 }
 
-function SourceEditor({ session, source, request, mutate, busy, onOpenMap, onPreview, t }: Readonly<{
+function SourceEditor({ session, source, request, mutate, busy, onOpenMap, onPreview, renderPreview, onSelectAttempt, detailMode, t }: Readonly<{
   session: Session; source: Source; request: Request; mutate: Mutate; busy: boolean;
   onOpenMap: (ref: MapRef) => void; onPreview: (source: SourceId) => void; t: Translate;
+  onSelectAttempt: (id: string) => void;
+  detailMode?: "active" | "legacy";
+  renderPreview?: (url: string, ref: MapRef, pose?: ScanPose) => React.ReactNode;
 }>) {
   const [file, setFile] = useState<File>();
   const [pairing, setPairing] = useState<{ token: string; expires_ms: number }>();
@@ -156,6 +183,7 @@ function SourceEditor({ session, source, request, mutate, busy, onOpenMap, onPre
   const controller = useRef<AbortController | null>(null);
   useEffect(() => () => controller.current?.abort(), []);
   const editable = session.status === "open";
+  const comprehensive = session.scan_profile === "quest_comprehensive" && source.source === "quest";
   const url = sessionPath(session.session_id);
   const mapUploadUrl = url + "/map?source=" + source.source;
   async function pairQuest() {
@@ -206,7 +234,9 @@ function SourceEditor({ session, source, request, mutate, busy, onOpenMap, onPre
   }
   return <section className={styles.scanSource} data-scan-source={source.source}>
     <h3>{t(sourceLabels[source.source])}</h3>
-    <p data-scan-stage={source.status}>{t(stages[source.status])}</p>
+    <p data-scan-stage={source.status}>{t(stages[source.status])}{source.layer_count !== null && <> · {t("scanInputLayers")}: {source.layer_count}</>}</p>
+    {comprehensive && <ComprehensiveScan sessionId={session.session_id} bundle={source.bundle ?? undefined} request={request} t={t} renderPreview={renderPreview}
+      attempts={validAttempts(session.attempts) ? session.attempts : undefined} layerCount={source.layer_count} busy={busy} onSelectAttempt={onSelectAttempt} detailMode={detailMode}/>}
     {source.contribution && <p>{t(source.contribution === "observation" ? "scanObservation" : "scanGeometry")}</p>}
     {source.capture_status && <p data-capture-status={source.capture_status}>{t("scanCaptureStatus")} <b>{source.capture_status}</b></p>}
     <div className={styles.mapDetails}>
@@ -216,12 +246,11 @@ function SourceEditor({ session, source, request, mutate, busy, onOpenMap, onPre
         {Number.isSafeInteger(source.progress?.rejected_count) && <p>{t("scanRejected")} <b>{source.progress?.rejected_count}</b></p>}
         {Number.isSafeInteger(source.transfer?.received_bytes) && <p>{t("scanTransferBytes")} <b>{source.transfer?.received_bytes}</b></p>}
         {Array.isArray(source.evidence?.observations) && <p>{t("scanObservation")} <b>{source.evidence.observations.length}</b></p>}
-        {source.layer_count !== null && <p>{t("scanInputLayers")} <b>{source.layer_count}</b></p>}
         {source.sample_count !== null && <p>{t("scanSamples")} <b>{source.sample_count}</b></p>}
         {source.point_count !== null && <p>{t("scanPoints")} <b>{source.point_count}</b></p>}
         {source.input_map && <p>{t("mapRevision")} <b>{source.input_map.map_id} / {source.input_map.revision}</b></p>}
       </details>}
-      {(source.status === "ready" || source.status === "published") && <span>{t("scanCoverageUnknown")}</span>}
+      {!comprehensive && (source.status === "ready" || source.status === "published") && <span>{t("scanCoverageUnknown")}</span>}
     </div>
     {source.progress?.reason && <p>{source.progress.reason}</p>}
     {source.progress?.pose?.tracking && <p>{t("scanTracking")} <b>{source.progress.pose.tracking}</b>
@@ -231,9 +260,12 @@ function SourceEditor({ session, source, request, mutate, busy, onOpenMap, onPre
     {source.error && source.status === "failed" && <p role="alert">{t("scanRejectedError")}</p>}
     {editable && <>
       {source.source === "quest" && <>
-        <p>{t("scanQuestHelp")}</p>
+        <p>{t(comprehensive ? "scanQuestComprehensiveHelp" : "scanQuestHelp")}</p>
+        {comprehensive && <details><summary>{t("scanQuestUsbInstructions")}</summary><p>{t("scanQuestUsbHelp")}</p>
+          <label>{t("scanSessionId")} <input readOnly value={session.parent_session_id ?? session.session_id} onFocus={event => event.target.select()} /></label>
+        </details>}
         {source.capabilities?.includes("chunk_transfer") && <>
-          <a href={"/xr?session=" + encodeURIComponent(session.session_id)}>{t("scanOpenXR")}</a>
+          {!comprehensive && <a href={"/xr?session=" + encodeURIComponent(session.session_id)}>{t("scanOpenXR")}</a>}
           {source.status !== "ready" && source.status !== "published" && <QuestPairRequests key={session.session_id} session={session} request={request} t={t} />}
           <details>
           <summary>{t("scanQuestAdvanced")}</summary>
@@ -257,7 +289,7 @@ function SourceEditor({ session, source, request, mutate, busy, onOpenMap, onPre
           <button disabled={busy || !deviceId} onClick={importH40}>{t("scanImportH40")}</button>
         </div> : <p>{t("scanNoVacuum")}</p>)}
       </>}
-      <button disabled={busy || !source.capture_available} onClick={() => void mutate(signal => request<Session>(
+      {!comprehensive && <><button disabled={busy || !source.capture_available} onClick={() => void mutate(signal => request<Session>(
         url + "/capture", post(signal, JSON.stringify({ source: source.source }))), session.session_id)}>{t("scanCapture")}</button>
       {!source.capture_available && <p>{t("scanUnavailable")}</p>}
       {source.input_kind !== "evidence" && <><label className={styles.scanFile}>{t(source.input_kind === "reconstruction" ? "scanManualReconstruction" : "scanManualMap")}
@@ -265,16 +297,135 @@ function SourceEditor({ session, source, request, mutate, busy, onOpenMap, onPre
           disabled={busy} onChange={event => { setFile(event.target.files?.[0]); setFileError(false); }} />
       </label>
       {fileError && <p role="alert">{t("scanFileSize")}</p>}
-      <button disabled={busy || !file} onClick={upload}>{t("scanUpload")}</button></>}
+      <button disabled={busy || !file} onClick={upload}>{t("scanUpload")}</button></>}</>}
     </>}
     {source.map && source.status === "ready" && source.capabilities?.some(capability => capability === "map_upload" || capability === "reconstruction_upload") && <button onClick={() => onPreview(source.source)}>{t("scanPreview")}</button>}
     {source.status === "published" && source.map && <button onClick={() => onOpenMap(source.map!)}>{t("scanOpenMap")}</button>}
   </section>;
 }
 
-export function SpatialScans({ request, uuid, t, onOpenMap, renderPreview, workspaceRoom }: Readonly<{
+function sessionOperations(sessions: Session[], sort: CatalogueSort) {
+  const groups = new Map<string, Session[]>();
+  for (const session of sessions) {
+    const id = session.parent_session_id ?? session.session_id;
+    groups.set(id, [...(groups.get(id) ?? []), session]);
+  }
+  return [...groups.entries()].map(([id, members]) => {
+    const latest = [...members].sort((a,b) => byDate(a.created_ms,b.created_ms))[0];
+    const root = members.find(item => item.session_id === id) ?? latest;
+    return {root, latest, count: members.length, members: [...members].sort((a,b) => byDate(a.created_ms,b.created_ms,sort))};
+  }).sort((a,b) => byDate(a.latest.created_ms,b.latest.created_ms,sort));
+}
+
+function sessionSources(session: Session, t: Translate) {
+  return session.sources.map(source => [t(sourceLabels[source.source]), t(stages[source.status]),
+    source.layer_count !== null ? t("scanInputLayers") + ": " + source.layer_count : ""].filter(Boolean).join(" · ")).join(" / ");
+}
+
+export function ScanCatalogueOverview({request, room, t, lang, onOpen, onOpenMap, renderPreview, referenceLayout, initialSession}: Readonly<{
+  request: Request; room: LocationValue; t: Translate; lang: Language; onOpen: (id: string) => void;
+  onOpenMap: (ref: MapRef) => void;
+  renderPreview: (url: string, ref: MapRef) => React.ReactNode;
+  referenceLayout?: ReferenceLayout | null;
+  initialSession?: string;
+}>) {
+  const [sort, setSort] = useState<CatalogueSort>("newest");
+  const [epoch, setEpoch] = useState(0);
+  const [result, setResult] = useState<{sessions?: Session[]; failed?: boolean}>();
+  const [selectedId, setSelectedId] = useState(initialSession ?? "");
+  const [detail, setDetail] = useState<{id: string; value?: Session; failed?: boolean}>();
+  const [geometry, setGeometry] = useState("");
+  useEffect(() => {
+    const controller = new AbortController();
+    request<{sessions: Session[]}>(path, read(controller.signal)).then(value => {
+      if (!Array.isArray(value.sessions) || !value.sessions.every(validSession)) throw new Error("scan_catalogue");
+      if (!controller.signal.aborted) setResult({sessions: value.sessions});
+    }).catch(() => { if (!controller.signal.aborted) setResult({failed: true}); });
+    return () => controller.abort();
+  }, [request, epoch]);
+  const sessions = (result?.sessions ?? []).filter(item => !room.room || (item.room_id === room.room &&
+    item.building_id === room.building && item.level_id === room.level));
+  const groups = sessionOperations(sessions, sort);
+  const selected = sessions.find(item => item.session_id === selectedId) ?? groups[0]?.latest;
+  const activeId = selected?.session_id;
+  useEffect(() => {
+    if (!activeId) return;
+    const controller = new AbortController();
+    request<Session>(sessionPath(activeId), read(controller.signal)).then(value => {
+      if (!validSession(value) || value.session_id !== activeId) throw new Error("scan_detail");
+      if (!controller.signal.aborted) setDetail({id: activeId, value});
+    }).catch(() => { if (!controller.signal.aborted) setDetail({id: activeId, failed: true}); });
+    return () => controller.abort();
+  }, [request, activeId, epoch]);
+  const current = detail?.id === activeId ? detail : undefined;
+  const attempts = validAttempts(detail?.value?.attempts) ? detail.value.attempts : [];
+  function captureTime(session: Session) {
+    const started = attempts.find(attempt => attempt.session_id === session.session_id)?.started_at;
+    return started && Number.isFinite(Date.parse(started)) ? Date.parse(started) : session.created_ms;
+  }
+  const captureDate = (session: Session) => dateLabel(captureTime(session), t, lang);
+  const supplement = referenceLayout?.quest_supplement;
+  const modelGroup = groups.find(group => group.root.session_id === supplement?.operation_id);
+  const modelSession = (ref: MapRef | undefined) => ref && modelGroup?.members.find(item => item.sources.some(source => source.map?.sha256 === ref?.sha256 && source.map?.map_id === ref?.map_id && source.map?.revision === ref?.revision));
+  const modelStart = modelSession(supplement?.root.map);
+  const modelEnd = modelSession(supplement?.latest.map);
+  return <section className={roomStyles.sourceTable} data-scan-catalogue>
+    {referenceLayout && supplement?.group_model && <section className={styles.scanSource} data-catalogue-textured-model>
+      <h3>{t("catalogueRoomModel")}</h3>
+      {modelStart && modelEnd && <small>{t("catalogueModelCaptureRange")}: {captureDate(modelStart)} – {captureDate(modelEnd)}</small>}
+      <ReferenceTexturedModel layout={referenceLayout} lang={lang}/>
+    </section>}
+    <h3>{t("catalogueSessionHistory")} ({groups.length})</h3>
+    <p>{t("catalogueSessionHelp")}</p>
+    <div className={styles.scanActions}><CatalogueSortField t={t} value={sort} onChange={setSort}/>
+      <button onClick={() => setEpoch(value => value + 1)}>{t("scanRefresh")}</button></div>
+    {!result && <p role="status">{t("loading")}</p>}
+    {result?.failed && <p role="alert">{t("scanReadError")}</p>}
+    {result?.sessions && !groups.length && <p>{t("scanEmpty")}</p>}
+    {groups.map(({root, latest, count, members}) => <section className={styles.scanSource} key={root.session_id}>
+      <strong>{root.label} · {t(states[root.status])}</strong>
+      <small>{t("catalogueLatestCapture")}: {captureDate([...members].sort((a,b) => byDate(captureTime(a),captureTime(b)))[0] ?? latest)} · {t("scanCoverageAttempts")}: {count}</small>
+      <div className={roomStyles.sourceTable}>
+        {[...members].sort((a,b) => byDate(captureTime(a),captureTime(b),sort)).map(item => {
+          const attempt = attempts.find(value => value.session_id === item.session_id);
+          const rgb = attempt?.modality_counts?.rgb?.verified;
+          const depth = attempt?.modality_counts?.depth?.verified;
+          return <Fragment key={item.session_id}><div className={roomStyles.sourceRow} data-scan-attempt-row={item.session_id}>
+            <div>
+              <strong>{captureDate(item)}</strong>
+              <div>{sessionSources(item,t)}</div>
+              {(rgb != null || depth != null) && <small>{t("catalogueVerifiedSamples")} · {t("scanModalityRgb")}: {rgb ?? "—"} · {t("scanModalityDepth")}: {depth ?? "—"}</small>}
+            </div>
+            <button aria-pressed={activeId === item.session_id} onClick={() => {setSelectedId(item.session_id); setGeometry("");}}>{t("catalogueCapturedData")}</button>
+          </div>
+          {activeId === item.session_id && <section className={styles.scanSource} data-catalogue-capture={activeId}>
+            <div className={styles.scanActions}><strong>{t("catalogueCapturedData")} · {captureDate(item)}</strong>
+              <button onClick={() => onOpen(item.session_id)}>{t("catalogueOpenSession")}</button></div>
+            {!current && <p role="status">{t("loading")}</p>}
+            {current?.failed && <p role="alert">{t("scanReadError")}</p>}
+            {current?.value?.sources.map(source => <section key={source.source} className={styles.scanSource}>
+              <strong>{t(sourceLabels[source.source])} · {t(stages[source.status])}</strong>
+              {source.bundle?.status === "committed" && <RawArtifacts key={source.bundle.capture_id} bundle={source.bundle} sessionId={item.session_id} t={t} expanded/>}
+              {source.map && source.status === "ready" && <>
+                <button aria-expanded={geometry === source.source} onClick={() => setGeometry(value => value === source.source ? "" : source.source)}>{t(geometry === source.source ? "catalogueHideGeometry" : "cataloguePreviewGeometry")}</button>
+                {geometry === source.source && renderPreview(sessionPath(item.session_id) + "/preview?source=" + source.source, source.map)}
+              </>}
+              {source.map && source.status === "published" && <button onClick={() => onOpenMap(source.map!)}>{t("scanOpenMap")}</button>}
+            </section>)}
+          </section>}
+          </Fragment>;
+        })}
+      </div>
+    </section>)}
+  </section>;
+}
+
+export function SpatialScans({ request, uuid, t, onOpenMap, renderPreview, workspaceRoom, initialSession, mode = "legacy", onOpenHistory, onOpenMeasurements }: Readonly<{
   request: Request; uuid: Transport["uuid"]; t: Translate; onOpenMap: (ref: MapRef) => void;
-  renderPreview?: (url: string, ref: MapRef, pose?: ScanPose) => React.ReactNode; workspaceRoom?: LocationValue;
+  renderPreview?: (url: string, ref: MapRef, pose?: ScanPose) => React.ReactNode; workspaceRoom?: LocationValue; initialSession?: string;
+  mode?: "active" | "legacy";
+  onOpenHistory?: (sessionId?: string) => void;
+  onOpenMeasurements?: (sessionId?: string) => void;
 }>) {
   const locationName = useLocationNames();
   const [label, setLabel] = useState("");
@@ -282,6 +433,7 @@ export function SpatialScans({ request, uuid, t, onOpenMap, renderPreview, works
   const [level, setLevel] = useState("");
   const [room, setRoom] = useState("");
   const [scanKind, setScanKind] = useState<"scene" | "object" | "observation">("scene");
+  const [scanProfile, setScanProfile] = useState<ScanProfile>("standard");
   const [usbContribution, setUsbContribution] = useState<"geometry" | "observation">("geometry");
   const [preview, setPreview] = useState<{ id: string; source: SourceId }>();
   const [selectedSources, setSelectedSources] = useState<SourceId[]>([]);
@@ -289,7 +441,9 @@ export function SpatialScans({ request, uuid, t, onOpenMap, renderPreview, works
   const [defaultEpoch, setDefaultEpoch] = useState(0);
   const [sessions, setSessions] = useState<{ request: Request; value?: Session[]; failed?: boolean }>();
   const [detail, setDetail] = useState<{ request: Request; id: string; value?: Session; failed?: boolean }>();
-  const [selected, setSelected] = useState("");
+  const [selected, setSelected] = useState(initialSession ?? "");
+  const [sort, setSort] = useState<CatalogueSort>("newest");
+  const [autoPickOperation, setAutoPickOperation] = useState("");
   const [epoch, setEpoch] = useState(0);
   const [action, setAction] = useState<{ request: Request; busy: boolean; error?: Message }>();
   const [confirm, setConfirm] = useState("");
@@ -297,13 +451,47 @@ export function SpatialScans({ request, uuid, t, onOpenMap, renderPreview, works
   const operation = useRef<AbortController | null>(null);
   const list = sessions?.request === request ? sessions : undefined;
   const roomScoped = !!workspaceRoom?.room && !!workspaceRoom.building && !!workspaceRoom.level;
-  const visibleSessions = roomScoped && roomOnly ? list?.value?.filter(item => item.room_id === workspaceRoom.room &&
+  const scopedSessions = roomScoped && roomOnly ? list?.value?.filter(item => item.room_id === workspaceRoom.room &&
     item.level_id === workspaceRoom.level && item.building_id === workspaceRoom.building) : list?.value;
-  const selectedId = visibleSessions?.find(session => session.session_id === selected)?.session_id ?? visibleSessions?.[0]?.session_id;
+  const lastSession = detail?.request === request ? detail.value : undefined;
+  const lastRootId = lastSession?.parent_session_id ?? lastSession?.session_id;
+  const scopedGroups = scopedSessions && sessionOperations(scopedSessions, sort);
+  const selectedMember = scopedSessions?.find(item => item.session_id === selected);
+  const selectedRoot = selectedMember?.parent_session_id ?? selectedMember?.session_id ??
+    (selected ? lastRootId : undefined);
+  const recentAttempts = validAttempts(lastSession?.attempts) ? lastSession.attempts : [];
+  const isActive = (item: Session) => {
+    const attempt = recentAttempts.find(value => value.session_id === item.session_id && value.updated_ms >= item.updated_ms);
+    if (attempt) return attempt.status === "open" || attempt.status === "finalizing" || attempt.transfer_status === "uploading";
+    return item.status === "open" || item.status === "finalizing" || item.sources.some(source => source.bundle?.status === "uploading");
+  };
+  // A just-finished or explicitly deep-linked operation can remain selected.
+  // Closed unrelated operations belong in the catalogue, never the active list.
+  const operationGroups = mode === "legacy" ? scopedGroups : scopedGroups?.filter(group =>
+    group.members.some(isActive) || group.root.session_id === selectedRoot);
+  const visibleSessions = operationGroups?.flatMap(group => group.members);
+  const operations = operationGroups?.map(group => group.root);
+
+  const knownAttempt = operations?.some(item => item.session_id === lastRootId) && validAttempts(lastSession?.attempts) &&
+    lastSession.attempts.find(attempt => attempt.session_id === selected);
+  const selectedSession = visibleSessions?.find(item => item.session_id === selected);
+  const selectedId = selectedSession?.session_id ?? (knownAttempt ? selected : operations?.[0]?.session_id);
+  const operationId = selectedSession?.parent_session_id ?? selectedSession?.session_id ?? (knownAttempt ? lastRootId : selectedId);
   const current = detail?.request === request && detail.id === selectedId ? detail : undefined;
   const session = current?.value;
+  useEffect(() => {
+    if (mode === "active" || !session || session.scan_profile !== "quest_comprehensive" || (selected && autoPickOperation !== session.session_id)) return;
+    const latest = validAttempts(session.attempts) ? latestCaptureAttempt(session.attempts) : undefined;
+    setSelected(latest?.session_id ?? session.session_id);
+    setAutoPickOperation("");
+  }, [session, selected, autoPickOperation, mode]);
   const busy = action?.request === request && action.busy;
   const blocked = session?.status === "finalizing" && session.sources.some(source => source.error === "map_revision_conflict");
+  const location = workspaceRoom ?? {building, level, room};
+  const canCreate = Boolean(label.trim() && selectedSources.length && (scanProfile === "standard" ||
+    (location.building && location.level && location.room && selectedSources.includes("quest"))));
+  const canFinish = Boolean(session?.sources.every(source => source.status === "ready" &&
+    (session.scan_profile !== "quest_comprehensive" || source.source !== "quest" || source.bundle?.status === "committed")));
   useEffect(() => {
     const controller = new AbortController();
     request<{ sessions: Session[] }>(path, read(controller.signal)).then(result => {
@@ -318,28 +506,67 @@ export function SpatialScans({ request, uuid, t, onOpenMap, renderPreview, works
     if (!selectedId) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
+    let running = false;
+    let done = false;
+    let lastUpdated: number | undefined;
+    let delay = 4000;
     async function refresh() {
-      if (!controller.signal.aborted && !operation.current && !document.hidden) {
+      if (controller.signal.aborted || running || done || document.hidden) return;
+      running = true;
+      if (!operation.current) {
         try {
           const result = await request<Session>(sessionPath(selectedId!), read(controller.signal));
           if (!validSession(result) || result.session_id !== selectedId) throw new Error("scan_session");
-          if (!controller.signal.aborted && !operation.current) setDetail(previous => {
-            if (previous?.request === request && previous.id === selectedId && previous.value &&
-                previous.value.updated_ms > result.updated_ms) return previous;
-            return { request, id: selectedId!, value: result };
-          });
-          if (result.status === "finished" || result.status === "cancelled") return;
+          if (!controller.signal.aborted && !operation.current) {
+            setDetail(previous => {
+              if (previous?.request === request && previous.id === selectedId && previous.value &&
+                  previous.value.updated_ms > result.updated_ms) return previous;
+              return { request, id: selectedId!, value: result };
+            });
+            if (mode === "active") {
+              // Keep the selected operation visible when another client completes it.
+              // Reuse attempt summaries already present in the detail response.
+              const attempts = validAttempts(result.attempts) ? result.attempts : [];
+              setSelected(previous => previous || result.session_id);
+              setSessions(previous => {
+                if (previous?.request !== request || !previous.value) return previous;
+                return { request, value: previous.value.map(item => {
+                  if (item.session_id === result.session_id && item.updated_ms <= result.updated_ms) return result;
+                  const attempt = attempts.find(value => value.session_id === item.session_id);
+                  if (attempt && item.updated_ms <= attempt.updated_ms &&
+                      Object.prototype.hasOwnProperty.call(states, attempt.status)) {
+                    return { ...item, status: attempt.status as SessionState, updated_ms: attempt.updated_ms };
+                  }
+                  return item;
+                }) };
+              });
+            }
+          }
+          const transferring = result.sources.some(source => source.bundle?.status === "uploading") ||
+            (validAttempts(result.attempts) && result.attempts.some(attempt => attempt.transfer_status === "uploading"));
+          const otherActiveAttempts = validAttempts(result.attempts) && result.attempts.some(attempt =>
+            attempt.status === "open" || attempt.status === "finalizing");
+          done = (result.status === "finished" || result.status === "cancelled") &&
+            !transferring && !otherActiveAttempts;
+          delay = transferring || lastUpdated !== result.updated_ms ? 3000 : Math.min(delay * 2, 15000);
+          lastUpdated = result.updated_ms;
         } catch {
           if (!controller.signal.aborted) setDetail(previous =>
             previous?.request === request && previous.id === selectedId
               ? { ...previous, failed: true } : { request, id: selectedId!, failed: true });
         }
       }
-      if (!controller.signal.aborted) timer = setTimeout(() => void refresh(), 2500);
+      running = false;
+      if (!controller.signal.aborted && !done && !document.hidden) timer = setTimeout(() => void refresh(), delay);
     }
+    function visible() {
+      clearTimeout(timer);
+      if (!document.hidden) void refresh();
+    }
+    document.addEventListener("visibilitychange", visible);
     void refresh();
-    return () => { controller.abort(); clearTimeout(timer); };
-  }, [request, selectedId, epoch]);
+    return () => { controller.abort(); clearTimeout(timer); document.removeEventListener("visibilitychange", visible); };
+  }, [request, selectedId, epoch, mode]);
   useEffect(() => () => { operation.current?.abort(); operation.current = null; }, [request]);
   const mutate: Mutate = async (execute, id) => {
     if (operation.current) return false;
@@ -367,18 +594,27 @@ export function SpatialScans({ request, uuid, t, onOpenMap, renderPreview, works
     }
   };
   async function create() {
-    if (!label.trim() || !selectedSources.length) return;
+    if (!canCreate) return;
     const id = draftId || uuid();
-    const location = workspaceRoom ?? {building, level, room};
     setDraftId(id);
     if (await mutate(signal => request<Session>(path, post(signal, JSON.stringify({
       session_id: id, label: label.trim(), sources: selectedSources,
       ...(location.building.trim() && { building_id: location.building.trim() }),
       ...(scanKind !== "scene" && { scan_kind: scanKind }),
+      ...(scanProfile !== "standard" && { scan_profile: scanProfile }),
       ...(location.level.trim() && { level_id: location.level.trim() }),
       ...(location.room && { room_id: location.room }),
       ...(selectedSources.includes("usb") && usbContribution === "observation" && { contributions: { usb: "observation" } }),
-    }))), id)) { setLabel(""); setBuilding(""); setLevel(""); setRoom(""); setDefaultEpoch(value => value + 1); setUsbContribution("geometry"); setScanKind("scene"); setSelectedSources([]); setDraftId(""); setConfirm(""); }
+    }))), id)) { setLabel(""); setBuilding(""); setLevel(""); setRoom(""); setDefaultEpoch(value => value + 1); setUsbContribution("geometry"); setScanKind("scene"); setScanProfile("standard"); setSelectedSources([]); setDraftId(""); setConfirm(""); }
+  }
+  function chooseProfile(profile: ScanProfile) {
+    setScanProfile(profile);
+    setDraftId("");
+    if (profile === "quest_comprehensive") {
+      setScanKind("scene");
+      setLabel(previous => previous.trim() ? previous : t("scanComprehensive"));
+      setSelectedSources(previous => [...new Set<SourceId>([...previous, "quest"])]);
+    }
   }
   function sessionAction(command: "finish" | "cancel") {
     if (!session) return;
@@ -386,22 +622,24 @@ export function SpatialScans({ request, uuid, t, onOpenMap, renderPreview, works
     void mutate(signal => request<Session>(sessionPath(session.session_id) + "/" + command, post(signal)), session.session_id);
   }
   const previewSource = session?.session_id === preview?.id ? session?.sources.find(source => source.source === preview?.source) : undefined;
-  return <div className={styles.scanPane}>
-    <p>{t("scanIntro")}</p>
-    {(selectedSources.includes("usb") || session?.sources.some(source => source.source === "usb")) && <UsbCamera request={request} t={t} />}
-    <section className={styles.scanSource}>
+  const form = <section className={styles.scanSource} data-new-scan>
       <h3>{t("scanNew")}</h3>
+      <div className={styles.scanActions}>
+        <button aria-pressed={scanProfile === "quest_comprehensive"} disabled={busy} onClick={() => chooseProfile("quest_comprehensive")}>{t("scanComprehensive")}</button>
+        <button aria-pressed={scanProfile === "standard"} disabled={busy} onClick={() => chooseProfile("standard")}>{t("scanStandard")}</button>
+      </div>
+      {scanProfile === "quest_comprehensive" && <p>{t("scanComprehensiveDescription")}</p>}
       <label>{t("scanLabel")} <input value={label} maxLength={128} disabled={busy}
         onChange={event => { setLabel(event.target.value); setDraftId(""); }} /></label>
       {workspaceRoom ? <p>{t("objectRoom")} · {locationName(workspaceRoom.building, workspaceRoom.level, workspaceRoom.room) || t("locationSelect")}</p> : <LocationFields key={defaultEpoch} autoDefault={!draftId} t={t} disabled={busy} value={{building, level, room}} onChange={value => {
         setBuilding(value.building); setLevel(value.level); setRoom(value.room); setDraftId("");
       }}/>}
-      <label>{t("scanKind")} <select value={scanKind} disabled={busy} onChange={event => {
+      <label>{t("scanKind")} <select value={scanKind} disabled={busy || scanProfile === "quest_comprehensive"} onChange={event => {
         setScanKind(event.target.value === "object" ? "object" : event.target.value === "observation" ? "observation" : "scene"); setDraftId("");
       }}><option value="scene">{t("scanKindScene")}</option><option value="object">{t("scanKindObject")}</option><option value="observation">{t("scanKindObservation")}</option></select></label>
       <fieldset className={styles.scanChoices}><legend>{t("scanSources")}</legend>
         {sourceIds.map(source => <label key={source}>
-          <input type="checkbox" checked={selectedSources.includes(source)} disabled={busy} onChange={event => {
+          <input type="checkbox" checked={selectedSources.includes(source)} disabled={busy || (scanProfile === "quest_comprehensive" && source === "quest")} onChange={event => {
             setDraftId("");
             setSelectedSources(previous => event.target.checked ? [...previous, source] : previous.filter(item => item !== source));
           }} />{t(sourceLabels[source])}
@@ -411,41 +649,57 @@ export function SpatialScans({ request, uuid, t, onOpenMap, renderPreview, works
         setUsbContribution(event.target.value === "observation" ? "observation" : "geometry"); setDraftId("");
       }}><option value="geometry">{t("scanGeometry")}</option><option value="observation">{t("scanObservation")}</option></select></label>}
       <p>{t("scanRobots")}</p>
-      <button disabled={busy || !label.trim() || !selectedSources.length} onClick={() => void create()}>{t("scanCreate")}</button>
-    </section>
+      {scanProfile === "quest_comprehensive" && (!location.building || !location.level || !location.room) && <p>{t("scanComprehensiveRoomRequired")}</p>}
+      <button disabled={busy || !canCreate} onClick={() => void create()}>{t("scanCreate")}</button>
+    </section>;
+  const activePane = <>
     <div className={styles.scanActions}>
-      <h3>{t("scanExisting")}</h3>
+      <h3>{t(mode === "active" ? "scanActiveOperations" : "scanExisting")}</h3>
       {roomScoped && <label><input type="checkbox" checked={roomOnly} disabled={busy} onChange={event => setRoomOnly(event.target.checked)}/>{t("mapRoomOnly")}</label>}
       <button disabled={busy} onClick={() => setEpoch(value => value + 1)}>{t("scanRefresh")}</button>
+      {mode === "active" && onOpenMeasurements && <button type="button" onClick={() => onOpenMeasurements(selectedId)}>{t("workspaceSources")}</button>}
+      {mode === "active" && onOpenHistory && <button type="button" onClick={() => onOpenHistory(operationId ?? selectedId)}>{t("workspaceReconstructions")}</button>}
     </div>
     {action?.request === request && action.error && <p role="alert">{t(action.error)}</p>}
     {busy && <p role="status">{t("scanBusy")}</p>}
     {list?.failed && <p role="alert">{t("scanReadError")}</p>}
     {!list && <p role="status">{t("loading")}</p>}
-    {visibleSessions?.length === 0 && <p>{t("scanEmpty")}</p>}
-    {selectedId && <label>{t("scanSelect")} <select disabled={busy} value={selectedId} onChange={event => {
-      setSelected(event.target.value); setConfirm("");
+    {visibleSessions?.length === 0 && <p>{t(mode === "active" ? "scanActiveEmpty" : "scanEmpty")}</p>}
+    {selectedId && <CatalogueSortField t={t} value={sort} onChange={setSort}/>}
+    {selectedId && <label>{t("scanSelect")} <select aria-label={t("scanSelect")} disabled={busy} value={operationId ?? selectedId} onChange={event => {
+      setSelected(event.target.value); setAutoPickOperation(mode === "legacy" ? event.target.value : ""); setConfirm("");
     }}>
-      {visibleSessions?.map(item => <option key={item.session_id} value={item.session_id}>{item.label} · {t(states[item.status])}</option>)}
+      {operationGroups?.map(({root, latest}) => <option key={root.session_id} value={root.session_id}>{root.label} · {dateLabel(latest.created_ms,t)} · {sessionSources(latest,t)}</option>)}
     </select></label>}
     {selectedId && !current && <p role="status">{t("loading")}</p>}
     {current?.failed && <p role="alert">{t("scanReadError")}</p>}
+    {lastRootId === operationId && lastSession?.scan_profile === "quest_comprehensive" && validAttempts(lastSession.attempts) &&
+      <OperationCoverage attempts={lastSession.attempts} sessionId={selectedId ?? lastSession.session_id} request={request} t={t} renderPreview={renderPreview} view={mode === "active" ? "progress" : "all"}
+        onOpenResults={mode === "active" && onOpenHistory ? () => onOpenHistory(operationId) : undefined}
+        onSelect={id => { setSelected(id); setAutoPickOperation(""); setConfirm(""); if (!visibleSessions?.some(item => item.session_id === id)) setEpoch(value => value + 1); }} />}
     {session && <section className={styles.scanPane} data-scan-session={session.status}>
-      <div className={styles.scanActions}><h3>{session.label}</h3><span>{t(states[session.status])}</span></div>
+      <div className={styles.scanActions}><h3>{session.label}</h3><span>{t(states[session.status])}</span>
+        {mode === "active" && session.parent_session_id && <button type="button" onClick={() => {
+          setSelected(session.parent_session_id!); setAutoPickOperation(""); setConfirm("");
+        }}>{t("scanActiveOperationRoot")}</button>}
+      </div>
+      <p>{t("catalogueCreated")}: {dateLabel(session.created_ms,t)} · {t("catalogueLastUpdate")}: {dateLabel(session.updated_ms,t)}</p>
+      {session.scan_profile === "quest_comprehensive" && <strong>{t("scanComprehensive")}</strong>}
       {(session.building_id || session.level_id || session.room_id) && <div className={styles.mapDetails}>{locationName(session.building_id, session.level_id, session.room_id)}</div>}
       <div className={styles.scanWorkspace}><div className={styles.scanPane}>
       {session.sources.map(source => <SourceEditor key={session.session_id + source.source} session={session}
-        source={source} request={request} mutate={mutate} busy={Boolean(busy)} onOpenMap={onOpenMap} onPreview={source => setPreview({ id: session.session_id, source })} t={t} />)}
+        source={source} request={request} mutate={mutate} busy={Boolean(busy)} onOpenMap={onOpenMap} onPreview={source => setPreview({ id: session.session_id, source })} renderPreview={renderPreview} t={t} detailMode={mode}
+        onSelectAttempt={id => { setSelected(id); setAutoPickOperation(""); setConfirm(""); if (!visibleSessions?.some(item => item.session_id === id)) setEpoch(value => value + 1); }} />)}
       </div>
       {previewSource?.map && previewSource.status === "ready" && renderPreview &&
         <section className={styles.scanPreviewPanel}><h3>{t("scanPreview")} · {t(sourceLabels[previewSource.source])}</h3>
           {renderPreview(sessionPath(session.session_id) + "/preview?source=" + previewSource.source, previewSource.map, previewSource.progress?.pose && { ...previewSource.progress.pose, frame_id: previewSource.progress.frame_id })}
         </section>}
       </div>
-      {session.status === "open" && !session.sources.every(source => source.status === "ready") && <p>{t("scanNeedSources")}</p>}
+      {session.status === "open" && !canFinish && <p>{t(session.scan_profile === "quest_comprehensive" ? "scanBundleNeedSources" : "scanNeedSources")}</p>}
       {blocked && <p role="alert">{t("scanPublicationConflict")}</p>}
       {(session.status === "open" || blocked) && <div className={styles.scanActions}>
-        {session.status === "open" && <button disabled={busy || !session.sources.every(source => source.status === "ready")} onClick={() => sessionAction("finish")}>{t("scanFinish")}</button>}
+        {session.status === "open" && <button disabled={busy || !canFinish} onClick={() => sessionAction("finish")}>{t("scanFinish")}</button>}
         {confirm === session.session_id ? <>
           <button disabled={busy} onClick={() => sessionAction("cancel")}>{t("scanConfirmCancel")}</button>
           <button disabled={busy} onClick={() => setConfirm("")}>{t("scanKeep")}</button>
@@ -453,5 +707,10 @@ export function SpatialScans({ request, uuid, t, onOpenMap, renderPreview, works
       </div>}
       {session.status === "finalizing" && !blocked && <button disabled={busy} onClick={() => sessionAction("finish")}>{t("scanResumeFinish")}</button>}
     </section>}
+  </>;
+  return <div className={styles.scanPane} data-scan-workspace={mode}>
+    <p>{t("scanIntro")}</p>
+    {(selectedSources.includes("usb") || session?.sources.some(source => source.source === "usb")) && <UsbCamera request={request} t={t} />}
+    {mode === "active" ? <>{activePane}{form}</> : <>{form}{activePane}</>}
   </div>;
 }

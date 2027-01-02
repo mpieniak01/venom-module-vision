@@ -22,6 +22,9 @@ const words = {
   unavailable: ["Brak wspólnej siatki ze skalą i zajętością. Zweryfikuj źródła i rejestrację w modelu pokoju.", "No shared metric occupancy grid. Verify sources and registration in the room model.", "Kein gemeinsames metrisches Belegungsraster. Quellen und Registrierung im Raummodell prüfen."],
   unsupported: ["Siatka przekracza obsługiwane parametry planera offline.", "The grid exceeds the offline planner limits.", "Das Raster überschreitet die Grenzen des Offline-Planers."],
   pose: ["A oznacza hipotetyczny start. Bieżące położenie robotów i ruch pozostają niepotwierdzone.", "A is a hypothetical start. Current robot poses and motion remain unverified.", "A ist ein hypothetischer Start. Roboterpositionen und Fahrt sind unbestätigt."],
+  fixedPose: ["Domyślny start G · Rider-Pi i Loona · wybierz start A i cel B.", "Default start G · Rider-Pi and Loona · select start A and goal B.", "Standardstart G · Rider-Pi und Loona · Start A und Ziel B wählen."],
+  estimatedFree: ["Przejezdne wg modelu", "Traversable according to model", "Laut Modell befahrbar"],
+  restoreStart: ["Przywróć start G", "Restore start G", "Start G wiederherstellen"],
   profile: ["Profil przykładowy · promień z marginesem", "Example profile · radius with margin", "Beispielprofil · Radius mit Sicherheitsabstand"],
   choose: ["Wskaż A oraz B na wspólnej mapie", "Choose A and B on the shared map", "A und B im gemeinsamen Modell wählen"],
   unsafe: ["Nieznane, sprzeczne oraz zajęte pola blokują trasę.", "Unknown, conflicting and occupied cells block the route.", "Unbekannte, widersprüchliche und belegte Felder blockieren die Route."],
@@ -93,12 +96,13 @@ export function NavigationWorkspace({ context, occupancy, room, ...props }: Read
   const w = local(props.lang);
   const matchesRoom = context?.room.building_id === room.building &&
     context?.room.level_id === room.level && context?.room.room_id === room.room;
+  const estimated = context?.readiness.basis === "room_model_estimate" && occupancy?.status === "estimated";
   const matchingOccupancy = matchesRoom && context && occupancy &&
-    context.context_revision === occupancy.context_revision && sameSpace(context.shared_space_ref, occupancy.shared_space_ref);
+    context.context_revision === occupancy.context_revision && (estimated || sameSpace(context.shared_space_ref, occupancy.shared_space_ref));
   const usable = context?.shared_space_status !== "pending" && occupancy &&
-    ["qualified", "partial", "conflict"].includes(occupancy.status);
+    (estimated || ["qualified", "partial", "conflict"].includes(occupancy.status));
   const rawGrid = matchingOccupancy && usable ? occupancy.grid : null;
-  const grid = useMemo(() => rawGrid ? roomGrid(rawGrid) : null, [rawGrid]);
+  const grid = useMemo(() => rawGrid ? roomGrid(rawGrid, estimated ? 128 : 64) : null, [rawGrid, estimated]);
   // Hold a draft across a short refresh of an identical context. A different
   // room or revision never displays that draft or its previous trajectory.
   const [cached, setCached] = useState<{ grid: RoomGrid; context: RoomContext; sources: RoomOccupancy["sources"] }>();
@@ -116,7 +120,7 @@ export function NavigationWorkspace({ context, occupancy, room, ...props }: Read
   return <section className={styles.workspace} aria-label={w("navigation")}>
     <div className={styles.notice}>
       <strong>{props.t("missionOffline")}</strong>
-      <p>{w("pose")}</p>
+      <p>{w(estimated ? "fixedPose" : "pose")}</p>
     </div>
     {current && sameRoom && <div hidden={!grid}>
       <RoomPlanner key={JSON.stringify([current.context.context_revision, current.grid.origin, current.grid.cell, current.grid.display])}
@@ -126,6 +130,17 @@ export function NavigationWorkspace({ context, occupancy, room, ...props }: Read
       <p>{w(explanation)}</p>{context?.readiness.reasons?.map(reason => <p key={reason}><small title={reason}>{spatialReason(props.lang, reason)}</small></p>)}
     </div>}
   </section>;
+}
+
+function initialDraft(grid: RoomGrid, context: RoomContext): Draft {
+  const pose = context.robots?.find(robot => robot.pose_status === "fixed_start")?.pose;
+  if (!pose) return initial;
+  const [x, y] = pose.position_xy_m;
+  const [endX, endY] = pose.heading_point_xy_m;
+  const a = {x: Math.floor((x - grid.origin[0]) / grid.cell), y: Math.floor((y - grid.origin[1]) / grid.cell)};
+  if (!gridPoint(grid, a)) return initial;
+  const heading = (Math.round(Math.atan2(endY - y, endX - x) / (Math.PI / 4)) + 8) % 8;
+  return {a, heading};
 }
 
 function validPlan(plan: Plan, robot: Robot, grid: RoomGrid, draft: Draft) {
@@ -151,8 +166,9 @@ function validMotion(motion: Motion, robot: Robot) {
 function RoomPlanner({ grid, context, sources, valid, request, t, lang }: Readonly<Omit<Props, "room"> & { grid: RoomGrid; context: RoomContext; sources: RoomOccupancy["sources"]; valid: boolean }>) {
   const w = local(lang);
   const number = new Intl.NumberFormat(lang, { maximumFractionDigits: 3 });
-  const [draft, setDraft] = useState<Draft>(initial);
-  const [tool, setTool] = useState<"a" | "b" | "obstacle" | "view">("a");
+  const defaultDraft = initialDraft(grid, context);
+  const [draft, setDraft] = useState<Draft>(defaultDraft);
+  const [tool, setTool] = useState<"a" | "b" | "obstacle" | "view">(defaultDraft.a ? "b" : "a");
   const [robotChoice, setRobotChoice] = useState<Robot | "both">("both");
   const [catalog, setCatalog] = useState<ObjectRecord[]>([]);
   const [catalogCursor, setCatalogCursor] = useState<string | null>(null);
@@ -297,7 +313,7 @@ function RoomPlanner({ grid, context, sources, valid, request, t, lang }: Readon
   return <>
     <div className={styles.layout}>
       <div className={styles.surface}>
-        <p>{w("roomRevision")} {space?.space_id} · {space?.revision}</p>
+        {space && <p>{w("roomRevision")} {space.space_id} · {space.revision}</p>}
         <p>{w("scale")} {number.format(grid.cell)} m / {t("missionCell")} · {grid.width} × {grid.height} · X → · Y ↑</p>
         <GridPicker w={grid.width} h={grid.height} choose={choose} label={w("choose")} formatCursor={(x, y) => coordinates({ x, y: grid.height - y - 1 })}>
           <path fill={terrainColors["."]} d={mask(displayRows, /\.+/g)}/>
@@ -346,7 +362,7 @@ function RoomPlanner({ grid, context, sources, valid, request, t, lang }: Readon
           <input type="range" min="0" max={traceLength - 1} value={traceStep} onChange={event => setTraceStep(Number(event.target.value))}/>
         </label>}
         <div className={styles.legend}>
-          {([".", "#", "?", "!"] as const).map(tile => <span key={tile}><i className={styles.swatch} style={{ backgroundColor: terrainColors[tile] }}/>{tile === "." ? t("missionFree") : tile === "#" ? t("missionWall") : tile === "?" ? t("missionUnknown") : w("conflict")}</span>)}
+          {([".", "#", "?", "!"] as const).map(tile => <span key={tile}><i className={styles.swatch} style={{ backgroundColor: terrainColors[tile] }}/>{tile === "." ? (context.readiness.basis === "room_model_estimate" ? w("estimatedFree") : t("missionFree")) : tile === "#" ? t("missionWall") : tile === "?" ? t("missionUnknown") : w("conflict")}</span>)}
         </div>
         <small>{w("unsafe")}</small>
         {overlay && <small>{w("centresHint")}</small>}
@@ -406,7 +422,7 @@ function RoomPlanner({ grid, context, sources, valid, request, t, lang }: Readon
         <button type="button" disabled={!canPlan || pending || !!draft.obstacle} onClick={() => void compare()}>
           {draft.search ? w("evaluate") : robotChoice === "both" ? w("compare") : w("plan")}</button>
         <button type="button" disabled={!canPlan || pending} onClick={() => void compare(true)}>{w("simulate")}</button>
-        <button type="button" onClick={() => { change({ ...initial, search: draft.search && { ...draft.search, views: [] } }); setTool("a"); }}>{w("reset")}</button>
+        <button type="button" onClick={() => { change({ ...defaultDraft, search: draft.search && { ...draft.search, views: [] } }); setTool(defaultDraft.a ? (draft.search ? "view" : "b") : "a"); }}>{w(defaultDraft.a ? "restoreStart" : "reset")}</button>
         <div className={styles.row}>
           <button type="button" disabled={!canPlan || pending} onClick={save}>{w("download")}</button>
           <label className={styles.file}>{t("missionFile")}<input type="file" accept=".json,application/json" onChange={event => {

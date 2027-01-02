@@ -11,6 +11,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
 
+from .mission_route import MAX_GRID_SIDE
 from .object_contracts import ObjectId
 from .object_observations import Box, FrameRef
 from .sources import Contract, Id, Millis
@@ -47,8 +48,8 @@ class SearchView(Contract):
     """Expected visibility from a feasible pose, not verified coverage."""
 
     id: Id
-    x: int = Field(ge=0, le=63)
-    y: int = Field(ge=0, le=63)
+    x: int = Field(ge=0, le=MAX_GRID_SIDE - 1)
+    y: int = Field(ge=0, le=MAX_GRID_SIDE - 1)
     heading: int = Field(ge=0, le=7)
     regions: Regions = Field(min_length=1)
 

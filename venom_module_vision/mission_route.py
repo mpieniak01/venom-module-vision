@@ -12,14 +12,13 @@ from math import isfinite, sqrt
 import cv2
 import numpy as np
 
-
 type Cell = tuple[int, int]
 type State = tuple[int, int, int]
 type Cost = tuple[float, float, int, float]
 
 _DIRECTIONS = ((1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1))
 _DIAGONAL = sqrt(2)
-_MAX_SIDE = 64
+MAX_GRID_SIDE = 128
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,10 +55,10 @@ def _valid_profile(profile: MotionProfile) -> bool:
 
 
 def _valid_map(grid: list[str], start: Cell, goal: Cell) -> bool:
-    if not isinstance(grid, list) or not 1 <= len(grid) <= _MAX_SIDE:
+    if not isinstance(grid, list) or not 1 <= len(grid) <= MAX_GRID_SIDE:
         return False
     for row in grid:
-        if not isinstance(row, str) or not 1 <= len(row) <= _MAX_SIDE:
+        if not isinstance(row, str) or not 1 <= len(row) <= MAX_GRID_SIDE:
             return False
         if len(row) != len(grid[0]) or set(row) - {".", "#", "?"}:
             return False

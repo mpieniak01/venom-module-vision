@@ -19,14 +19,14 @@ export type RoomGrid = {
 };
 
 // A mixed, missing or conflicting block never becomes traversable after resampling.
-export function roomGrid(grid: OccupancyGrid): RoomGrid | null {
+export function roomGrid(grid: OccupancyGrid, maxSide = 64): RoomGrid | null {
   const { width, height, cell_m, origin_xy_m, cells } = grid;
   if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 ||
     width > 256 || height > 256 || cells.length !== width * height ||
     !Number.isFinite(cell_m) || cell_m <= 0 ||
     origin_xy_m.length !== 2 || !origin_xy_m.every(Number.isFinite) ||
     cells.some(cell => ![-1, 0, 1, 2].includes(cell))) return null;
-  const factor = Math.ceil(Math.max(width, height) / 64);
+  const factor = Math.ceil(Math.max(width, height) / maxSide);
   const cell = cell_m * factor;
   if (cell < 0.01 || cell > 2) return null;
   const cols = Math.ceil(width / factor);

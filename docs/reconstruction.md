@@ -125,3 +125,78 @@ The export works without importing the catalogue module. It produces a
 document suitable for the M01 spatial map interchange.
 Import into a catalogue remains an explicit operator action. The export
 status is pending and requires field qualification before activation.
+
+## Comprehensive Quest capture replay (archive v2)
+
+The comprehensive scan stores immutable captures with a v2 manifest, a scene
+document and, when available, trajectory, observations, calibration records,
+original RGB JPEG files and little-endian float32 depth in metres. The offline
+replay consumes a committed archive through the ScanStore and verifies each
+referenced sensor artifact against its size and SHA-256. An observation can
+contribute geometry in four modes:
+
+- Native axial sensor depth with explicit intrinsics and native depth geometry
+  permits one diagnostic surface in the depth optical frame.
+- Native-tracked depth permits multiple axial-depth observations to be fused
+  in the exact capture Scene tracking frame and epoch when the native SDK
+  view projection, calibrated geometry and associated pose pass verification.
+  The SDK sample association does not establish exposure-time synchronization;
+  independent PCA RGB geometry may contribute color for a static scene, and
+  the resulting geometry and color remain pending.
+- Independently synchronous RGB and depth records with a bound optical
+  transform permit one colored surface in the RGB optical frame.
+- Synchronous RGB, depth and RGB optical pose in one exact capture tracking
+  frame and epoch permit multiple such surfaces to be fused. Duplicate sensor
+  samples, epoch or frame transitions and capacity violations are excluded.
+
+The strongest supported mode is selected, and the result records which
+observations contributed to it. Missing measurements remain unavailable.
+Voxel centroids preserve measured surfaces; triangles connect only neighboring
+valid depth samples and are rejected at depth discontinuities. RGB vertex
+colors come from visible projected pixels checked using all native depth
+samples, not interpolated images or estimated textures. Unknown colors are
+gray in the visual export, flagged explicitly in PLY. The GLB is a mesh or
+point cloud with vertex colors; no watertight surface completion, UV atlas or
+dynamic-scene segmentation is implied.
+
+The operator-only API is rooted at
+`/api/vision/v1/reconstruction/captures/{capture_id}`.
+
+| Method and suffix | Result |
+| --- | --- |
+| GET | Latest replay result or `not_built` |
+| POST `/build` | Immutable replay result constructed from validated archive bytes |
+| GET `/results/{result_id}/preview` | Pending map document and its canonical digest |
+| GET `/results/{result_id}/artifacts/{kind}` | Verified artifact, one of `map`, `ply`, `glb`, `report` |
+| POST `/results/{result_id}/registration/preview` | Diagnostic metric SE(3) registration against an exact catalogued target |
+
+Build settings include `voxel_m` (0.01–0.5 m, default 0.05), `stride_px`
+(2–32, default 4 for capture builds and 8 for group builds), `max_frames`
+(1–512, default 64 for capture builds and 512 for group builds),
+`max_vertices` (1–100000, default 100000) and increasing `min_depth_m` / `max_depth_m`
+(default 0.2 / 6). Replay is local and bounded, with a single active build,
+256 MiB sensor-read budget and 256 MiB derived-result store. A result includes
+the exact archive manifest digest, canonical manifest digest, algorithm
+version, settings, accepted and rejected observations, artifact digests and
+qualification reasons. Build and export require no robot motion. Replay
+results are separate from the existing room-mapping catalogue.
+
+Registration preview accepts `version: 1`, source and target basis objects
+(exact map ID, revision, digest, frame ID, unit and metric-verification flag),
+at least four noncoplanar fit controls, at least four independent noncoplanar
+check controls, and maximum fit and check errors in metres. Each control
+has a point ID, source XYZ, target XYZ and measurement SHA-256. A rigid
+rotation and translation are fitted only to the fit subset; reflection,
+degenerate volume and excessive fit or check residuals are invalid. Pending
+source geometry remains pending even with perfect fit residuals. The
+endpoint does not persist a shared room transform.
+
+Current Quest native Environment Depth output does not provide verified
+exposure time synchronized to the Camera2 RGB or the offered tracked pose.
+Native-tracked fusion and independent PCA RGB projection are diagnostic
+approaches that retain this limitation in the report. The timing and optical
+geometry must be independently validated before qualifying the result. For
+shared-space integration, use independent checks of scale and 3D control points in the
+registered room frame, along with a verified static scene and camera pose.
+Only qualified geometry may feed occupied/free observations or robot
+navigation. Existing room and calibration revisions remain immutable.

@@ -3,10 +3,12 @@
 from collections import defaultdict
 from dataclasses import dataclass
 from hashlib import sha256
+from pathlib import Path
 
 from .locations import Locations
 from .map_catalog import CatalogError, MapCatalog, MapRecord
 from .room_map_bindings import BindingSnapshot, RoomMapBinding, RoomRef
+from .room_reference_layout import read_reference_layout
 from .shared_space import RegistrationEnvelope, SpaceEnvelope, SpaceMember
 from .spatial_map import GridLayer, MeshLayer, PolygonLayer, canonical_json
 
@@ -288,6 +290,7 @@ def build_room_context(
     profiles: list[dict],
     room: RoomRef,
     semantic_objects: dict | None = None,
+    reference_layout_path: Path | None = None,
 ) -> RoomContext:
     if not room.exists(directory):
         raise RoomContextError("unknown_room")
@@ -376,6 +379,33 @@ def build_room_context(
             "reasons": reasons,
         },
     }
+    if reference_layout_path is not None:
+        layout = read_reference_layout(
+            reference_layout_path,
+            room,
+            payload["source_refs"],
+            payload["camera_profiles"],
+        )
+        if layout is not None:
+            payload["reference_layout"] = layout
+            model = layout.get("robot_model")
+            if model and model.get("planning_grid") and not occupancy:
+                # The exact saved room revision is sufficient for offline planning.
+                # Keep the qualified-space catalogue available independently.
+                payload["shared_space_status"] = "estimated"
+                start = model["fixed_start"]
+                payload["robots"] = [
+                    {"source_id": robot, "pose": start, "pose_status": "fixed_start"}
+                    for robot in ("rider", "loona")
+                ]
+                payload["readiness"] = {
+                    "shared_geometry": True,
+                    "occupancy": True,
+                    "robot_navigation": False,
+                    "offline_planning": True,
+                    "basis": "room_model_estimate",
+                    "reasons": [],
+                }
     payload["context_revision"] = sha256(
         canonical_json({"occupancy_version": 2, "context": payload})
     ).hexdigest()

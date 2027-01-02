@@ -81,7 +81,7 @@ module.exports = async function testWorldContext(page, base, maps) {
     assert.equal(await panel.locator("[data-world-object]").count(), 0);
     assert.deepEqual(requests, ["GET", "GET", "GET"]);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "mobile world context overflow");
-    assert.equal(new URL(page.url()).searchParams.get("section"), "sources");
+    assert.equal(new URL(page.url()).searchParams.get("section"), "settings");
     assert.equal(new URL(page.url()).searchParams.get("sourceTab"), "world");
     if (replay) {
       mode = "replay";
@@ -91,6 +91,7 @@ module.exports = async function testWorldContext(page, base, maps) {
       assert.equal(await panel.locator("[data-world-object]").count(), replay.objects.length);
       console.log("M11 private API replay OK: stored evidence accepted without device access");
     }
+    await page.getByRole("button", { name: "Dane pomiarowe", exact: true }).first().click();
     await page.getByRole("button", { name: "Katalog rewizji", exact: true }).click();
   } finally {
     unblockRefresh?.();

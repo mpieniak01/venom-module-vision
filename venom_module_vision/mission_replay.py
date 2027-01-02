@@ -7,7 +7,7 @@ from pydantic import Field, model_validator
 
 from .mission import Index, Mission, Robot, Row, Start, _locate
 from .mission_pose import MAX_AGE_MS, TagId, View
-from .mission_route import Route, plan_route
+from .mission_route import MAX_GRID_SIDE, Route, plan_route
 from .sources import Contract, Id, Millis
 
 
@@ -22,7 +22,7 @@ class Reachable(Contract):
     # Latest lower exposure bound per observed cell. An earlier visit
     # to the same cell always permits at least as much travel.
     history: list[tuple[Index, Index, float]] = Field(
-        default_factory=list, max_length=64 * 64
+        default_factory=list, max_length=MAX_GRID_SIDE * MAX_GRID_SIDE
     )
 
 
@@ -82,7 +82,7 @@ class Observation(Contract):
     observed: Start | None = None
     stopped: bool
     local: Literal["clear", "stop", "manual", "disconnected", "unknown"]
-    grid: list[Row] | None = Field(default=None, min_length=1, max_length=64)
+    grid: list[Row] | None = Field(default=None, min_length=1, max_length=MAX_GRID_SIDE)
 
 
 class ReplayRequest(Contract):

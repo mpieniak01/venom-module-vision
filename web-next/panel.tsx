@@ -1428,7 +1428,7 @@ export default function VisionPanel(props: Readonly<PanelProps>) {
     if (tab === "maps") lastMapHref.current = window.location.href;
     const url = new URL(next === "maps" && lastMapHref.current ? lastMapHref.current : window.location.href);
     if (next !== "maps" || !lastMapHref.current) {
-      for (const param of ["map", "revision", "object", "source", "device", "section", "sourceTab", "building", "level", "room", "model"]) url.searchParams.delete(param);
+      for (const param of ["map", "revision", "object", "source", "device", "section", "sourceTab", "building", "level", "room", "model", "scan"]) url.searchParams.delete(param);
       url.searchParams.set("view", next);
     }
     if (url.href !== window.location.href) window.history.pushState(null, "", url);

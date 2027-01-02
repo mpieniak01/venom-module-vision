@@ -184,6 +184,13 @@ def build_room_occupancy(context: RoomContext) -> dict:
         "sources": [],
         "reason": None,
     }
+    if payload["readiness"].get("basis") == "room_model_estimate":
+        model = payload["reference_layout"]["robot_model"]
+        response["grid"] = model["planning_grid"]
+        response["sources"] = [
+            {"reference": model[key], "status": "included"} for key in ("target", "h40")
+        ] + [{"reference": model["group_model"]["map_ref"], "status": "included"}]
+        return response
     evidence = []
     for source in context.sources:
         layers = _evidence(context, source)

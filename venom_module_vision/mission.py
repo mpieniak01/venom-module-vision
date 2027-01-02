@@ -8,7 +8,7 @@ import numpy as np
 from pydantic import Field, model_validator
 
 from .mission_pose import PoseRequest, Robot, estimate_pose
-from .mission_route import MotionProfile, Route, plan_route
+from .mission_route import MAX_GRID_SIDE, MotionProfile, Route, plan_route
 from .mission_search import (
     SearchRequest,
     SearchResult,
@@ -17,9 +17,9 @@ from .mission_search import (
 )
 from .sources import Contract, Id
 
-Index = Annotated[int, Field(ge=0, le=63)]
+Index = Annotated[int, Field(ge=0, le=MAX_GRID_SIDE - 1)]
 Heading = Annotated[int, Field(ge=0, le=7)]
-Row = Annotated[str, Field(pattern=r"^[.#?]{1,64}$")]
+Row = Annotated[str, Field(pattern=rf"^[.#?]{{1,{MAX_GRID_SIDE}}}$")]
 
 
 class Cell(Contract):
@@ -50,7 +50,7 @@ class Mission(Contract):
     robot: Robot
     profile: Footprint
     cell_m: float = Field(ge=0.01, le=2)
-    grid: list[Row] = Field(min_length=1, max_length=64)
+    grid: list[Row] = Field(min_length=1, max_length=MAX_GRID_SIDE)
     start: Start | None = None
     pose: PoseRequest | None = None
     goal: Goal | None = None
@@ -185,7 +185,7 @@ class Dispatch(Contract):
 
     patch_id: Id
     revision: Id
-    grid: list[Row] = Field(min_length=1, max_length=64)
+    grid: list[Row] = Field(min_length=1, max_length=MAX_GRID_SIDE)
     cell_m: float = Field(ge=0.01, le=2)
     members: list[FleetMember] = Field(min_length=2, max_length=2)
     goal: Goal

@@ -7,11 +7,11 @@ from typing import Annotated, Literal
 from pydantic import Field, model_validator
 
 from .mission import Mission, Robot
-from .mission_route import MotionProfile, Route, _clearance, plan_route
+from .mission_route import MAX_GRID_SIDE, MotionProfile, Route, _clearance, plan_route
 from .sources import Contract, Id
 
 # Unknown cells can occur in predictions. A reference requires complete labels.
-LabelRow = Annotated[str, Field(pattern=r"^[.#]{1,64}$")]
+LabelRow = Annotated[str, Field(pattern=rf"^[.#]{{1,{MAX_GRID_SIDE}}}$")]
 Verdict = Literal["valid_route", "valid_block", "false_admission", "false_block"]
 
 
@@ -19,7 +19,7 @@ class BenchmarkScene(Contract):
     id: Id
     variant: Id
     mission: Mission
-    reference_grid: list[LabelRow] = Field(min_length=1, max_length=64)
+    reference_grid: list[LabelRow] = Field(min_length=1, max_length=MAX_GRID_SIDE)
 
     @model_validator(mode="after")
     def consistent(self):

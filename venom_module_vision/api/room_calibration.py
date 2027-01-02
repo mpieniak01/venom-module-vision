@@ -15,14 +15,15 @@ from ..room_calibration import (
     Correspondences,
     Measurements,
     RoomCalibrationStore,
+    StationHeadingCorrection,
     StationRequest,
     VerifyRequest,
     VerifyStored,
+    _validate_capture_image,
+    _validate_point_bounds,
     capture_live,
     room_calibration_path,
     template,
-    _validate_capture_image,
-    _validate_point_bounds,
 )
 from ..sources import Contract, Id
 from . import locations, maps
@@ -67,6 +68,9 @@ def _invoke(action):
             "verification_requires_new_capture": 409,
             "station_scene_in_use": 409,
             "station_in_use": 409,
+            "station_heading_clone_required": 409,
+            "station_heading_evidence_changed": 409,
+            "station_heading_conflict": 409,
             "station_calibration_incomplete": 409,
             "calibration_storage_corrupt": 503,
             "calibration_storage_limit": 507,
@@ -230,6 +234,17 @@ async def upsert_station(session_id: Id, request: Request, response: Response):
     _operator(request, response, "room_calibration_station")
     item = await _body(request, StationRequest)
     return await _run(lambda: _store().upsert_station(session_id, item))
+
+
+@router.patch("/sessions/{session_id}/stations/{station_id}/heading-correction")
+async def correct_station_heading(
+    session_id: Id, station_id: Id, request: Request, response: Response
+):
+    _operator(request, response, "room_calibration_station_heading_correction")
+    item = await _body(request, StationHeadingCorrection)
+    return await _run(
+        lambda: _store().correct_station_heading(session_id, station_id, item)
+    )
 
 
 @router.delete("/sessions/{session_id}/stations/{station_id}")

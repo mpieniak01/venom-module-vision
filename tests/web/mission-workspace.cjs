@@ -80,6 +80,9 @@ async function run() {
     assert.equal(occupied.display[0].slice(0, 5), "!.?.#");
     assert.equal(occupied.planner[0].slice(0, 5), "?.?.#");
     assert.equal(occupied.display[32], "?".repeat(33));
+    const fine = await page.evaluate(() => window.roomGrid({ origin_xy_m: [2, -3], cell_m: .05,
+      width: 84, height: 112, cells: Array(84 * 112).fill(0) }, 128));
+    assert.deepEqual([fine.width, fine.height, fine.cell, fine.factor], [84, 112, .05, 1]);
 
     const room = { building: "home", level: "floor", room: "salon" };
     const ref = { space_id: "space", revision: "r1", sha256: "hash" };
@@ -92,7 +95,7 @@ async function run() {
     const render = value => page.evaluate(value => window.render(value), value);
     await render({ room, context: { ...context, shared_space_status: "pending", readiness:{reasons:["shared_space_missing", "qualified_occupancy_missing", "robot_pose_unknown"]} }, occupancy });
     await page.getByText(/^Brak wspólnej siatki/).waitFor();
-    await page.getByText("Źródła nie mają jeszcze wspólnego układu współrzędnych.", {exact:true}).waitFor();
+    await page.getByText("Brak zakwalifikowanego wspólnego układu współrzędnych.", {exact:true}).waitFor();
     assert.equal(await page.getByText("shared_space_missing", {exact:true}).count(), 0);
     assert.equal(await page.getByRole("button", { name: "Porównaj oba roboty" }).count(), 0);
     assert.equal(calls.length, 0);
@@ -186,6 +189,20 @@ async function run() {
     await uploadDraft({ ...drive, b: { x: 4, y: 2 } });
     await importError.waitFor({ state: "hidden" });
     assert.equal(await compare.isDisabled(), false);
+
+    // The saved room estimate supplies a default start and does not require
+    // a separate qualified-space identity to plan from the shared model.
+    const estimatedContext = { ...context, context_revision: "estimated-rev", shared_space_ref: null,
+      shared_space_status: "estimated", readiness: { reasons: [], basis: "room_model_estimate", offline_planning: true },
+      robots: [{source_id:"rider", pose_status:"fixed_start", pose:{point_id:"G", position_xy_m:[2.625,-2.375], heading_point_xy_m:[3,-2.375]}}] };
+    await render({ room, context: estimatedContext, occupancy: { ...occupancy, context_revision:"estimated-rev", shared_space_ref:null, status:"estimated" } });
+    await page.getByText("Domyślny start G · Rider-Pi i Loona · wybierz start A i cel B.").waitFor();
+    await picker.focus(); await picker.press("ArrowRight"); await picker.press("Enter");
+    await compare.click();
+    await page.getByText("Trasa offline", { exact:true }).waitFor();
+    assert.deepEqual(calls.at(-1).body.start, {x:2,y:2,heading:0});
+    await page.getByRole("button", {name:"Przywróć start G"}).click();
+    assert.equal(await compare.isDisabled(), true);
     await page.setViewportSize({ width: 320, height: 720 });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= 320), true);
 

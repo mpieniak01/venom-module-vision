@@ -3,11 +3,10 @@ from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
+from test_mission_search import frame, item
 
 from venom_module_vision.mission import Dispatch, Mission, allocate, preview
 from venom_module_vision.mission_replay import ReplayRequest, replay
-
-from test_mission_search import frame, item
 
 
 def example(name="preview"):
@@ -50,6 +49,24 @@ def test_independent_search_mission_uses_reachable_view_and_stops_on_evidence():
 def test_bad_mission(changes):
     with pytest.raises(ValidationError):
         Mission(**(example() | changes))
+
+
+def test_room_model_mission_preserves_five_centimetre_resolution():
+    data = example()
+    data.update(
+        grid=["." * 84] * 112,
+        cell_m=0.05,
+        start={"x": 55, "y": 75, "heading": 0},
+        goal={"x": 55, "y": 83},
+    )
+    for robot, radius in (("rider-pi", 0.14), ("loona", 0.11)):
+        data.update(
+            robot=robot, profile=dict(data["profile"], radius_m=radius, margin_m=0.03)
+        )
+        route = preview(Mission(**data)).route
+        assert route.cells[0] == (55, 75)
+        assert route.cells[-1] == (55, 83)
+        assert route.distance_m == pytest.approx(0.4)
 
 
 def test_different_reasons_for_no_path():

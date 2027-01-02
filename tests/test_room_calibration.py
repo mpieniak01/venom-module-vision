@@ -32,7 +32,6 @@ from venom_module_vision.room_calibration import (
     template,
 )
 
-
 FLOOR = {
     "precision_cm": 0.2,
     "AB": 100.0,
@@ -368,7 +367,7 @@ def test_operator_raw_stream_without_device_id_retains_session_only_evidence():
 def test_operator_api_flow(tmp_path, monkeypatch):
     store = RoomCalibrationStore(tmp_path)
     monkeypatch.setattr(api, "_store", lambda: store)
-    monkeypatch.setattr(api, "_rooms", lambda: [])
+    monkeypatch.setattr(api, "_rooms", list)
     monkeypatch.setattr(api, "_operator_only", lambda *_: None)
     mutation_actions = []
     monkeypatch.setattr(api, "_allow_mutation", mutation_actions.append)
@@ -997,6 +996,197 @@ def test_station_api_bounds_source_and_legacy_default(tmp_path, monkeypatch):
             CaptureRequest.model_validate_json(json.dumps({**fields, "role": "fit"}))
     assert client.delete(path + "/" + station_id).json()["stations"] == []
     assert client.delete(path + "/" + station_id).status_code == 404
+
+
+def test_heading_correction_preserves_committed_station_evidence(tmp_path, monkeypatch):
+    store = RoomCalibrationStore(tmp_path)
+    begin = Begin(room_id="salon", template_id=TEMPLATE_ID, rectangle_mode=True)
+    sid = store.begin(begin)["id"]
+    scene_info, scene_image = _evidence(1, source="xiaomi")
+    scene = store.add_capture(
+        sid,
+        CaptureRequest(
+            source_id="xiaomi",
+            plane_id="floor",
+            role="fit",
+            xiaomi_view=XiaomiView(orientation_confirmed=True),
+        ),
+        scene_info,
+        scene_image,
+    )["captures"][-1]
+    store.correspond(
+        sid,
+        Correspondences(
+            capture_id=scene["id"],
+            points={k: _pixel(PHYSICAL[k]) for k in "ABCD"},
+        ),
+    )
+    request = StationRequest(
+        source_id="rider",
+        scene_capture_id=scene["id"],
+        position=_pixel((20, 20)),
+        heading=_pixel((40, 20)),
+        cabinet_distance_cm=50,
+    )
+    station_id = store.upsert_station(sid, request)["stations"][0]["id"]
+    robot_info, robot_image = _evidence(2, source="rider")
+    robot = store.add_capture(
+        sid,
+        CaptureRequest(
+            source_id="rider",
+            plane_id="cabinet",
+            role="fit",
+            station_id=station_id,
+        ),
+        robot_info,
+        robot_image,
+    )["captures"][-1]
+    store.correspond(
+        sid,
+        Correspondences(
+            capture_id=robot["id"],
+            points={
+                "CA": (40, 270),
+                "CB": (340, 270),
+                "CC": (340, 30),
+                "CD": (40, 30),
+            },
+        ),
+    )
+    store.measure(
+        sid,
+        Measurements(
+            values={
+                "AB": 100,
+                "AD": 80,
+                "cabinet_width": 100,
+                "cabinet_height": 80,
+            }
+        ),
+    )
+
+    monkeypatch.setattr(api, "_store", lambda: store)
+    monkeypatch.setattr(api, "_operator_only", lambda *_: None)
+    monkeypatch.setattr(api, "_allow_mutation", lambda *_: None)
+    app = FastAPI()
+    app.include_router(api.router)
+    client = TestClient(app)
+
+    def path(session_id):
+        return f"/room-calibration/sessions/{session_id}/stations/{station_id}/heading-correction"
+
+    body = {
+        "base_profile_id": "missing",
+        "scene_capture_id": scene["id"],
+        "scene_image_sha256": scene["image_sha256"],
+        "expected_heading": list(request.heading),
+        "heading": list(_pixel((20, 40))),
+        "reason": "Operator corrected the direction on the same recorded frame.",
+    }
+    assert (
+        client.patch(path(sid), json=body).json()["detail"]
+        == "station_heading_clone_required"
+    )
+    store.solve(sid, validate=True)
+    committed = store.commit(sid)
+    base = store.get_profile(committed["profile_id"])
+    body["base_profile_id"] = base["id"]
+    assert client.patch(path(sid), json=body).json()["detail"] == "session_committed"
+    new = store.begin(begin)
+    other = store.begin(begin)
+    store.correspond(
+        other["id"],
+        Correspondences(
+            capture_id=scene["id"],
+            points={
+                **{k: _pixel(PHYSICAL[k]) for k in "ABCD"},
+                "E": _pixel(PHYSICAL["E"]),
+            },
+        ),
+    )
+    assert (
+        client.patch(path(other["id"]), json=body).json()["detail"]
+        == "station_heading_evidence_changed"
+    )
+    for fields, detail in [
+        ({"base_profile_id": "missing"}, "profile_revision_conflict"),
+        ({"scene_image_sha256": "0" * 64}, "station_heading_evidence_changed"),
+        ({"expected_heading": list(_pixel((30, 20)))}, "station_heading_conflict"),
+        ({"heading": list(request.position)}, "station_heading_not_resolved"),
+        ({"heading": [5, 5]}, "station_outside_floor_surface"),
+        ({"position": list(_pixel((25, 20)))}, "invalid_room_calibration_request"),
+        ({"reason": "  "}, "invalid_room_calibration_request"),
+    ]:
+        assert (
+            client.patch(path(new["id"]), json={**body, **fields}).json()["detail"]
+            == detail
+        )
+    assert store.get_session(new["id"]) == new
+    with pytest.raises(CalibrationError, match="station_in_use"):
+        store.upsert_station(
+            new["id"],
+            request.model_copy(
+                update={
+                    "id": station_id,
+                    "heading": _pixel((20, 40)),
+                }
+            ),
+        )
+    response = client.patch(path(new["id"]), json=body)
+    assert response.status_code == 200
+    corrected = response.json()
+    assert corrected["state"] == "draft"
+    assert corrected["revision"] == new["revision"] + 1
+    assert corrected["captures"] == committed["captures"]
+    station = corrected["stations"][0]
+    assert station["position"] == list(request.position)
+    assert station["position_cm"] == pytest.approx((20, 20))
+    assert station["heading_cm"] == pytest.approx((20, 40))
+    assert station["heading_deg"] == pytest.approx(90)
+    assert station["scene_image_sha256"] == scene["image_sha256"]
+    assert corrected["station_heading_corrections"] == [
+        {
+            "station_id": station_id,
+            "source_id": "rider",
+            "base_profile_id": base["id"],
+            "scene_capture_id": scene["id"],
+            "scene_image_sha256": scene["image_sha256"],
+            "previous_heading": body["expected_heading"],
+            "heading": body["heading"],
+            "reason": body["reason"],
+            "corrected_at": corrected["updated_at"],
+            "session_id": new["id"],
+            "session_revision": corrected["revision"],
+        }
+    ]
+    assert (
+        client.patch(path(new["id"]), json=body).json()["detail"]
+        == "station_heading_conflict"
+    )
+    with pytest.raises(CalibrationError, match="validation_required"):
+        store.commit(new["id"])
+    store.solve(new["id"], validate=True)
+    profile = store.get_profile(store.commit(new["id"])["profile_id"])
+    assert profile["revision"] == 2
+    assert profile["previous_profile_id"] == base["id"]
+    assert (
+        profile["station_heading_corrections"]
+        == corrected["station_heading_corrections"]
+    )
+    assert profile["stations"][0]["heading_deg"] == pytest.approx(90)
+    assert store.get_profile(base["id"]) == base
+    assert store.get_session(sid) == committed
+    assert store.image(sid, scene["id"]) == scene_image
+    assert store.image(new["id"], scene["id"]) == scene_image
+    assert store.image(new["id"], robot["id"]) == robot_image
+    assert (
+        store.begin(begin)["station_heading_corrections"]
+        == profile["station_heading_corrections"]
+    )
+    assert (
+        client.patch(path(other["id"]), json=body).json()["detail"]
+        == "profile_revision_conflict"
+    )
 
 
 def test_xiaomi_reported_state_qualifies_legacy_pair_conservatively():

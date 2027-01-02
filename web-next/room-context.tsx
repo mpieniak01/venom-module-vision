@@ -7,9 +7,11 @@ export type RoomRef = {building_id: string; level_id: string; room_id: string};
 export type MapReference = {map_id: string; revision: string; sha256: string};
 export type SpaceReference = {space_id: string; revision: string; sha256: string};
 export type RoomMapBinding = {map: MapReference; room: RoomRef; zone_layer_id: string | null; zone_id: string | null};
+export type FixedStart = {point_id: string; position_xy_m: [number, number]; heading_point_xy_m: [number, number]};
 type RegistrationStatus = "reference" | "registered" | "pending" | "invalid" | "unregistered";
 export type RoomContext = {
   schema_version: number;
+  reference_layout?: import("./spatial-reference-layout").ReferenceLayout;
   context_revision: string;
   room: RoomRef;
   locations?: import("./spatial-locations").LocationCatalogue;
@@ -24,19 +26,19 @@ export type RoomContext = {
     objects: {object_id: string; revision: number; display_name: string; category_id: string;
       placement: {map: MapReference; frame_id: string; placement_id: string; status: string} | null}[]};
   shared_space_ref: SpaceReference | null;
-  shared_space_status: "qualified" | "partial" | "pending" | "conflict";
+  shared_space_status: "qualified" | "partial" | "pending" | "conflict" | "estimated";
   shared_space_candidates: (SpaceReference & {status: "qualified" | "pending"})[];
   registrations: {registration_id: string; sha256: string; status: string; reason: string | null; source: MapReference; target: MapReference}[];
   camera_profiles: {id: string; revision: number; room: RoomRef | null; room_id: string; template_id: string; status: string;
     created_at: string; previous_profile_id: string | null; results: {source_id: string; status: string; modality: string}[];
     scope_status: "scoped" | "unverified"; sha256: string}[];
-  robots: {source_id: "rider" | "loona"; pose: null; pose_status: "unknown"}[];
-  readiness: {shared_geometry: boolean; occupancy: boolean; robot_navigation: boolean; reasons: string[]};
+  robots: ({source_id: "rider" | "loona"} & ({pose: null; pose_status: "unknown"} | {pose: FixedStart; pose_status: "fixed_start"}))[];
+  readiness: {shared_geometry: boolean; occupancy: boolean; robot_navigation: boolean; reasons: string[]; offline_planning?: boolean; basis?: "room_model_estimate"};
 };
 export type RoomOccupancy = {
   context_revision: string;
   shared_space_ref: SpaceReference | null;
-  status: "qualified" | "partial" | "pending" | "conflict" | "unavailable";
+  status: "qualified" | "partial" | "pending" | "conflict" | "unavailable" | "estimated";
   grid: {origin_xy_m: [number, number]; cell_m: number; width: number; height: number; cells: number[];
     evidence_free?: number[]; evidence_occupied?: number[]; legend: Record<string, string>} | null;
   sources: {reference: MapReference; status: string; reason?: string | null; registration_status?: RegistrationStatus;
@@ -53,6 +55,7 @@ export function isRoomContextMutation(path: string, method?: string) {
   if (!method || !["POST", "PUT", "PATCH", "DELETE"].includes(method.toUpperCase())) return false;
   const endpoint = path.split("?")[0];
   if (endpoint.startsWith(`${api}/room-calibration/`)) return /\/(commit|verify)$/.test(endpoint);
+  if (endpoint.startsWith(`${api}/reconstruction/`)) return endpoint.endsWith("/build");
   return ["locations", "maps", "room-map-bindings", "spaces", "registrations", "scans", "objects", "observations"]
     .some(segment => endpoint === `${api}/${segment}` || endpoint.startsWith(`${api}/${segment}/`));
 }
@@ -97,7 +100,7 @@ export function useRoomContext(request: Transport["request"], room: LocationValu
           setRecord({key, epoch, value});
         }
       }).catch(() => {
-        if (!controller.signal.aborted) setRecord({key, epoch, failed: true});
+        if (!controller.signal.aborted) setRecord(previous => ({key, epoch, failed: true, value: previous?.key === key ? previous.value : undefined}));
       });
     return () => controller.abort();
   }, [active, key, epoch, request]);
@@ -116,7 +119,7 @@ export function useRoomContext(request: Transport["request"], room: LocationValu
   }, [active, key, refreshContext]);
 
   const current = record?.key === key && record.epoch === epoch ? record : undefined;
-  const context = current?.value ?? null;
+  const context = record?.key === key ? record.value ?? null : null;
   const revision = context?.context_revision;
   const gridKey = revision ? `${key}&context_revision=${encodeURIComponent(revision)}` : "";
   useEffect(() => {
@@ -137,5 +140,5 @@ export function useRoomContext(request: Transport["request"], room: LocationValu
   return {context, occupancy, loading: active && !!key && !current, failed: !!current?.failed,
     occupancyLoading: active && wantOccupancy && !!gridKey && gridRecord?.key !== gridKey,
     occupancyFailed: !!gridKey && gridRecord?.key === gridKey && !!gridRecord.failed,
-    refreshContext, request: wrappedRequest};
+    refreshContext, visualRefreshEpoch: epoch, request: wrappedRequest};
 }
