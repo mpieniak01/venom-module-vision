@@ -160,6 +160,30 @@ async function run() {
     assert.equal(calls.at(-1).body.search.target.object_id, "object-demo");
     assert.equal(calls.at(-1).body.search.views.length, 1);
     assert.equal(calls.at(-1).body.goal, undefined);
+    const identity = JSON.stringify({ room: context.room, revision: newContext.context_revision, space: ref });
+    const draft = { a: { x: 2, y: 2 }, heading: 0,
+      search: { objectId: "object-demo", description: "", views: [{ x: 3, y: 2, heading: 0, id: "v1" }] } };
+    const missionFile = page.getByLabel("Wczytaj misję (.json)");
+    const uploadDraft = next => missionFile.setInputFiles({
+      name: "room-plan.json", mimeType: "application/json",
+      buffer: Buffer.from(JSON.stringify({ version: 1, identity, draft: next })),
+    });
+    // Optional B still belongs to the room grid when a search draft supplies it.
+    // Otherwise switching from search to drive would expose an invalid point.
+    await uploadDraft({ ...draft, b: { x: 999, y: -1 } });
+    const importError = page.getByText(/^Plik nie odpowiada bieżącej rewizji/);
+    await importError.waitFor();
+    assert.equal(await page.getByText("Trasa offline", { exact: true }).count(), 1);
+    // A search can omit B, so the valid file clears prior errors/results.
+    await uploadDraft(draft);
+    await importError.waitFor({ state: "hidden" });
+    assert.equal(await page.getByText("Trasa offline", { exact: true }).count(), 0);
+    const { search, ...drive } = draft;
+    await uploadDraft(drive);
+    await importError.waitFor();
+    await uploadDraft({ ...drive, b: { x: 4, y: 2 } });
+    await importError.waitFor({ state: "hidden" });
+    assert.equal(await compare.isDisabled(), false);
     await page.setViewportSize({ width: 320, height: 720 });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= 320), true);
 

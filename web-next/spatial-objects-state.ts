@@ -8,10 +8,13 @@ import { endpoint,mapRef,mutationOptions,objectUrl,readOptions,refKey,sameMap,
   type Category,type Geometry,type HistoryEvent,type MapRef,type ObjectObservation,type ObjectProposal,type ObjectRecord,type PlacementInput } from "./spatial-objects-contract";
 
 export type Draft = Pick<ObjectRecord,"display_name"|"category_id"|"room_id"|"building_id"|"level_id"|"mobility"|"aliases"> & {placement:PlacementInput|null};
-const blank = (map?:Pick<Summary,"building"|"level"|"room">, room?: LocationValue):Draft => ({
-  display_name:"",category_id:"unknown",aliases:[],room_id:room?.room || map?.room || null,
-  building_id:room?.building || map?.building || null,level_id:room?.level || map?.level || null,mobility:"unknown",placement:null,
-});
+const blank = (map?:Pick<Summary,"building"|"level"|"room">, room?: LocationValue):Draft => {
+  const location = room?.building ? room : map;
+  return {
+    display_name:"",category_id:"unknown",aliases:[],room_id:location?.room || null,
+    building_id:location?.building || null,level_id:location?.level || null,mobility:"unknown",placement:null,
+  };
+};
 const editable = (record:ObjectRecord):Draft => {
   const {display_name,category_id,aliases,room_id,building_id,level_id,mobility,current_placement}=record;
   const placement=current_placement&&(({map,frame_id,unit,axes,geometry,method,space}:PlacementInput)=>({map,frame_id,unit,axes,geometry,method,space}))(current_placement);

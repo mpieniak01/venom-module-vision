@@ -267,6 +267,7 @@ async function run() {
           { ...baseLayer, kind: "grid", layer_id: "precision-grid", width: 2, height: 2, origin: [1e9, 1e9], step: 1e-12, cells: [0, 1, -1, 0] },
         ] } },
       { sha256: "c".repeat(64), document: { schema_version: 1, map_id: "usb-room", revision: "r3",
+        building:"building-1", level:"level-1", room:"salon",
         status: "validated", frame: metricFrame, sources: [{ source_id: "vision-rgbd-reconstruction", revision: "s3" }], layers: [
           { ...baseLayer, source_id: "vision-rgbd-reconstruction", source_revision: "s3", kind: "points", layer_id: "usb-points", vertices: [[0, 0, 0]] },
         ] } },
@@ -280,6 +281,7 @@ async function run() {
     let roomBindings = {revision: 0, bindings: []};
     let bindingConflict = false;
     let sharedRoom = false;
+    let roomContextGate = null;
     const contextRequests = [], occupancyRequests = [];
     await page.route("**/*", async (route) => {
       const req = route.request();
@@ -290,6 +292,12 @@ async function run() {
       }
       if (!origin && url.pathname === "/api/vision/v1/rooms/context") {
         contextRequests.push(req.url());
+        if (roomContextGate) {
+          const gate = roomContextGate;
+          roomContextGate = null;
+          gate.entered();
+          await gate.release;
+        }
         const room = Object.fromEntries(["building_id", "level_id", "room_id"].map(key => [key, url.searchParams.get(key)]));
         const bindings = roomBindings.bindings.filter(item => Object.keys(room).every(key => item.room[key] === room[key]));
         const space = sharedRoom ? {space_id: "salon-space", revision: "s1", sha256: "e".repeat(64)} : null;
@@ -1264,7 +1272,15 @@ async function run() {
       await roomHeader.getByLabel("Pomieszczenie",{exact:true}).selectOption("salon");
       await openRevision("Odkurzacz H40");
       const sourceView=page.locator("[data-map-mode=source]:visible");
-      await sourceView.locator("canvas[data-map-kind=grid]").waitFor();
+      const paintedLayer = async layerId => {
+        await page.waitForFunction(layerId => {
+          const canvas = Array.from(document.querySelectorAll("[data-map-mode=source] canvas[data-map-kind]"))
+            .find(item => item.offsetWidth && item.getAttribute("aria-label")?.endsWith(" " + layerId));
+          return !!canvas?.getContext("2d").getImageData(0,0,canvas.width,canvas.height)
+            .data.some((value, i) => i % 4 === 3 && value > 0);
+        },layerId);
+      };
+      await paintedLayer("vacuum-grid");
       await sourceView.getByLabel("Obszar skanu").selectOption({label:"Strefa dzienna"});
       bindingConflict=true;
       await sourceView.getByRole("button",{name:"Przypisz do pokoju",exact:true}).click();
@@ -1277,12 +1293,36 @@ async function run() {
       await sourceView.getByText("Wstępnie zaakceptowana",{exact:true}).waitFor();
       const savedBindings=roomBindings.bindings;
       roomBindings={revision:roomBindings.revision+1,bindings:[]};
-      await sourceView.getByRole("button",{name:"Odśwież mapy",exact:true}).click();
+      const refreshRoom=roomHeader.getByRole("button",{name:"Odśwież modele",exact:true});
+      await refreshRoom.click();
       await sourceView.getByText("Brak przypisania do pokoju").waitFor();
       assert.equal(await sourceView.getByText("Wstępnie zaakceptowana",{exact:true}).count(),0);
       roomBindings={revision:roomBindings.revision+1,bindings:savedBindings};
-      await sourceView.getByRole("button",{name:"Odśwież mapy",exact:true}).click();
+      await refreshRoom.click();
       await sourceView.getByText("Wstępnie zaakceptowana",{exact:true}).waitFor();
+      await sourceView.getByText("Strefa dzienna · Budynek 1 / Poziom 1 / Salon główny").waitFor();
+      await page.evaluate(()=>{
+        const url=new URL(location.href);
+        url.searchParams.delete("map"); url.searchParams.delete("revision");
+        history.pushState(null,"",url); window.dispatchEvent(new Event("vision-route"));
+      });
+      await sourceView.getByRole("button",{name:"Kody surowe",exact:true}).click();
+      await sourceView.getByText("255 · vendor-code",{exact:true}).waitFor();
+      const originalSourceCanvas=await sourceView.locator("canvas[data-map-kind=grid]").elementHandle();
+      const delayedContext=holdRead();
+      roomContextGate=delayedContext;
+      try {
+        await refreshRoom.click();
+        await delayedContext.started;
+        await refreshRoom.waitFor({state:"visible"});
+        assert(await refreshRoom.isDisabled(),"room context request is pending");
+        assert(await originalSourceCanvas.evaluate(element=>element.isConnected),"default source viewport survives context reload");
+        assert(await sourceView.getByText("255 · vendor-code",{exact:true}).isVisible(),"source display mode survives context reload");
+      } finally { delayedContext.finish(); }
+      await roomHeader.locator("[data-room-status]").waitFor();
+      assert(await originalSourceCanvas.evaluate(element=>element.isConnected),"default source viewport survives returned context");
+      await originalSourceCanvas.dispose();
+      await sourceView.getByRole("button",{name:"Mapa zajętości",exact:true}).click();
       await catalog();
       await page.getByLabel("Tylko skany przypisane do pokoju").check();
       assert.equal(await page.locator("article").filter({hasText:"Meta Quest 3"}).filter({visible:true}).count(),0);
@@ -1295,18 +1335,22 @@ async function run() {
       assert.equal(await sourceView.locator("[data-map-bounds]").textContent(),"kolumna [0 … 2] · wiersz [0 … 2]");
       await openRevision("Meta Quest 3");
       await sourceView.getByLabel("Warstwa",{exact:true}).selectOption("surface");
-      await sourceView.locator("canvas[data-map-kind=polygon]").waitFor();
+      await paintedLayer("surface");
       await sourceView.getByText("Materiał testowy").waitFor();
       await sourceView.getByLabel("Rzut 2D").selectOption({label:"right / back"});
       assert.equal(await sourceView.locator("[data-map-bounds]").textContent(),"right [-1 … 1] · back [-2 … 2]");
-      for (const [layerId,kind] of [["mesh","mesh"],["cloud","pointcloud"],["samples","points"],["registered-grid","grid"]]) {
+      for (const layerId of ["mesh","cloud","samples","registered-grid"]) {
         await sourceView.getByLabel("Warstwa",{exact:true}).selectOption(layerId);
-        await sourceView.locator("canvas[data-map-kind="+kind+"]").waitFor();
+        await paintedLayer(layerId);
       }
       await sourceView.getByRole("button",{name:"Widok 3D",exact:true}).click();
       const orbit=sourceView.locator("canvas[data-map-orbit]");
       await orbit.waitFor();
       assert.equal(await orbit.getAttribute("data-map-up"),"up");
+      await page.waitForFunction(() => {
+        const canvas=document.querySelector("[data-map-mode=source] canvas[data-map-orbit]");
+        return canvas?.getContext("2d").getImageData(0,0,canvas.width,canvas.height).data.some((value,i)=>i%4===1&&value>150);
+      });
       const initialOrbit=await orbit.evaluate(canvas=>canvas.toDataURL());
       await sourceView.getByRole("button",{name:"Obrót w prawo",exact:true}).click();
       await page.waitForFunction(before => document.querySelector("[data-map-mode=source] canvas[data-map-orbit]").toDataURL()!==before,initialOrbit);
@@ -1314,7 +1358,7 @@ async function run() {
       await sourceView.getByLabel("floor · polygon").uncheck();
       await sourceView.getByRole("button",{name:"Widok 2D",exact:true}).click();
       await sourceView.getByLabel("Warstwa",{exact:true}).selectOption("precision-grid");
-      await sourceView.locator("canvas[data-map-kind=grid]").waitFor();
+      await paintedLayer("precision-grid");
       failMapDetail=true;
       await openRevision("Odkurzacz H40");
       await page.getByText("Nie udało się odczytać mapy.",{exact:false}).waitFor();
@@ -1735,6 +1779,20 @@ async function run() {
       await objectWorkspace.getByRole("button",{name:"Pokaż źródło kamery"}).waitFor();
       assert.equal(new URL(page.url()).searchParams.get("object"),"test-laptop");
       console.log("Object and camera navigation OK: same object, unavailable source, link, Back/Forward, same document");
+      for (const [building,level] of [["home",""],["building-1","level-1"]]) {
+        await page.evaluate(({building,level})=>{
+          const url=new URL(location.href);
+          for(const [key,value] of Object.entries({view:"maps",section:"objects",map:"usb-room",revision:"r3",building,level})) {
+            if(value)url.searchParams.set(key,value); else url.searchParams.delete(key);
+          }
+          url.searchParams.delete("room"); url.searchParams.delete("object"); url.searchParams.delete("model");
+          history.pushState(null,"",url); window.dispatchEvent(new Event("vision-route"));
+        },{building,level});
+        await objectWorkspace.locator("canvas").waitFor();
+        assert.equal(await objectWorkspace.getByLabel("Budynek",{exact:true}).inputValue(),building);
+        assert.equal(await objectWorkspace.getByLabel("Kondygnacja",{exact:true}).inputValue(),level);
+        assert.equal(await objectWorkspace.getByLabel("Pomieszczenie",{exact:true}).inputValue(),"", "incomplete workspace location must not inherit room from map metadata");
+      }
 
     }
     if (origin) {

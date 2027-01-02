@@ -51,6 +51,7 @@ export function CalibrationTools({request, t, frames, room, onDirty}: Readonly<{
   const [dirty, setDirty] = useState(false);
   const markDirty = useCallback((value: boolean) => {setDirty(value); onDirty?.(value);}, [onDirty]);
   function choose(next: typeof mode) {
+    if (next === mode) return;
     if (dirty && !window.confirm(t("objectDraft"))) return;
     setMode(next);
     markDirty(false);

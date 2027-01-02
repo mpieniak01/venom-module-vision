@@ -276,7 +276,8 @@ function RoomPlanner({ grid, context, sources, valid, request, t, lang }: Readon
       const { version, identity: imported, draft: next } = JSON.parse(await file.text());
       if (epoch !== importEpoch.current) return;
       if (version !== 1 || imported !== identity || !next ||
-        !gridPoint(grid, next.a) || (!next.search && !gridPoint(grid, next.b)) ||
+        !gridPoint(grid, next.a) ||
+        ((next.b !== undefined || !next.search) && !gridPoint(grid, next.b)) ||
         !Number.isInteger(next.heading) || next.heading < 0 || next.heading > 7 ||
         (next.final !== undefined && (!Number.isInteger(next.final) || next.final < 0 || next.final > 7))) throw new Error("draft");
       if (next.obstacle && (!gridPoint(grid, next.obstacle) || grid.planner[next.obstacle.y][next.obstacle.x] !== "." ||
