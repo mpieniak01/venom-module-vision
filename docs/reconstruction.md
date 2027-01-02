@@ -133,11 +133,16 @@ document and, when available, trajectory, observations, calibration records,
 original RGB JPEG files and little-endian float32 depth in metres. The offline
 replay consumes a committed archive through the ScanStore and verifies each
 referenced sensor artifact against its size and SHA-256. An observation can
-contribute geometry under three conditions:
+contribute geometry in four modes:
 
 - Native axial sensor depth with explicit intrinsics and native depth geometry
-  permits one diagnostic surface in the depth optical frame. Separate samples
-  remain separate when exposure time or optical pose is unknown.
+  permits one diagnostic surface in the depth optical frame.
+- Native-tracked depth permits multiple axial-depth observations to be fused
+  in the exact capture Scene tracking frame and epoch when the native SDK
+  view projection, calibrated geometry and associated pose pass verification.
+  The SDK sample association does not establish exposure-time synchronization;
+  independent PCA RGB geometry may contribute color for a static scene, and
+  the resulting geometry and color remain pending.
 - Independently synchronous RGB and depth records with a bound optical
   transform permit one colored surface in the RGB optical frame.
 - Synchronous RGB, depth and RGB optical pose in one exact capture tracking
@@ -166,8 +171,9 @@ The operator-only API is rooted at
 | POST `/results/{result_id}/registration/preview` | Diagnostic metric SE(3) registration against an exact catalogued target |
 
 Build settings include `voxel_m` (0.01–0.5 m, default 0.05), `stride_px`
-(2–32, default 4), `max_frames` (1–128, default 64), `max_vertices`
-(1–100000, default 100000) and increasing `min_depth_m` / `max_depth_m`
+(2–32, default 4 for capture builds and 8 for group builds), `max_frames`
+(1–512, default 64 for capture builds and 512 for group builds),
+`max_vertices` (1–100000, default 100000) and increasing `min_depth_m` / `max_depth_m`
 (default 0.2 / 6). Replay is local and bounded, with a single active build,
 256 MiB sensor-read budget and 256 MiB derived-result store. A result includes
 the exact archive manifest digest, canonical manifest digest, algorithm
@@ -187,9 +193,10 @@ endpoint does not persist a shared room transform.
 
 Current Quest native Environment Depth output does not provide verified
 exposure time synchronized to the Camera2 RGB or the offered tracked pose.
-The sensor timestamps and optical extrinsics must be independently measured
-before qualifying multi-view reconstruction or coloring. For shared-space
-integration, use independent checks of scale and 3D control points in the
+Native-tracked fusion and independent PCA RGB projection are diagnostic
+approaches that retain this limitation in the report. The timing and optical
+geometry must be independently validated before qualifying the result. For
+shared-space integration, use independent checks of scale and 3D control points in the
 registered room frame, along with a verified static scene and camera pose.
 Only qualified geometry may feed occupied/free observations or robot
 navigation. Existing room and calibration revisions remain immutable.

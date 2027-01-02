@@ -196,7 +196,7 @@ async function run() {
       shared_space_status: "estimated", readiness: { reasons: [], basis: "room_model_estimate", offline_planning: true },
       robots: [{source_id:"rider", pose_status:"fixed_start", pose:{point_id:"G", position_xy_m:[2.625,-2.375], heading_point_xy_m:[3,-2.375]}}] };
     await render({ room, context: estimatedContext, occupancy: { ...occupancy, context_revision:"estimated-rev", shared_space_ref:null, status:"estimated" } });
-    await page.getByText("Start A = G · Rider-Pi i Loona · wybierz cel B.").waitFor();
+    await page.getByText("Domyślny start G · Rider-Pi i Loona · wybierz start A i cel B.").waitFor();
     await picker.focus(); await picker.press("ArrowRight"); await picker.press("Enter");
     await compare.click();
     await page.getByText("Trasa offline", { exact:true }).waitFor();

@@ -1,6 +1,7 @@
 import {useLocationNames} from "./spatial-locations";
 import {useEffect,useRef,useState} from "react";
-import {catalogueText,catalogueRoom,type CatalogueProps,activeResult,useCatalogueHistory,type HistoryResult,byDate,dateLabel,bytesLabel,CatalogueSortField,type CatalogueSort,resultPath,resultBase,validMapRef,mapEqual,reconstructionStatus} from "./spatial-catalogue";
+import {catalogueText,catalogueRoom,type CatalogueProps,activeResult,currentActiveResult,useCatalogueHistory,type HistoryResult,dateLabel,bytesLabel,CatalogueSortField,type CatalogueSort,resultPath,resultBase,validMapRef,mapEqual,reconstructionStatus} from "./spatial-catalogue";
+import {notifyVisualVariantChanged,useVisualVariantInvalidation} from "./spatial-model-status";
 import {api} from "./stream";
 import {roomQuery,type MapReference} from "./room-context";
 import {TexturedRoomModel} from "./spatial-textured-model";
@@ -9,6 +10,8 @@ import roomStyles from "./spatial-workspace.module.css";
 
 type VisualSelection = {operation_id:string; group_id:string; result_id:string; group_sha256:string; map_ref:MapReference; glb_sha256:string};
 type VisualVariant = {schema_version:1; status:"baseline"|"selected"|"unavailable"; selection:VisualSelection|null};
+type ResultSelection = {result_id:string; operation_id:string};
+const sameResult = (result:ResultSelection, selection:ResultSelection | undefined) => selection?.result_id === result.result_id && selection.operation_id === result.operation_id;
 const variants = {
   pl:{selected:"Wybrany wariant wizualny",choose:"Ustaw jako wariant wizualny",restore:"Przywróć bazowy wariant wizualny",help:"Wariant wizualny dotyczy tekstur; model używany do nawigacji pozostaje bazowy.",error:"Nie udało się potwierdzić zgodności wariantu wizualnego."},
   en:{selected:"Selected visual variant",choose:"Select visual variant",restore:"Restore baseline visual variant",help:"The visual variant applies to textures. Navigation uses the baseline model.",error:"Visual variant compatibility could not be verified."},
@@ -23,39 +26,53 @@ export function ReconstructionHistory({request,t,lang,room,context,onOpenSession
   const [variantError,setVariantError]=useState(false);
   const [variantBusy,setVariantBusy]=useState(false);
   const variantCommand=useRef<AbortController|null>(null);
-  const variantPath=room.building && room.level && room.room ? api+"/rooms/visual-variant?"+roomQuery(room).toString() : "";
+  const roomKey=roomQuery(room).toString();
+  const variantPath=room.building && room.level && room.room ? api+"/rooms/visual-variant?"+roomKey : "";
+  const variantInvalidation=useVisualVariantInvalidation(variantPath ? roomKey : "");
   const currentVariant=variant?.path===variantPath ? variant.value : undefined;
   const baseline=context?.reference_layout?.quest_supplement;
   const [sort,setSort]=useState<CatalogueSort>("newest");
   const [allRooms,setAllRooms]=useState(false);
   const [scope,setScope]=useState("");
   const [status,setStatus]=useState("");
-  const [offset,setOffset]=useState(0);
-  const [selection,setSelection]=useState("");
+  const pageKey=allRooms && !scope ? "all" : roomKey;
+  const [pagination,setPagination]=useState({key:pageKey,offset:0});
+  const offset=pagination.key===pageKey ? pagination.offset : 0;
+  const setOffset=(value:number)=>setPagination({key:pageKey,offset:value});
+  const [selection,setSelection]=useState<ResultSelection & {roomKey:string}>();
+  const exactSelection=selection?.roomKey===roomKey ? selection : undefined;
+  const selectResult=(result:ResultSelection)=>setSelection({roomKey,result_id:result.result_id,operation_id:result.operation_id});
   const [preview,setPreview]=useState<"model"|"geometry">();
   const [busy,setBusy]=useState(false);
   const [failure,setFailure]=useState(false);
   const command=useRef<AbortController|null>(null);
-  const history=useCatalogueHistory(request,room,allRooms,context?.context_revision,offset);
+  const history=useCatalogueHistory(request,room,allRooms,context?.context_revision,offset,{context,sort,status,usage:scope});
   const results=history.data?.results ?? [];
-  const active=results.find(result=>activeResult(result,context));
-  const visible=results.filter(result=>(!scope || (scope==="active"?activeResult(result,context):!activeResult(result,context))) && (!status || result.status===status))
-    .sort((a,b)=>byDate(a.saved_ms,b.saved_ms,sort));
-  const selected=visible.find(result=>result.result_id===selection) ?? visible.find(result=>initialSession && (result.session_id===initialSession || result.operation_id===initialSession)) ?? visible.find(result=>activeResult(result,context)) ?? visible[0];
+  const active=currentActiveResult(history.data,context);
+  const visible=results;
+  const explicit=exactSelection && visible.find(result=>sameResult(result,exactSelection));
+  const direct=useCatalogueHistory(request,room,allRooms,context?.context_revision,0,{context,
+    result_id:exactSelection?.result_id,operation_id:exactSelection?.operation_id,enabled:Boolean(exactSelection && !explicit)});
+  const selected=exactSelection ? explicit ?? direct.data?.results.find(result=>sameResult(result,exactSelection)) :
+    visible.find(result=>initialSession && (result.session_id===initialSession || result.operation_id===initialSession)) ?? visible.find(result=>activeResult(result,context)) ?? visible[0];
   const sessionLabels=new Map((history.data?.sessions ?? []).map(session=>[session.session_id,session.label]));
   const digestCounts=new Map<string,number>();
   for (const result of results) for (const digest of new Set(result.artifacts.filter(item=>item.available && item.kind==="glb").map(item=>item.sha256))) digestCounts.set(digest,(digestCounts.get(digest) ?? 0)+1);
-  useEffect(()=>()=>command.current?.abort(),[]);
   useEffect(()=>{
-    setVariantBusy(false);
+    setBusy(false);setFailure(false);setPreview(undefined);
+    return ()=>{command.current?.abort();variantCommand.current?.abort();};
+  },[request,roomKey]);
+  useEffect(()=>{
+    setVariantError(false);
     if (!variantPath || !baseline?.group_model) return;
     const controller=new AbortController();
     request<VisualVariant>(variantPath,{signal:controller.signal,cache:"no-store",redirect:"error"}).then(value=>{
       if (value.schema_version!==1 || !["baseline","selected","unavailable"].includes(value.status)) throw new Error("variant");
       if (!controller.signal.aborted) {setVariant({path:variantPath,value});setVariantError(false);}
     }).catch(()=>{if (!controller.signal.aborted) setVariantError(true);});
-    return ()=>{controller.abort();variantCommand.current?.abort();};
-  },[request,variantPath,baseline?.group_model?.result_id,context?.context_revision]);
+    return ()=>controller.abort();
+  },[request,variantPath,baseline?.group_model?.result_id,context?.context_revision,variantInvalidation.epoch]);
+  useEffect(()=>setVariantBusy(false),[request,roomKey]);
   function eligibleVariant(result:HistoryResult):VisualSelection|undefined {
     if (!baseline?.group_model || !currentVariant || currentVariant.status==="unavailable" ||
         result.operation_id!==baseline.operation_id || result.group_id!==baseline.group_model.group_id || result.group_sha256!==baseline.group_model.group_sha256 ||
@@ -72,12 +89,16 @@ export function ReconstructionHistory({request,t,lang,room,context,onOpenSession
     try {
       const value=await request<VisualVariant>(variantPath,{method:"PUT",body:JSON.stringify({selection}),headers:{"Content-Type":"application/json"},signal:controller.signal,redirect:"error"});
       if (value.schema_version!==1 || value.status!==(selection?"selected":"baseline")) throw new Error("variant");
-      if (!controller.signal.aborted) {setVariant({path:variantPath,value});onVisualVariantChanged?.();}
+      if (!controller.signal.aborted) {setVariant({path:variantPath,value});notifyVisualVariantChanged(roomKey);onVisualVariantChanged?.();}
     } catch {if (!controller.signal.aborted) setVariantError(true);}
     finally {if (!controller.signal.aborted) setVariantBusy(false);}
   }
   const eligibleSelected=selected && eligibleVariant(selected);
-  useEffect(()=>{setPreview(undefined);setFailure(false);},[selected?.result_id]);
+  useEffect(()=>{setPagination(current=>current.key===pageKey ? current : {key:pageKey,offset:0});},[pageKey]);
+  useEffect(()=>{
+    if (history.data && offset>0 && offset>=history.data.total) setPagination({key:pageKey,offset:0});
+  },[history.data,offset,pageKey]);
+  useEffect(()=>{setPreview(undefined);setFailure(false);},[selected?.result_id,selected?.operation_id]);
   async function rebuild(result:HistoryResult) {
     if (busy) return;
     const controller=new AbortController();
@@ -85,13 +106,20 @@ export function ReconstructionHistory({request,t,lang,room,context,onOpenSession
     setBusy(true);setFailure(false);
     try {
       const updated=await request<{result_id?:string}>(resultBase(result)+"/build",{method:"POST",body:"{}",headers:{"Content-Type":"application/json"},signal:controller.signal,redirect:"error"});
-      if (!controller.signal.aborted) {if (updated.result_id) setSelection(updated.result_id);setOffset(0);history.reload();}
+      if (!controller.signal.aborted) {
+        if (updated.result_id) selectResult({result_id:updated.result_id,operation_id:result.operation_id});
+        history.reload();direct.reload();
+      }
     } catch {if (!controller.signal.aborted) setFailure(true);}
     finally {if (!controller.signal.aborted) setBusy(false);}
   }
   function returnActive() {
-    setScope("");setStatus("");setOffset(0);setSelection(active?.result_id ?? context?.reference_layout?.quest_supplement?.group_model?.result_id ?? "");setPreview(undefined);
+    setScope("");setStatus("");setOffset(0);setPreview(undefined);
+    if (active) selectResult(active);
+    else if (baseline?.group_model) selectResult({result_id:baseline.group_model.result_id,operation_id:baseline.operation_id});
   }
+  function resetResults() {setOffset(0);setSelection(undefined);setPreview(undefined);}
+  function refreshResults() {history.reload();direct.reload();variantInvalidation.reload();}
   return <section className={roomStyles.sourceTable} data-reconstruction-history>
     <h3>{labels.history} ({history.data?.total ?? 0})</h3>
     <p>{labels.modelNote}</p>
@@ -103,11 +131,11 @@ export function ReconstructionHistory({request,t,lang,room,context,onOpenSession
     </div>}
     {variantError && <p role="status">{variantLabels.error}</p>}
     <div className={styles.scanActions}>
-      <label>{labels.scope} <select aria-label={labels.scope} value={allRooms?"all":"room"} onChange={event=>{setAllRooms(event.target.value==="all");setOffset(0);}}><option value="room">{labels.room}</option><option value="all">{labels.all}</option></select></label>
-      <label>{labels.usage} <select aria-label={labels.usage} value={scope} onChange={event=>setScope(event.target.value)}><option value="">{labels.all}</option><option value="active">{labels.active}</option><option value="archive">{labels.archived}</option></select></label>
-      <label>{labels.status} <select aria-label={labels.status} value={status} onChange={event=>setStatus(event.target.value)}><option value="">{labels.all}</option>{[...new Set(results.map(result=>result.status))].filter(Boolean).map(value=><option key={value} value={value}>{reconstructionStatus(value,t)}</option>)}</select></label>
-      <CatalogueSortField t={t} value={sort} onChange={setSort}/>
-      <button onClick={history.reload}>{t("scanRefresh")}</button>
+      <label>{labels.scope} <select aria-label={labels.scope} value={allRooms?"all":"room"} onChange={event=>{resetResults();setAllRooms(event.target.value==="all");}}><option value="room">{labels.room}</option><option value="all">{labels.all}</option></select></label>
+      <label>{labels.usage} <select aria-label={labels.usage} value={scope} onChange={event=>{resetResults();setScope(event.target.value);}}><option value="">{labels.all}</option><option value="active">{labels.active}</option><option value="archive">{labels.archived}</option></select></label>
+      <label>{labels.status} <select aria-label={labels.status} value={status} onChange={event=>{resetResults();setStatus(event.target.value);}}><option value="">{labels.all}</option>{[...new Set([...(history.data?.statuses ?? results.map(result=>result.status)),status])].filter(Boolean).map(value=><option key={value} value={value}>{reconstructionStatus(value,t)}</option>)}</select></label>
+      <CatalogueSortField t={t} value={sort} onChange={value=>{resetResults();setSort(value);}}/>
+      <button onClick={refreshResults}>{t("scanRefresh")}</button>
       {context?.reference_layout?.quest_supplement?.group_model && <button onClick={returnActive}>{labels.returnActive}</button>}
     </div>
     {!history.enabled && <p>{labels.noRoom}</p>}
@@ -124,13 +152,14 @@ export function ReconstructionHistory({request,t,lang,room,context,onOpenSession
             {result.texture?.area_fraction != null && <> · RGB {(result.texture.area_fraction*100).toFixed(1)}%</>}
             {glb && (digestCounts.get(glb.sha256) ?? 0)>1 && <> · {labels.duplicate}</>}
           </small>
-        </div><button aria-pressed={selected?.result_id===result.result_id} onClick={()=>{setSelection(result.result_id);setPreview(undefined);}}>{t("scanPreview")}</button>
+        </div><button aria-pressed={sameResult(result,selected)} onClick={()=>{selectResult(result);setPreview(undefined);}}>{t("scanPreview")}</button>
       </div>;
     })}
     {history.data && history.data.total>history.data.limit && <div className={styles.scanActions}>
-      <button disabled={offset===0} onClick={()=>setOffset(value=>Math.max(0,value-history.data!.limit))}>{labels.previousPage}</button><span>{offset+1}–{Math.min(offset+history.data.limit,history.data.total)} / {history.data.total}</span>
-      <button disabled={offset+history.data.limit>=history.data.total} onClick={()=>setOffset(value=>value+history.data!.limit)}>{labels.nextPage}</button>
+      <button disabled={offset===0} onClick={()=>{setSelection(undefined);setOffset(Math.max(0,offset-history.data!.limit));}}>{labels.previousPage}</button><span>{offset+1}–{Math.min(offset+history.data.limit,history.data.total)} / {history.data.total}</span>
+      <button disabled={offset+history.data.limit>=history.data.total} onClick={()=>{setSelection(undefined);setOffset(offset+history.data!.limit);}}>{labels.nextPage}</button>
     </div>}
+    {exactSelection && !selected && <p role={direct.error || direct.data ? "alert" : "status"}>{t(direct.error || direct.data ? "scanReadError" : "loading")}</p>}
     {selected && <section className={styles.scanSource} data-reconstruction-selected={selected.result_id}>
       <strong>{activeResult(selected,context)?labels.active:labels.archived} · {selected.result_id}</strong>
       <div className={styles.mapDetails}>

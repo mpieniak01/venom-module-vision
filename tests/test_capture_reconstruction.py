@@ -13,6 +13,8 @@ from venom_module_vision.api import reconstruction as api
 from venom_module_vision.capture_reconstruction import (
     Archive,
     BuildSettings,
+    SceneColor,
+    _export,
     build,
     build_group,
 )
@@ -550,3 +552,54 @@ def test_group_api_build_preview_stale_and_historical_artifacts(tmp_path, monkey
     group["coverage"] = {"samples": 2}
     assert client.get(path).json()["stale"] is True
     assert client.get(output + "/artifacts/glb").content[:4] == b"glTF"
+
+
+def test_scene_export_preserves_unique_long_layer_identifiers():
+    _, bodies = dataset(["native"])
+    scene_data = json.loads(bodies["scene"])
+    template = scene_data["layers"][0]
+    first = "a" * 127 + "b"
+    second = "a" * 127 + "c"
+    collision = "hash-" + sha256(first.encode()).hexdigest()
+    scene_data["layers"] = [
+        dict(template, layer_id=ident) for ident in (first, second, collision, "floor")
+    ]
+    scene = SceneColor(decode_map(canonical_json(scene_data)))
+    arrays = (np.empty((0, 3)), np.empty((0, 3)), [], np.empty((0, 3)))
+    report = {"room": {}, "algorithm": "test", "frame": {}}
+    _, artifacts = _export(report, arrays, ["right", "up", "back"], "d" * 64, {}, scene)
+    layers = decode_map(artifacts["map"]).layers
+    assert len(layers) == 4
+    assert len({layer.layer_id for layer in layers}) == 4
+    assert all(len(layer.layer_id) <= 128 for layer in layers)
+    assert layers[-1].layer_id == "scene-floor"
+
+
+def test_scene_texture_retains_rgb_optical_depth_for_both_support_paths():
+    manifest, bodies = dataset(["native-tracked-pca"])
+    archive = Archive(manifest, bodies.__getitem__)
+    item = archive.observation(next(iter(archive.records())))
+    scene_data = json.loads(bodies["scene"])
+    layer = scene_data["layers"][0]
+    layer.update(
+        kind="mesh",
+        vertices=[
+            [0.8, 0.2, -1.0],
+            [1.2, 0.2, -1.03],
+            [1.0, -0.2, -1.04],
+            [-0.5, 1, -1.05],
+            [2.5, 1, -1.05],
+            [1, -1.5, -1.05],
+        ],
+        triangles=[[0, 1, 2], [3, 4, 5]],
+    )
+    doc = decode_map(canonical_json(scene_data))
+    for support in (1, 2):
+        scene = SceneColor(doc)
+        if support == 2:
+            scene.observe(item, np.eye(3), np.zeros(3))
+        else:
+            scene.observe_visibility(item, "tracking", np.eye(3), np.zeros(3))
+        assert scene.face_support[0] == support
+        np.testing.assert_allclose(scene.face_depth_m[0], [1, 1.03, 1.04], atol=1e-6)
+        assert scene.face_frame_ids[0] >= 0

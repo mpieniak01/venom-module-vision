@@ -1,7 +1,9 @@
 import {useLocationNames} from "./spatial-locations";
 import {Fragment, useEffect, useState} from "react";
 import {RawArtifacts, validBundle} from "./spatial-comprehensive-scan";
-import {catalogueText, catalogueRoom, type CatalogueProps, type CatalogueSession, type CatalogueAttempt, activeResult, mapEqual, useCatalogueHistory, byDate, dateLabel, captureMs, bytesLabel, CatalogueSortField, type CatalogueSort, readCatalogue, sessionPath, validMapRef, catalogueStatus} from "./spatial-catalogue";
+import {catalogueText, catalogueRoom, type CatalogueProps, type CatalogueSession, type CatalogueAttempt, currentActiveResult, mapEqual, useCatalogueHistory, byDate, dateLabel, captureMs, bytesLabel, CatalogueSortField, type CatalogueSort, readCatalogue, sessionPath, validMapRef, catalogueStatus} from "./spatial-catalogue";
+import {api} from "./stream";
+import type {MapReference} from "./room-context";
 import styles from "./vision.module.css";
 import roomStyles from "./spatial-workspace.module.css";
 
@@ -21,9 +23,10 @@ export function MeasurementCatalogue({request,t,lang,room,context,onOpenSession,
   const [to,setTo] = useState("");
   const [selectedId,setSelected] = useState(initialSession ?? "");
   const [detail,setDetail] = useState<{id:string; session?:CatalogueSession; failed?:boolean}>();
+  const [published,setPublished] = useState<{id:string; request:CatalogueProps["request"]; refs:MapReference[]}>();
   const [geometry,setGeometry] = useState("");
-  const history = useCatalogueHistory(request,room,allRooms,context?.context_revision);
-  const active = history.data?.results.find(value => activeResult(value,context));
+  const history = useCatalogueHistory(request,room,allRooms,context?.context_revision,0,{context});
+  const active = currentActiveResult(history.data,context);
   const attempts = new Map((history.data?.attempts ?? []).map(item => [item.session_id,item]));
   const layout = context?.reference_layout;
   const refs = [layout?.quest,layout?.h40,layout?.quest_supplement?.root?.map,layout?.quest_supplement?.latest?.map];
@@ -61,6 +64,17 @@ export function MeasurementCatalogue({request,t,lang,room,context,onOpenSession,
   },[request,activeId,history.data]);
   useEffect(() => {if (initialSession) setSelected(initialSession);},[initialSession]);
   const current = detail?.id === activeId ? detail : undefined;
+  const hasInput = Boolean(current?.session?.sources.some(source => validMapRef(source.input_map)));
+  useEffect(() => {
+    if (!activeId || !hasInput) return;
+    const controller = new AbortController();
+    request<{maps:MapReference[]}>(api+"/maps",readCatalogue(controller.signal)).then(data => {
+      if (!Array.isArray(data.maps)) throw new Error("map_catalogue");
+      if (!controller.signal.aborted) setPublished({id:activeId,request,refs:data.maps.filter(validMapRef)});
+    }).catch(() => {if (!controller.signal.aborted) setPublished({id:activeId,request,refs:[]});});
+    return () => controller.abort();
+  },[request,activeId,hasInput,history.data]);
+  const publishedRefs = published && published.id === activeId && published.request === request ? published.refs : [];
   const selectedScope = allRooms ? "all" : "room";
   return <section className={roomStyles.sourceTable} data-scan-catalogue>
     <h3>{t("catalogueSessionHistory")} ({groups.size})</h3>
@@ -112,7 +126,9 @@ export function MeasurementCatalogue({request,t,lang,room,context,onOpenSession,
               {geometry===source.source && renderPreview(sessionPath(item.session_id)+"/preview?source="+source.source,source.map)}
             </>}
             {validMapRef(source.map) && source.status==="published" && <button onClick={()=>source.map && onOpenMap(source.map,catalogueRoom(item))}>{t("scanOpenMap")}</button>}
-            {validMapRef(source.input_map) && <button onClick={()=>source.input_map && onOpenMap(source.input_map,catalogueRoom(item))}>{t("scanOpenMap")} · {source.input_map.revision}</button>}
+            {validMapRef(source.input_map) && (publishedRefs.some(ref => mapEqual(ref,source.input_map))
+              ? <button onClick={()=>source.input_map && onOpenMap(source.input_map,catalogueRoom(item))}>{t("scanOpenMap")} · {source.input_map.revision}</button>
+              : <small data-input-map-provenance>{labels.source}: {source.input_map.map_id} · {source.input_map.revision} · SHA-256 {source.input_map.sha256}</small>)}
             {validMapRef(source.map) && <details><summary>{source.map.map_id} · {source.map.revision}</summary><small>SHA-256: {source.map.sha256}</small></details>}
             {source.error && <small role="status">{source.error}</small>}
           </section>)}

@@ -263,3 +263,17 @@ def test_cli(tmp_path, capsys):
     file.write_text("invalid")
     assert main(args) == 2
     assert capsys.readouterr().err
+
+
+def test_spatial_translation_can_exceed_individual_control_coordinate_limit():
+    original = spatial_request(lambda p: p)
+    payload = json.loads(original.model_dump_json())
+    for key in ("fit", "check"):
+        for control in payload[key]:
+            control["source_xyz"][0] -= 750_000_000
+            control["target_xyz"][0] += 750_000_000
+    result = register_spatial(
+        SpatialRegistrationRequest.model_validate_json(json.dumps(payload))
+    )
+    assert result.status == "validated"
+    np.testing.assert_allclose(result.translation_m, [1_500_000_000, 0, 0], atol=1e-5)

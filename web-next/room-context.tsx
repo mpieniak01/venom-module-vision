@@ -140,5 +140,5 @@ export function useRoomContext(request: Transport["request"], room: LocationValu
   return {context, occupancy, loading: active && !!key && !current, failed: !!current?.failed,
     occupancyLoading: active && wantOccupancy && !!gridKey && gridRecord?.key !== gridKey,
     occupancyFailed: !!gridKey && gridRecord?.key === gridKey && !!gridRecord.failed,
-    refreshContext, request: wrappedRequest};
+    refreshContext, visualRefreshEpoch: epoch, request: wrappedRequest};
 }

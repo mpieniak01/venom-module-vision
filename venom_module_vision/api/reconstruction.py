@@ -314,6 +314,7 @@ def _group(operation_id, group_id):
         _store(),
         operation_id,
         _call(lambda: _spaces().registrations()),
+        _catalog(),
     )
     group = next(
         (item for item in coverage["groups"] if item["group_id"] == group_id), None
@@ -453,6 +454,20 @@ def history(
     room_id: Identifier | None = None,
     limit: Annotated[int, Query(ge=1, le=250)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
+    sort: Literal["newest", "oldest"] = "newest",
+    status: Literal["pending", "unavailable", "not_built"] | None = None,
+    usage: Literal["active", "archive"] | None = None,
+    result_id: Digest | None = None,
+    operation_id: Id | None = None,
+    active_result_id: Digest | None = None,
+    active_operation_id: Id | None = None,
+    active_group_id: Digest | None = None,
+    active_map_id: Identifier | None = None,
+    active_map_revision: Identifier | None = None,
+    active_map_sha256: Digest | None = None,
+    active_building_id: Identifier | None = None,
+    active_level_id: Identifier | None = None,
+    active_room_id: Identifier | None = None,
 ):
     _operator_only(request, response)
     if scope == "room":
@@ -461,8 +476,51 @@ def history(
         room = (building_id, level_id, room_id)
     else:
         room = None
+    active_fields = (
+        active_result_id,
+        active_operation_id,
+        active_group_id,
+        active_map_id,
+        active_map_revision,
+        active_map_sha256,
+        active_building_id,
+        active_level_id,
+        active_room_id,
+    )
+    active = None
+    if any(field is not None for field in active_fields):
+        if any(field is None for field in active_fields):
+            raise HTTPException(
+                422, "history_active_identity_required", headers=_NO_STORE
+            )
+        active = {
+            "result_id": active_result_id,
+            "operation_id": active_operation_id,
+            "group_id": active_group_id,
+            "map_ref": {
+                "map_id": active_map_id,
+                "revision": active_map_revision,
+                "sha256": active_map_sha256,
+            },
+            "room": {
+                "building_id": active_building_id,
+                "level_id": active_level_id,
+                "room_id": active_room_id,
+            },
+        }
     return _invoke(
         lambda: read_history(
-            _root(), _store(), _read_summary, room, limit=limit, offset=offset
+            _root(),
+            _store(),
+            _read_summary,
+            room,
+            limit=limit,
+            offset=offset,
+            sort=sort,
+            status=status,
+            usage=usage,
+            active=active,
+            result_id=result_id,
+            operation_id=operation_id,
         )
     )

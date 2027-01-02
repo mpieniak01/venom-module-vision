@@ -12,11 +12,12 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from venom_module_vision.api import reconstruction, scan_coverage, spaces
-from venom_module_vision.map_catalog import MapRef
+from venom_module_vision.map_catalog import MapCatalog, MapRef
 from venom_module_vision.scan_bundle import BundleView, CaptureManifest
 from venom_module_vision.scan_coverage import operation_coverage
 from venom_module_vision.scan_relocalization import ScenePolygon, unique_fit
-from venom_module_vision.scan_sessions import ScanError
+from venom_module_vision.scan_sessions import CreateScan, ScanError, ScanStore
+from venom_module_vision.shared_space import RegistrationSubmission, SharedSpaceCatalog
 from venom_module_vision.spatial_map import canonical_json
 
 
@@ -370,6 +371,7 @@ def test_real_coverage_endpoint_identifies_reconstruction_group(tmp_path, monkey
     app = FastAPI()
     for api in (scan_coverage, reconstruction):
         monkeypatch.setattr(api, "_store", lambda: store)
+        monkeypatch.setattr(api, "_catalog", lambda: MapCatalog(tmp_path / "maps"))
         monkeypatch.setattr(api, "_operator_only", lambda *_: None)
         app.include_router(api.router)
     monkeypatch.setattr(spaces, "_store", lambda: SimpleNamespace(registrations=list))
@@ -391,14 +393,14 @@ def test_real_coverage_endpoint_identifies_reconstruction_group(tmp_path, monkey
     }
 
 
-def test_concurrent_coverage_reads_wait_for_available_slot(monkeypatch):
+def test_concurrent_coverage_reads_wait_for_available_slot(monkeypatch, tmp_path):
     first_entered, second_requested, release_first = Event(), Event(), Event()
 
     def authorize(request, _response):
         if request.url.path.endswith("/second/coverage"):
             second_requested.set()
 
-    def read(_store, operation_id, _registrations):
+    def read(_store, operation_id, _registrations, _catalog):
         if operation_id == "first":
             first_entered.set()
             assert release_first.wait(3)
@@ -411,6 +413,9 @@ def test_concurrent_coverage_reads_wait_for_available_slot(monkeypatch):
         scan_coverage, "_spaces", lambda: SimpleNamespace(registrations=list)
     )
     monkeypatch.setattr(scan_coverage, "_store", lambda: object())
+    monkeypatch.setattr(
+        scan_coverage, "_catalog", lambda: MapCatalog(tmp_path / "maps")
+    )
     monkeypatch.setattr(scan_coverage, "operation_coverage", read)
     with ThreadPoolExecutor(max_workers=2) as pool, TestClient(app) as client:
         first = pool.submit(client.get, "/scans/first/coverage")
@@ -424,3 +429,146 @@ def test_concurrent_coverage_reads_wait_for_available_slot(monkeypatch):
             release_first.set()
         assert first.result(timeout=3).status_code == 200
         assert second.result(timeout=3).status_code == 200
+
+
+def test_overflowed_alignment_is_reported_as_unverified():
+    store = Store()
+    store.add(1)
+    store.add(
+        2,
+        scene=rotated(),
+        yaw=120,
+        position=(2, 1.5, 3),
+        continuation=continuation(2, yaw=10**400),
+    )
+    report = operation_coverage(store, "operation", [])
+    assert len(report["groups"]) == 2
+    assert (
+        report["groups"][1]["captures"][0]["reason"]
+        == "scene_relocalization_unverified"
+    )
+
+
+def test_qualified_capture_successor_registration_retains_exact_provenance(tmp_path):
+    # Use real immutable bundles, pending catalogue maps and measured registrations.
+    raw = Store()
+    raw.add(1, trajectories=True)
+    raw.add(2, yaw=30, trajectories=True)
+    store = ScanStore(tmp_path / "scans.sqlite3")
+    catalog = MapCatalog(tmp_path / "maps")
+    store.create(
+        CreateScan(
+            session_id="operation",
+            label="Room",
+            sources=["quest"],
+            building_id="home",
+            level_id="floor",
+            room_id="salon",
+            scan_profile="quest_comprehensive",
+        )
+    )
+    views = []
+    for key, view in raw.views.items():
+        attempt = store.begin_attempt(
+            "operation", canonical_json(view.manifest.model_dump(mode="json"))
+        )
+        for artifact, data in raw.data[key].items():
+            store.upload_bundle_chunk(
+                attempt.session_id,
+                key,
+                artifact,
+                0,
+                sha256(data).hexdigest(),
+                data,
+                None,
+            )
+        views.append(store.commit_bundle(attempt.session_id, key, None))
+    for view in views:
+        store.finish(view.session_id, catalog)
+
+    def qualify(view, *, revision="r2", changed=False):
+        pending = catalog.get(view.map.map_id, view.map.revision).document
+        assert pending.status == "pending"
+        layers = [
+            layer.model_copy(update={"status": "validated"}) for layer in pending.layers
+        ]
+        if changed:
+            layers[0] = layers[0].model_copy(
+                update={"vertices": [[x + 0.1, y, z] for x, y, z in layers[0].vertices]}
+            )
+        document = pending.model_copy(
+            update={
+                "revision": revision,
+                "previous_revision": pending.revision,
+                "status": "validated",
+                "layers": layers,
+            }
+        )
+        return catalog.import_map(document)
+
+    target, source = map(qualify, views)
+    other = qualify(views[1], revision="r3", changed=True)
+
+    def register(source):
+        def basis(record):
+            return {
+                **record.reference().model_dump(),
+                "frame_id": record.document.frame.id,
+                "unit": "m",
+                "metric_verified": True,
+            }
+
+        def controls(points, prefix):
+            return [
+                {"point_id": f"{prefix}-{i}", "source_xy": point, "target_xy": point}
+                for i, point in enumerate(points)
+            ]
+
+        request = RegistrationSubmission.model_validate_json(
+            canonical_json(
+                {
+                    "schema_version": 1,
+                    "building_id": "home",
+                    "level_id": "floor",
+                    "origin": "measured",
+                    "evidence_sha256": "a" * 64,
+                    "registration": {
+                        "version": 1,
+                        "source": basis(source),
+                        "target": basis(target),
+                        "fit": controls([[-4, -4], [4, -4], [-4, 4], [4, 4]], "fit"),
+                        "check": controls([[-1, 0], [1, 0], [0, 1]], "check"),
+                        "max_fit_error_m": 0.1,
+                        "max_check_error_m": 0.1,
+                    },
+                    "qualification": {
+                        "minimum_xy_m": [-2, -2],
+                        "maximum_xy_m": [2, 2],
+                        "error_bound_m": 0.05,
+                    },
+                }
+            )
+        )
+        registration = SharedSpaceCatalog(catalog).store_registration(request)
+        assert registration.record.status == "registered"
+        return registration
+
+    changed_registration = register(other)
+    assert (
+        len(
+            operation_coverage(store, "operation", [changed_registration], catalog)[
+                "groups"
+            ]
+        )
+        == 2
+    )
+    registration = register(source)
+    report = operation_coverage(
+        store, "operation", [registration, changed_registration], catalog
+    )
+    assert len(report["groups"]) == 1
+    group = report["groups"][0]
+    assert group["alignment"] == "registered"
+    assert group["target_map"] == target.reference().model_dump()
+    assert group["coverage"]["paired_bins"] == 2
+    assert group["captures"][1]["registration_sha256"] == registration.sha256

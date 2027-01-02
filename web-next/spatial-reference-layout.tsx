@@ -169,14 +169,36 @@ const labels = {
   en: {title:"Shared Quest and H40 reference map", rug:"Rug · visible portion and edges", calibration:"Measured points A–D", stripe:"Rug black stripe", cabinet:"Cabinet front", pose:"Rider-Pi · point G (front)", estimate:"Last confirmed placement. Estimated map alignment.", details:"Alignment accuracy", plane:"Cabinet surface error (RMS)", lateral:"Difference between two lateral position estimates", h40:"H40 frame error (RMS)", overlap:"H40 / Quest outline overlap (IoU)", local:"Rug calibration revision", source:"Source geometry"},
 };
 
+function roomInteriorPoint(floor: XY[]): readonly [number, number] | undefined {
+  if (floor.length < 3) return undefined;
+  const heights = [...new Set(floor.map(([, y]) => y))].sort((a, b) => a - b);
+  if (heights.length < 2) return undefined;
+  // Intersect a central scanline with the polygon, avoiding vertices.
+  const middle = (heights[0] + heights[heights.length - 1]) / 2;
+  const above = heights.find(y => y > middle);
+  const y = heights.includes(middle) && above !== undefined ? (middle + above) / 2 : middle;
+  const crossings = floor.flatMap(([x0, y0], index) => {
+    const [x1, y1] = floor[(index + 1) % floor.length];
+    if ((y0 > y) === (y1 > y)) return [];
+    return [x0 + (y - y0) * (x1 - x0) / (y1 - y0)];
+  }).sort((a, b) => a - b);
+  let bestWidth = 0;
+  let point: readonly [number, number] | undefined;
+  // Consecutive pairs of crossings are inside even a concave floor.
+  for (let i = 0; i + 1 < crossings.length; i += 2) {
+    const width = crossings[i + 1] - crossings[i];
+    if (width > bestWidth) {
+      bestWidth = width;
+      point = [(crossings[i] + crossings[i + 1]) / 2, -y];
+    }
+  }
+  return point;
+}
+
 export function ReferenceTexturedModel({layout: sourceLayout, lang, embedded = false, showMetrics = true}: Readonly<{layout: ReferenceLayout; lang: Language; embedded?: boolean; showMetrics?: boolean}>) {
   const layout = alignLayout(sourceLayout);
   const supplement = layout.quest_supplement;
-  const floor = layout.floor;
-  const interiorPoint = floor.length ? [
-    (Math.min(...floor.map(([x]) => x)) + Math.max(...floor.map(([x]) => x))) / 2,
-    -(Math.min(...floor.map(([, y]) => y)) + Math.max(...floor.map(([, y]) => y))) / 2,
-  ] as const : undefined;
+  const interiorPoint = roomInteriorPoint(layout.floor);
   const supplementText = supplementLabels[lang];
   const textureText = textureLabels[lang];
   const texture = supplement?.group_model?.texture;

@@ -1,4 +1,5 @@
 import json
+import os
 from hashlib import sha256
 
 from fastapi import FastAPI
@@ -81,9 +82,11 @@ def test_reconstruction_history_exact_room_scope_and_archives(tmp_path, monkeypa
     group = "a" * 64
     exact = "b" * 64
     wrong = "c" * 64
+    malformed = "e" * 64
     for result_id, digest in (
         (exact, sha256(raw_manifest).hexdigest()),
         (wrong, "d" * 64),
+        (malformed, None),
     ):
         result_dir = root / "operations" / "operation" / group / result_id
         result_dir.mkdir(parents=True)
@@ -91,15 +94,77 @@ def test_reconstruction_history_exact_room_scope_and_archives(tmp_path, monkeypa
             "result_id": result_id,
             "group_id": group,
             "operation_id": "operation",
-            "status": "pending",
-            "accepted_captures": [{"capture_id": CAPTURE, "manifest_sha256": digest}],
+            "status": "unavailable" if result_id == exact else "pending",
+            "map_ref": {"map_id": "scene", "revision": "r1", "sha256": "f" * 64},
+            "accepted_captures": (
+                [{"capture_id": CAPTURE, "manifest_sha256": digest}]
+                if digest is not None
+                else [None]
+            ),
             "artifacts": [],
             "scene": {"texture": {"area_fraction": 0.6}},
         }
         (result_dir / "summary.json").write_text(json.dumps(summary))
+        os.utime(result_dir, (1000, 1000))
     data = client.get(history + query).json()
-    assert data["total"] == 4 and data["damaged"] == 1
+    assert data["total"] == 3 and data["damaged"] == 2
     group_result = next(r for r in data["results"] if r["result_id"] == exact)
     assert group_result["texture"] == {"area_fraction": 0.6}
     assert group_result["operation_id"] == "operation"
     assert not any(r["result_id"] == wrong for r in data["results"])
+
+    assert data["statuses"] == ["pending", "unavailable"]
+    assert (
+        client.get(history + query + "&sort=oldest&limit=1").json()["results"][0][
+            "result_id"
+        ]
+        == exact
+    )
+    filtered = client.get(history + query + "&status=unavailable&limit=1").json()
+    assert filtered["total"] == 1
+    assert filtered["results"][0]["result_id"] == exact
+    direct = client.get(
+        history + query + f"&result_id={exact}&operation_id=operation&offset=100"
+    ).json()
+    assert direct["total"] == 1 and direct["offset"] == 0
+    assert direct["results"][0]["result_id"] == exact
+    assert (
+        client.get(history + query + f"&result_id={exact}&operation_id=other").json()[
+            "total"
+        ]
+        == 0
+    )
+    assert (
+        client.get(
+            history + query.replace("salon", "kitchen") + f"&result_id={exact}"
+        ).json()["total"]
+        == 0
+    )
+    active_params = {
+        "scope": "all",
+        "active_result_id": exact,
+        "active_operation_id": "operation",
+        "active_group_id": group,
+        "active_map_id": "scene",
+        "active_map_revision": "r1",
+        "active_map_sha256": "f" * 64,
+        "active_building_id": "home",
+        "active_level_id": "first",
+        "active_room_id": "salon",
+    }
+    archive_only = client.get(
+        history, params={**active_params, "usage": "archive", "limit": 1}
+    ).json()
+    assert archive_only["total"] == 2
+    assert archive_only["active_result"]["result_id"] == exact
+    assert archive_only["results"][0]["result_id"] != exact
+    active_only = client.get(
+        history, params={**active_params, "usage": "active"}
+    ).json()
+    assert active_only["total"] == 1 and active_only["results"][0]["result_id"] == exact
+    wrong_active = client.get(
+        history,
+        params={**active_params, "active_map_sha256": "0" * 64, "usage": "archive"},
+    ).json()
+    assert wrong_active["total"] == 3 and wrong_active["active_result"] is None
+    assert client.get(history + query + f"&active_result_id={exact}").status_code == 422

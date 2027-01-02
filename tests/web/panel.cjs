@@ -477,9 +477,13 @@ async function run() {
         })));
         return route.fulfill({ json: {schema_version: 1, sessions, attempts, results: [], offset: 0, limit: 250, total: 0, damaged: 0} });
       }
-      if (!origin && req.url().startsWith(base + "/api/vision/v1/reconstruction/captures/capture-test")) {
+      if (!origin && req.url() === base + "/api/vision/v1/reconstruction/captures/capture-test") {
         const capture_id = "capture-test";
-        if (req.method() === "GET") return route.fulfill({ json: {capture_id, status: "not_built"} });
+        assert.equal(req.method(), "GET");
+        return route.fulfill({ json: {capture_id, status: "not_built"} });
+      }
+      if (!origin && req.url() === base + "/api/vision/v1/reconstruction/captures/capture-test/build") {
+        const capture_id = "capture-test";
         assert.equal(req.method(), "POST");
         assert.deepEqual(req.postDataJSON(), {});
         return route.fulfill({ json: {capture_id, result_id:"result-test", status:"pending",

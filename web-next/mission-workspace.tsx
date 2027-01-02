@@ -22,7 +22,7 @@ const words = {
   unavailable: ["Brak wspólnej siatki ze skalą i zajętością. Zweryfikuj źródła i rejestrację w modelu pokoju.", "No shared metric occupancy grid. Verify sources and registration in the room model.", "Kein gemeinsames metrisches Belegungsraster. Quellen und Registrierung im Raummodell prüfen."],
   unsupported: ["Siatka przekracza obsługiwane parametry planera offline.", "The grid exceeds the offline planner limits.", "Das Raster überschreitet die Grenzen des Offline-Planers."],
   pose: ["A oznacza hipotetyczny start. Bieżące położenie robotów i ruch pozostają niepotwierdzone.", "A is a hypothetical start. Current robot poses and motion remain unverified.", "A ist ein hypothetischer Start. Roboterpositionen und Fahrt sind unbestätigt."],
-  fixedPose: ["Start A = G · Rider-Pi i Loona · wybierz cel B.", "Start A = G · Rider-Pi and Loona · choose goal B.", "Start A = G · Rider-Pi und Loona · Ziel B wählen."],
+  fixedPose: ["Domyślny start G · Rider-Pi i Loona · wybierz start A i cel B.", "Default start G · Rider-Pi and Loona · select start A and goal B.", "Standardstart G · Rider-Pi und Loona · Start A und Ziel B wählen."],
   estimatedFree: ["Przejezdne wg modelu", "Traversable according to model", "Laut Modell befahrbar"],
   restoreStart: ["Przywróć start G", "Restore start G", "Start G wiederherstellen"],
   profile: ["Profil przykładowy · promień z marginesem", "Example profile · radius with margin", "Beispielprofil · Radius mit Sicherheitsabstand"],

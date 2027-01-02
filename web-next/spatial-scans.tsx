@@ -459,11 +459,16 @@ export function SpatialScans({ request, uuid, t, onOpenMap, renderPreview, works
   const selectedMember = scopedSessions?.find(item => item.session_id === selected);
   const selectedRoot = selectedMember?.parent_session_id ?? selectedMember?.session_id ??
     (selected ? lastRootId : undefined);
-  const isActive = (item: Session) => item.status === "open" || item.status === "finalizing";
+  const recentAttempts = validAttempts(lastSession?.attempts) ? lastSession.attempts : [];
+  const isActive = (item: Session) => {
+    const attempt = recentAttempts.find(value => value.session_id === item.session_id && value.updated_ms >= item.updated_ms);
+    if (attempt) return attempt.status === "open" || attempt.status === "finalizing" || attempt.transfer_status === "uploading";
+    return item.status === "open" || item.status === "finalizing" || item.sources.some(source => source.bundle?.status === "uploading");
+  };
   // A just-finished or explicitly deep-linked operation can remain selected.
   // Closed unrelated operations belong in the catalogue, never the active list.
   const operationGroups = mode === "legacy" ? scopedGroups : scopedGroups?.filter(group =>
-    isActive(group.root) || group.root.session_id === selectedRoot);
+    group.members.some(isActive) || group.root.session_id === selectedRoot);
   const visibleSessions = operationGroups?.flatMap(group => group.members);
   const operations = operationGroups?.map(group => group.root);
 
@@ -537,12 +542,12 @@ export function SpatialScans({ request, uuid, t, onOpenMap, renderPreview, works
               });
             }
           }
-          const rootAttempt = validAttempts(result.attempts) ? result.attempts.find(attempt => !attempt.parent_session_id) : undefined;
-          const rootStillActive = mode === "active" && Boolean(result.parent_session_id) &&
-            (rootAttempt?.status === "open" || rootAttempt?.status === "finalizing");
-          done = (result.status === "finished" || result.status === "cancelled") && !rootStillActive;
           const transferring = result.sources.some(source => source.bundle?.status === "uploading") ||
             (validAttempts(result.attempts) && result.attempts.some(attempt => attempt.transfer_status === "uploading"));
+          const otherActiveAttempts = validAttempts(result.attempts) && result.attempts.some(attempt =>
+            attempt.status === "open" || attempt.status === "finalizing");
+          done = (result.status === "finished" || result.status === "cancelled") &&
+            !transferring && !otherActiveAttempts;
           delay = transferring || lastUpdated !== result.updated_ms ? 3000 : Math.min(delay * 2, 15000);
           lastUpdated = result.updated_ms;
         } catch {

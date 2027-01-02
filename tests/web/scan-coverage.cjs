@@ -72,6 +72,7 @@ async function run() {
     const page = await browser.newPage({ viewport:{width:390,height:844} });
     const calls = [], errors = [];
     let activeRoot = false;
+    let activeChild = false;
     page.on("pageerror", error => errors.push(error.message));
     await page.exposeFunction("mock", (path, init) => {
       calls.push({path,method:init.method});
@@ -82,7 +83,9 @@ async function run() {
       if (path === groupPath + "/build") return {operation_id:"operation",group_id:"b".repeat(64),status:"pending",result_id:"result-1",counts:{points:20,triangles:10,colored_vertices:0},captures:{accepted:2,rejected:0},qualification:{geometry:"pending",color:"unavailable",reasons:["color_registration_unavailable"]}};
       assert.equal(init.method,"GET");
       const values = sessions.map(session => ({...session, ...(activeRoot && session.session_id === "operation" ? {status:"open"} : {}),
-        attempts:session.attempts.map(attempt => activeRoot && attempt.session_id === "operation" ? {...attempt,status:"open"} : attempt)}));
+        sources:session.sources.map(source => activeChild && session.session_id === "attempt-two" ? {...source,bundle:{...source.bundle,status:"uploading"}} : source),
+        attempts:session.attempts.map(attempt => activeRoot && attempt.session_id === "operation" ? {...attempt,status:"open"} :
+          activeChild && attempt.session_id === "attempt-two" ? {...attempt,transfer_status:"uploading"} : attempt)}));
       if (path === "/api/vision/v1/scans") return {sessions:[...values].reverse()};
       if (path === "/api/vision/v1/scans/operation/coverage") return aggregate;
       const session = values.find(item => path === "/api/vision/v1/scans/" + item.session_id);
@@ -190,6 +193,21 @@ async function run() {
       "The open operation remains selected after another client completes it");
     assert(!calls.slice(beforeExternalFinish).some(call=>call.path === "/api/vision/v1/scans"),
       "Operation status changes are discovered from the existing detail poll");
+    activeChild = true;
+    const beforeChildUpload = calls.length;
+    await open("?active");
+    await page.locator("[data-scan-session=finished]").waitFor();
+    assert.equal(await page.getByLabel("Wybierz skan").inputValue(),"operation");
+    const rootPolls = () => calls.slice(beforeChildUpload).filter(call => call.path === "/api/vision/v1/scans/operation").length;
+    await page.locator("[data-scan-attempt=attempt-two]").getByText("Transfer w toku").waitFor();
+    activeChild = false;
+    const delay = 100;
+    for (let i=0; i<100 && rootPolls()<2; i++) await new Promise(resolve => setTimeout(resolve,delay));
+    assert.ok(rootPolls()>=2,"Finished root must continue polling while a child uploads");
+    await page.locator("[data-scan-attempt=attempt-two]").getByText("Transfer zakończony").waitFor();
+    const finishedPolls = rootPolls();
+    await new Promise(resolve => setTimeout(resolve,3500));
+    assert.equal(rootPolls(),finishedPolls,"Polling stops when all attempts and uploads complete");
     assert.deepEqual(errors,[]);
     console.log("Scan coverage, active operation separation and attempt navigation verified");
   } finally { await browser.close(); }

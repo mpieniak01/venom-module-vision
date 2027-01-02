@@ -233,7 +233,7 @@ export function RoomWorkspace({request, uuid, t, lang, active, missionFrames, ca
       <div hidden={!spatialVisible}>
         <SpatialMaps request={state.request} uuid={uuid} t={t} lang={lang} active={active && spatialVisible} onCamera={onCamera}
           workspace={{section: spatialVisible ? section : "map", room, onRoom: changeRoom, onSection: setSection, onNavigate: () => changeSection("navigation"), context: state.context,
-            occupancy: state.occupancy, requestOccupancy: setSpatialOccupancy, refreshContext: state.refreshContext, onDirty: markDirty, canLeave,
+            occupancy: state.occupancy, requestOccupancy: setSpatialOccupancy, refreshContext: state.refreshContext, visualRefreshEpoch: state.visualRefreshEpoch, onDirty: markDirty, canLeave,
             calibration: <CalibrationTools key={JSON.stringify(room)} request={state.request} t={t} frames={calibrationFrames} room={room} onDirty={markDirty}/>,
             diagnostics: <DiagnosticWorkspace request={state.request} t={t} lang={lang} room={room} frames={() => missionFrames.current}/>}}/>
       </div>

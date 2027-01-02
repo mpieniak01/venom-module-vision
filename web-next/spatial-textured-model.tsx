@@ -13,10 +13,11 @@ function disposeModel(model: Object3D) {
   const materials = new Set<{ dispose(): void }>();
   const textures = new Set<Texture>();
   model.traverse(object => {
-    if (!("isMesh" in object) || !object.isMesh) return;
-    const mesh = object as import("three").Mesh;
-    geometries.add(mesh.geometry);
-    for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+    if (!("isMesh" in object && object.isMesh) && !("isPoints" in object && object.isPoints) &&
+        !("isLine" in object && object.isLine)) return;
+    const renderable = object as import("three").Mesh | import("three").Points | import("three").Line;
+    geometries.add(renderable.geometry);
+    for (const material of Array.isArray(renderable.material) ? renderable.material : [renderable.material]) {
       materials.add(material);
       for (const value of Object.values(material)) {
         if (value?.isTexture) textures.add(value);
@@ -41,6 +42,7 @@ export function TexturedRoomModel({ url, t, transform, interiorPoint, embedded =
   const host = useRef<HTMLDivElement>(null);
   const setView = useRef<(view: View) => void>(() => undefined);
   const [view, setActiveView] = useState<View>("inside");
+  const [insideAvailable, setInsideAvailable] = useState(true);
   const [open, setOpen] = useState(embedded);
   const [state, setState] = useState<"loading" | "ready" | "error">("loading");
   const [attempt, setAttempt] = useState(0);
@@ -96,6 +98,8 @@ export function TexturedRoomModel({ url, t, transform, interiorPoint, embedded =
       const size = bounds.getSize(new THREE.Vector3());
       const span = Math.max(size.x, size.y, size.z);
       if (bounds.isEmpty() || !Number.isFinite(span) || span <= 0) throw new Error("model_bounds");
+      const canInspectInside = Math.min(size.x, size.y, size.z) > Math.max(0.02, span * 0.02);
+      setInsideAvailable(canInspectInside);
 
       const renderer = new THREE.WebGLRenderer({ antialias: true });
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -174,7 +178,8 @@ export function TexturedRoomModel({ url, t, transform, interiorPoint, embedded =
       canvas.addEventListener("lostpointercapture", pointerEnd);
       canvas.addEventListener("wheel", wheel, {passive: false});
       canvas.addEventListener("keydown", keyDown);
-      setView.current = view => {
+      setView.current = requestedView => {
+        const view = requestedView === "inside" && !canInspectInside ? "overview" : requestedView;
         mode = view;
         setActiveView(view);
         drag = undefined;
@@ -190,7 +195,7 @@ export function TexturedRoomModel({ url, t, transform, interiorPoint, embedded =
           look(0,0);
         } else {
           // A horizontal section reveals the interior while the full mesh remains in the GLB.
-          renderer.clippingPlanes = [new THREE.Plane(new THREE.Vector3(0, -1, 0), bounds.min.y + size.y * 0.72)];
+          renderer.clippingPlanes = canInspectInside ? [new THREE.Plane(new THREE.Vector3(0, -1, 0), bounds.min.y + size.y * 0.72)] : [];
           camera.position.copy(center).add(new THREE.Vector3(span * 0.59, span * 0.56, span * 0.70));
           controls.target.copy(center);
           controls.update();
@@ -239,13 +244,13 @@ export function TexturedRoomModel({ url, t, transform, interiorPoint, embedded =
       <a href={url} download>{t("scanArtifactDownload")} GLB</a>
     </div>
     {open && <>
-      <div className={styles.viewport} aria-label={t("textureModelInside")} ref={host}/>
+      <div className={styles.viewport} aria-label={t(insideAvailable ? "textureModelInside" : "textureModelOverview")} ref={host}/>
       {state === "loading" && <p role="status">{t("loading")}</p>}
       {state === "error" && <p role="alert">{t("textureModelError")} <button onClick={() => setAttempt(value => value + 1)}>{t("retry")}</button></p>}
       {state === "ready" && <>
         <div className={styles.actions}>
-          <button aria-pressed={view === "inside"} onClick={() => setView.current("inside")}>{t("textureModelInside")}</button>
-          <button aria-pressed={view === "overview"} onClick={() => setView.current("overview")}>{t("textureModelSection")}</button>
+          <button disabled={!insideAvailable} aria-pressed={view === "inside"} onClick={() => setView.current("inside")}>{t("textureModelInside")}</button>
+          <button aria-pressed={view === "overview"} onClick={() => setView.current("overview")}>{t(insideAvailable ? "textureModelSection" : "textureModelOverview")}</button>
         </div>
         <p>{t(view === "inside" ? "textureModelInsideControls" : "textureModelControls")}</p>
       </>}

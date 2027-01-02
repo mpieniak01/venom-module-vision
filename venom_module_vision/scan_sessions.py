@@ -1,5 +1,6 @@
 """Persistent operator scan sessions and staged pending maps."""
 
+import builtins
 import json
 import sqlite3
 import time
@@ -55,6 +56,7 @@ from .spatial_map import (
 
 MAX_RECONSTRUCTION_BYTES = 128 * 1024 * 1024
 MAX_OPEN_SESSIONS = 8
+MAX_OPERATION_CAPTURES = 128
 MAX_SESSIONS = 1024
 ScanId = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")]
 SourceState = Literal["waiting", "unavailable", "failed", "ready", "published"]
@@ -432,7 +434,7 @@ class ScanStore:
                 )
             return scan
 
-    def attempts(self, operation_id: str) -> list[ScanAttemptSummary]:
+    def attempts(self, operation_id: str) -> builtins.list[ScanAttemptSummary]:
         self._validate_id(operation_id)
         if not self.path.exists():
             raise ScanError("scan_not_found")
@@ -442,7 +444,7 @@ class ScanStore:
 
     def _attempts_locked(
         self, connection, operation_id: str
-    ) -> list[ScanAttemptSummary]:
+    ) -> builtins.list[ScanAttemptSummary]:
         operation = self._read(connection, operation_id)
         if (
             operation.parent_session_id is not None
@@ -793,6 +795,16 @@ class ScanStore:
             (manifest.capture_id,),
         ).fetchone():
             raise ScanError("scan_transfer_conflict")
+        if scan.scan_profile == "quest_comprehensive":
+            operation_id = scan.parent_session_id or session_id
+            attempts = connection.execute(
+                "SELECT COUNT(*) FROM capture_bundles AS bundles "
+                "JOIN sessions ON sessions.id = bundles.session_id "
+                "WHERE sessions.id=? OR json_extract(sessions.record, '$.parent_session_id')=?",
+                (operation_id, operation_id),
+            ).fetchone()[0]
+            if attempts >= MAX_OPERATION_CAPTURES:
+                raise ScanError("scan_capacity")
         total_size = sum(artifact.size_bytes for artifact in manifest.artifacts)
         reserved = connection.execute(
             "SELECT COALESCE(SUM(total_size),0) FROM capture_bundles"

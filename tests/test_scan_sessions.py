@@ -1585,3 +1585,48 @@ def test_quest_pairing_resets_stale_progress_and_rejects_rotated_token(
         ).status_code
         == 409
     )
+
+
+def test_attempt_type_annotations_use_builtin_list():
+    from typing import get_type_hints
+
+    from venom_module_vision.scan_sessions import ScanAttemptSummary
+
+    for method in (ScanStore.attempts, ScanStore._attempts_locked):
+        assert get_type_hints(method)["return"] == list[ScanAttemptSummary]
+
+
+def test_operation_attempt_capacity_preserves_committed_coverage(tmp_path, monkeypatch):
+    monkeypatch.setattr("venom_module_vision.scan_sessions.MAX_OPERATION_CAPTURES", 2)
+    store = ScanStore(tmp_path / "scans.sqlite3")
+    store.create(comprehensive_request())
+    manifest, payloads = capture_payload()
+    payloads["rgb"] = b"rgb"
+    manifest["artifacts"][-1].update(size_bytes=3, sha256=sha256(b"rgb").hexdigest())
+    root = "scan_full"
+    first = json.dumps(manifest).encode()
+    attempt = store.begin_attempt(root, first)
+    for key, data in payloads.items():
+        store.upload_bundle_chunk(
+            attempt.session_id,
+            attempt.capture_id,
+            key,
+            0,
+            sha256(data).hexdigest(),
+            data,
+            None,
+        )
+    committed = store.commit_bundle(attempt.session_id, attempt.capture_id, None)
+    second = json.dumps({**manifest, "capture_id": "capture-" + "b" * 32}).encode()
+    pending = store.begin_attempt(root, second)
+    third = json.dumps({**manifest, "capture_id": "capture-" + "c" * 32}).encode()
+    with pytest.raises(ScanError, match="scan_capacity"):
+        store.begin_attempt(root, third)
+    assert len(store.attempts(root)) == 2
+    assert store.begin_attempt(root, first) == committed
+    assert store.begin_attempt(root, second) == pending
+    store.cancel(pending.session_id)
+    assert store.begin_attempt(root, third).status == "uploading"
+    from venom_module_vision.scan_coverage import operation_coverage
+
+    assert len(operation_coverage(store, root, [])["groups"]) == 1

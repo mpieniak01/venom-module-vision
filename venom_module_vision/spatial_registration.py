@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 import numpy as np
-from pydantic import Field, model_validator
+from pydantic import Field, FiniteFloat, model_validator
 
 from .map_catalog import MapCatalog
 from .sources import Contract
@@ -272,7 +272,7 @@ class SpatialRegistration(Contract):
     ]
     method: Literal["se3"] = "se3"
     rotation: tuple[Point3, Point3, Point3] | None = None
-    translation_m: Point3 | None = None
+    translation_m: tuple[FiniteFloat, FiniteFloat, FiniteFloat] | None = None
     fit: ControlErrors | None = None
     check: ControlErrors | None = None
 

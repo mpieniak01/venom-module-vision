@@ -811,6 +811,13 @@ def build(archive: Archive, settings: BuildSettings):
     )
 
 
+def _scene_layer_id(layer_id):
+    # Reserve the digest namespace to avoid aliases with otherwise short IDs.
+    if len(layer_id) <= 122 and not layer_id.startswith("hash-"):
+        return "scene-" + layer_id
+    return "scene-hash-" + sha256(layer_id.encode()).hexdigest()
+
+
 def _export(report, arrays, axes, digest, source_metadata, scene=None):
     points, colors, observed, faces = arrays
     result_id = sha256(canonical_json(report)).hexdigest()
@@ -860,7 +867,7 @@ def _export(report, arrays, axes, digest, source_metadata, scene=None):
                     source_revision=result_id,
                     frame_id=frame_id,
                     status="pending",
-                    layer_id="scene-" + original.layer_id,
+                    layer_id=_scene_layer_id(original.layer_id),
                 )
                 layers.append(data)
         document = MapDocument.model_validate_json(
@@ -901,6 +908,7 @@ def _export(report, arrays, axes, digest, source_metadata, scene=None):
                     scene_arrays[1],
                     scene.face_frame_ids,
                     scene.face_uv_px,
+                    scene.face_depth_m,
                     scene.images,
                 )
             else:
@@ -947,6 +955,7 @@ class SceneColor:
         self.frames = 0
         self.face_frame_ids = np.full(len(self.faces), -1, dtype=np.int32)
         self.face_uv_px = np.zeros((len(self.faces), 3, 2), dtype=np.float32)
+        self.face_depth_m = np.zeros((len(self.faces), 3), dtype=np.float32)
         self.face_scores = np.zeros(len(self.faces), dtype=np.float64)
         self.face_support = np.zeros(len(self.faces), dtype=np.uint8)
         self.face_area_m2 = _face_areas(self.points, self.faces)
@@ -1038,9 +1047,18 @@ class SceneColor:
         selected = eligible[keep]
         if not len(selected):
             return
-        self._retain_texture(item, selected, score[keep], projected[keep], support=2)
+        optical_depth = np.zeros(len(self.points), dtype=np.float32)
+        optical_depth[visible] = rgb_optical[:, 2]
+        self._retain_texture(
+            item,
+            selected,
+            score[keep],
+            projected[keep],
+            optical_depth[self.faces[selected]],
+            support=2,
+        )
 
-    def _retain_texture(self, item, selected, scores, projected, support):
+    def _retain_texture(self, item, selected, scores, projected, depths, support):
         image = b64decode(item.rgb.jpeg_base64)
         # Discard unused source frames and bound retained verified JPEG bytes.
         existing = self.face_frame_ids.copy()
@@ -1064,6 +1082,7 @@ class SceneColor:
         self.face_scores[selected] = scores
         self.face_frame_ids[selected] = frame_id
         self.face_uv_px[selected] = projected
+        self.face_depth_m[selected] = depths
         self.face_support[selected] = support
 
     def observe_visibility(self, item, frame, rotation, translation):
@@ -1193,7 +1212,12 @@ class SceneColor:
         selected = eligible[visible]
         if len(selected):
             self._retain_texture(
-                item, selected, score[visible], projected[visible], support=1
+                item,
+                selected,
+                score[visible],
+                projected[visible],
+                triangles[visible, :, 2],
+                support=1,
             )
 
     def texture_summary(self):
@@ -1476,7 +1500,7 @@ def build_group(operation_id, group, archive_factory, settings: BuildSettings):
         "anchor_capture_id": anchor_id,
         "room": anchor.room,
         "scene_map_ref": anchor.scene_map_ref,
-        "algorithm": "quest_continuation_scene_rgbd_surface_v3",
+        "algorithm": "quest_continuation_scene_rgbd_surface_v4",
         "settings": settings.model_dump(mode="json"),
         "status": "pending" if len(points) or scene_present else "unavailable",
         "frame": {

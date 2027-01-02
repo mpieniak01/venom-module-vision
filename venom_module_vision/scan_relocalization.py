@@ -201,7 +201,7 @@ def verify_fit(source, target, alignment):
             or abs(rms - result.rms) > 0.005
         ):
             return None
-    except (ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError, OverflowError):
         return None
     return result
 

@@ -177,7 +177,7 @@ def _untextured(glb, points, faces, colors):
     )
 
 
-def _textured(glb, points, faces, frame_ids, uv_pixels, images):
+def _textured(glb, points, faces, frame_ids, uv_pixels, depths_m, images):
     count = len(faces)
     columns = min(_GRID, math.ceil(math.sqrt(count)))
     rows = math.ceil(count / columns)
@@ -194,8 +194,8 @@ def _textured(glb, points, faces, frame_ids, uv_pixels, images):
     uv = ((offsets[:, None, :] + corners + 0.5) / [width, height]).astype("<f4")
 
     # Decode each original image once per atlas, then sample the actual source
-    # triangle. UVs are projected by the calibrated camera; affine interpolation
-    # is local to the individual (small) native Scene triangles.
+    # triangle. Tile barycentrics represent 3D surface points. Interpolate
+    # homogeneous camera coordinates, then divide by the interpolated optical depth.
     for frame_id in np.unique(frame_ids):
         raw = images[int(frame_id)]
         source = cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR)
@@ -209,7 +209,11 @@ def _textured(glb, points, faces, frame_ids, uv_pixels, images):
                 or np.any(triangle >= [source.shape[1], source.shape[0]])
             ):
                 raise ValueError("texture_source_uv_out_of_bounds")
-            sample = (weights @ triangle).reshape(_TILE, _TILE, 2).astype(np.float32)
+            weighted_depth = weights * depths_m[index]
+            sample = (weighted_depth @ triangle) / weighted_depth.sum(
+                axis=1, keepdims=True
+            )
+            sample = sample.reshape(_TILE, _TILE, 2).astype(np.float32)
             tile = cv2.remap(
                 source, sample, None, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE
             )
@@ -229,7 +233,7 @@ def _textured(glb, points, faces, frame_ids, uv_pixels, images):
 
 
 def build_texture_glb(
-    points, faces, colors, face_frame_ids, face_uv_px, images
+    points, faces, colors, face_frame_ids, face_uv_px, face_depth_m, images
 ) -> bytes:
     """Use only captured pixels for observed triangles and preserve unknown faces."""
     points = np.asarray(points)
@@ -237,6 +241,7 @@ def build_texture_glb(
     colors = np.asarray(colors)
     frame_ids = np.asarray(face_frame_ids)
     uv = np.asarray(face_uv_px)
+    depths = np.asarray(face_depth_m)
     if (
         points.ndim != 2
         or points.shape[1] != 3
@@ -252,6 +257,9 @@ def build_texture_glb(
         or frame_ids.shape != (len(faces),)
         or not np.issubdtype(frame_ids.dtype, np.integer)
         or uv.shape != (len(faces), 3, 2)
+        or depths.shape != (len(faces), 3)
+        or not np.isfinite(depths[frame_ids >= 0]).all()
+        or np.any(depths[frame_ids >= 0] <= 0)
         or not set(np.unique(frame_ids[frame_ids >= 0])).issubset(images)
     ):
         raise ValueError("invalid_texture_atlas_input")
@@ -260,5 +268,13 @@ def build_texture_glb(
     textured = np.flatnonzero(frame_ids >= 0)
     for start in range(0, len(textured), _CAPACITY):
         batch = textured[start : start + _CAPACITY]
-        _textured(glb, points, faces[batch], frame_ids[batch], uv[batch], images)
+        _textured(
+            glb,
+            points,
+            faces[batch],
+            frame_ids[batch],
+            uv[batch],
+            depths[batch],
+            images,
+        )
     return glb.encode()

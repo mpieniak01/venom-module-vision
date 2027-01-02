@@ -58,7 +58,12 @@ def _attempt_record(attempt) -> dict:
 def _result_record(path, summary, operation_id, session, saved_ms):
     """Return public identifiers/metadata only. Artifact hashes are verified on download."""
     artifacts = []
-    for item in summary.get("artifacts", []):
+    entries = summary.get("artifacts", [])
+    if not isinstance(entries, list):
+        raise ValueError("invalid_artifact_list")
+    for item in entries:
+        if not isinstance(item, dict):
+            raise ValueError("invalid_artifact_record")
         kind = item.get("kind")
         size = item.get("size_bytes")
         digest = item.get("sha256")
@@ -111,6 +116,9 @@ def _result_record(path, summary, operation_id, session, saved_ms):
             group_id=summary["group_id"], group_sha256=summary.get("group_sha256")
         )
         for key in ("accepted_captures", "rejected_captures"):
+            entries = summary.get(key, [])
+            if not isinstance(entries, list):
+                raise ValueError("invalid_capture_list")
             result[key] = [
                 {
                     field: item[field]
@@ -125,7 +133,7 @@ def _result_record(path, summary, operation_id, session, saved_ms):
                     )
                     if field in item
                 }
-                for item in summary.get(key, [])
+                for item in entries
                 if isinstance(item, dict)
             ]
     else:
@@ -136,6 +144,20 @@ def _result_record(path, summary, operation_id, session, saved_ms):
     return result
 
 
+def _matches_active(record, active):
+    if active is None:
+        return False
+    map_ref = record.get("map_ref")
+    return (
+        isinstance(map_ref, dict)
+        and record.get("result_id") == active["result_id"]
+        and record.get("operation_id") == active["operation_id"]
+        and record.get("group_id") == active["group_id"]
+        and map_ref == active["map_ref"]
+        and record["room"] == active["room"]
+    )
+
+
 def read_history(
     root: Path,
     store: ScanStore,
@@ -144,6 +166,12 @@ def read_history(
     *,
     limit: int,
     offset: int,
+    sort: str = "newest",
+    status: str | None = None,
+    usage: str | None = None,
+    active: dict | None = None,
+    result_id: str | None = None,
+    operation_id: str | None = None,
 ) -> dict:
     """Discover saved results using session ownership; never recompute a current group.
 
@@ -157,6 +185,7 @@ def read_history(
     attempts = []
     candidates = []
     operation_captures = {}
+    requested_operation = operation_id
     for operation in sessions:
         if (
             operation.parent_session_id
@@ -204,29 +233,67 @@ def read_history(
                         attempt.manifest_sha256,
                     )
                 )
-    candidates.sort(key=lambda item: (item[0], item[1].name), reverse=True)
+    candidates.sort(
+        key=lambda item: (item[0], item[1].name, item[2], item[1].parent.name),
+        reverse=sort == "newest",
+    )
+    if result_id is not None:
+        offset = 0
     results = []
+    total = 0
     damaged = 0
-    for saved_ms, path, operation_id, session, capture_digest in candidates[
-        offset : offset + limit
-    ]:
+    statuses = set()
+    active_result = None
+    for saved_ms, path, operation_id, session, capture_digest in candidates:
         try:
             summary = read_summary(path)
+            if not isinstance(summary, dict) or not isinstance(
+                summary.get("status"), str
+            ):
+                raise ValueError("invalid_summary")
             # Exact ownership is resolved using the stored operation/session, not a
             # room label in a summary. Reject cross-room or changed provenance.
             if capture_digest is not None:
-                if summary.get("capture_sha256") != capture_digest:
+                if (
+                    "group_id" in summary
+                    or summary.get("capture_sha256") != capture_digest
+                ):
                     raise ValueError("capture_provenance")
             else:
+                if "group_id" not in summary:
+                    raise ValueError("group_provenance")
                 captures = operation_captures[operation_id]
-                for item in summary.get("accepted_captures", []):
-                    if captures.get(item.get("capture_id")) != item.get(
-                        "manifest_sha256"
-                    ) or not item.get("manifest_sha256"):
+                accepted = summary.get("accepted_captures")
+                if not isinstance(accepted, list):
+                    raise ValueError("group_provenance")
+                for item in accepted:
+                    if (
+                        not isinstance(item, dict)
+                        or not isinstance(item.get("capture_id"), str)
+                        or not isinstance(item.get("manifest_sha256"), str)
+                        or not _DIGEST.fullmatch(item["manifest_sha256"])
+                        or captures.get(item["capture_id"]) != item["manifest_sha256"]
+                    ):
                         raise ValueError("group_provenance")
-            results.append(
-                _result_record(path, summary, operation_id, session, saved_ms)
-            )
+            record = _result_record(path, summary, operation_id, session, saved_ms)
+            statuses.add(record["status"])
+            is_active = _matches_active(record, active)
+            if is_active:
+                active_result = record
+            if (
+                (
+                    requested_operation is not None
+                    and operation_id != requested_operation
+                )
+                or (result_id is not None and path.name != result_id)
+                or (status is not None and record["status"] != status)
+                or (usage == "active" and not is_active)
+                or (usage == "archive" and is_active)
+            ):
+                continue
+            if offset <= total < offset + limit:
+                results.append(record)
+            total += 1
         except (HTTPException, OSError, KeyError, TypeError, ValueError):
             damaged += 1
     return {
@@ -236,6 +303,8 @@ def read_history(
         "results": results,
         "offset": offset,
         "limit": limit,
-        "total": len(candidates),
+        "total": total,
         "damaged": damaged,
+        "statuses": sorted(statuses),
+        "active_result": active_result,
     }

@@ -596,6 +596,7 @@ export type SpatialMapWorkspace = Readonly<{
   section: WorkspaceSection; room: LocationValue; onRoom: (value: LocationValue) => void;
   onSection: (section: WorkspaceSection) => void; context: RoomContext | null; occupancy: RoomOccupancy | null;
   requestOccupancy: (enabled: boolean) => void; refreshContext: () => void;
+  visualRefreshEpoch?: number;
   onDirty?: (dirty: boolean) => void; canLeave?: () => boolean; calibration?: ReactNode; diagnostics?: ReactNode; onNavigate?: () => void;
 }>;
 
@@ -781,7 +782,7 @@ function RoomMapViewer({request, t, lang, workspace, selection, preferShared, ac
   const currentOutside = outside?.request === request && outside.selection === selection ? outside : null;
   const selected = selection ? exact?.summary ?? previousExact ?? currentOutside?.value : previousDefault?.summary;
   const shared = !selection && (preferShared || (previousDefault?.shared ?? true));
-  const visual = useVisualVariant(request, room, context, active && shared, lang);
+  const visual = useVisualVariant(request, room, context, active && shared, lang, workspace.visualRefreshEpoch);
   const needsOccupancy = !context?.reference_layout || modelMode === "passability";
   const bindings = useRoomMapBindings(request, active && !shared && !!selected, context?.binding_revision);
   const text = (key: Parameters<typeof spatialText>[1]) => spatialText(lang, key);
@@ -814,7 +815,7 @@ function RoomMapViewer({request, t, lang, workspace, selection, preferShared, ac
     {!shared && <button onClick={refresh}>{t("mapRefresh")}</button>}
   </>;
   if (shared) return <>
-    {active && context?.reference_layout && <ModelCaptureStatus request={request} room={room} context={context} t={t} lang={lang} onHistory={() => onHistory(context.reference_layout?.quest_supplement?.operation_id)}/>}
+    {active && context?.reference_layout && <ModelCaptureStatus request={request} room={room} context={context} t={t} lang={lang} refreshEpoch={workspace.visualRefreshEpoch} onHistory={() => onHistory(context.reference_layout?.quest_supplement?.operation_id)}/>}
     <SharedOccupancy context={context} occupancy={occupancy} controls={controls} t={t} lang={lang} refresh={refreshContext} mode={modelMode} onMode={setModelMode} active={active}
       visualLayout={visual.layout} visualNote={visual.note} onNavigate={workspace.onNavigate}
       onOpenSource={ref => { const item = refs.find(candidate => mapKey(candidate.reference) === mapKey(ref) && candidate.reference.sha256 === ref.sha256); if (item) onSelect(item.summary); }} onHistory={onHistory}/>

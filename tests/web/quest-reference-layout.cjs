@@ -73,6 +73,8 @@ async function run() {
         const root = createRoot(document.getElementById("app"));
         root.render(<ReferenceLayoutView layout={layout} lang="pl"/>);
         window.showWorkspace = ()=>root.render(<Workspace/>);
+        window.showConcave = ()=>root.render(<ReferenceLayoutView key="concave" layout={{...layout,
+          cabinet_front:[[0,0],[0,1]],floor:[[0,0],[6,0],[6,6],[4,6],[4,2],[2,2],[2,6],[0,6]]}} lang="pl"/>);
       `,
       resolveDir: root,
       loader: "tsx",
@@ -84,8 +86,8 @@ async function run() {
       builder.onResolve({filter:/^\.\/spatial-textured-model$/}, () => ({path:"model",namespace:"fixture-model"}));
       builder.onLoad({filter:/.*/,namespace:"fixture-model"}, () => ({
         loader:"jsx", resolveDir:root,
-        contents:`export function TexturedRoomModel({url,transform}) {
-          return <output data-transform={JSON.stringify(transform)} data-model-url={url}/>;
+        contents:`export function TexturedRoomModel({url,transform,interiorPoint}) {
+          return <output data-transform={JSON.stringify(transform)} data-interior={JSON.stringify(interiorPoint)} data-model-url={url}/>;
         }`,
       }));
     }}],
@@ -135,6 +137,10 @@ async function run() {
     await page.getByRole("button",{name:"2D · układ"}).click();
     await polygon.waitFor();
     assert.equal(await model.count(),0);
+    await page.evaluate(()=>window.showConcave());
+    await page.getByRole("button",{name:"3D · tekstury"}).click();
+    await model.waitFor({state:"attached"});
+    assert.deepEqual(JSON.parse(await model.getAttribute("data-interior")),[1,-3]);
     await page.evaluate(()=>window.showWorkspace());
     await page.locator("[data-model-capture-status]").waitFor();
     assert.ok(await page.getByText("Zapisane pomiary Quest: 2").isVisible());
@@ -160,6 +166,32 @@ async function run() {
     await page.getByText("Wariant wizualny niedostępny. Wyświetlany zapis bazowy.").waitFor();
     assert.equal(await model.getAttribute("data-model-url"),"/api/vision/v1/reconstruction/operations/op/groups/"+"b".repeat(64)+"/results/"+"c".repeat(64)+"/artifacts/glb");
     assert.equal(await page.evaluate(()=>window.variantCalls),2);
+    const planar = await build({
+      stdin:{contents:`import {createRoot} from "react-dom/client";
+        import {TexturedRoomModel} from "./web-next/spatial-textured-model";
+        import {translate} from "./web-next/messages";
+        createRoot(document.getElementById("app")).render(<TexturedRoomModel url="/planar.glb" t={translate("pl")}/>);`,resolveDir:root,loader:"tsx"},
+      jsx:"automatic",nodePaths:[join(host,"node_modules")],bundle:true,write:false,
+      define:{"process.env.NODE_ENV":'"production"'},
+      plugins:[{name:"css-fixture",setup(builder){builder.onLoad({filter:/\.module\.css$/},()=>({loader:"js",contents:"export default {}"}));}}],
+    });
+    const positions = Buffer.from(new Float32Array([0,0,0, 2,0,0, 0,2,0]).buffer);
+    const gltf = {asset:{version:"2.0"},scene:0,scenes:[{nodes:[0]}],nodes:[{mesh:0}],meshes:[{primitives:[{attributes:{POSITION:0}}]}],
+      buffers:[{byteLength:positions.length,uri:"data:application/octet-stream;base64,"+positions.toString("base64")}],
+      bufferViews:[{buffer:0,byteOffset:0,byteLength:positions.length}],accessors:[{bufferView:0,componentType:5126,count:3,type:"VEC3",min:[0,0,0],max:[2,2,0]}]};
+    const planarPage = await browser.newPage();
+    await planarPage.route("http://fixture/**", route => route.request().url().endsWith(".glb") ?
+      route.fulfill({contentType:"model/gltf+json",body:JSON.stringify(gltf)}) :
+      route.fulfill({contentType:"text/html",body:'<div id="app"></div><style>[data-textured-model] canvas { width:400px;height:300px; }</style>'}));
+    await planarPage.goto("http://fixture/");
+    await planarPage.addScriptTag({content:planar.outputFiles[0].text});
+    await planarPage.getByRole("button",{name:"Otwórz model 3D z teksturami"}).click();
+    await planarPage.locator("[data-textured-model=ready]").waitFor();
+    assert.ok(await planarPage.getByRole("button",{name:"Widok z wnętrza"}).isDisabled());
+    assert.equal(await planarPage.getByRole("button",{name:"Widok ogólny"}).getAttribute("aria-pressed"),"true");
+    await planarPage.getByRole("button",{name:"Zamknij model 3D"}).click();
+    assert.equal(await planarPage.locator("canvas").count(),0);
+    await planarPage.close();
     console.log("Quest reference layout: exclusive previews, actual 3D surfaces, matching 2D/3D rotation, exact GLB URL, layer toggle and texture evidence OK");
   } finally {await browser.close();}
 }

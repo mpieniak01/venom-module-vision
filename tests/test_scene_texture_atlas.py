@@ -21,7 +21,9 @@ def test_observed_texture_and_unobserved_geometry_are_preserved():
     image[:] = (20, 70, 220)
     valid, encoded = cv2.imencode(".png", image)
     assert valid
-    glb = build_texture_glb(points, faces, colors, frames, uv, {7: encoded.tobytes()})
+    glb = build_texture_glb(
+        points, faces, colors, frames, uv, np.ones((2, 3)), {7: encoded.tobytes()}
+    )
     magic, version, length = struct.unpack_from("<4sII", glb)
     assert (magic, version, length) == (b"glTF", 2, len(glb))
     json_size = struct.unpack_from("<I", glb, 12)[0]
@@ -62,5 +64,46 @@ def test_rejects_missing_image_for_observed_triangle():
             np.zeros((3, 3), np.uint8),
             np.int32([1]),
             np.zeros((1, 3, 2)),
+            np.ones((1, 3)),
             {},
+        )
+
+
+def test_atlas_projects_barycentric_surface_point_with_optical_depth():
+    points = np.float32([[-0.3, -0.3, 1], [0.6, -0.6, 2], [0, 1.2, 4]])
+    uv = np.float32([[[20, 20], [44, 20], [32, 44]]])
+    y, x = np.indices((64, 64), dtype=np.uint8)
+    source = np.stack((x, y, np.zeros_like(x)), axis=-1)
+    raw = cv2.imencode(".png", source)[1].tobytes()
+    glb = build_texture_glb(
+        points,
+        np.uint32([[0, 1, 2]]),
+        np.zeros((3, 3), np.uint8),
+        np.int32([0]),
+        uv,
+        points[:, 2][None],
+        {0: raw},
+    )
+    json_size = struct.unpack_from("<I", glb, 12)[0]
+    document = json.loads(glb[20 : 20 + json_size])
+    view = document["bufferViews"][document["images"][0]["bufferView"]]
+    offset = 28 + json_size + view["byteOffset"]
+    pixels = cv2.imdecode(
+        np.frombuffer(glb[offset : offset + view["byteLength"]], dtype=np.uint8),
+        cv2.IMREAD_COLOR,
+    )
+    weights = np.array([7, 6, 6]) / 19
+    optical = weights @ points
+    projected = 40 * optical[:2] / optical[2] + 32
+    np.testing.assert_allclose(pixels[8, 8, :2], projected, atol=1)
+    assert abs(float(pixels[8, 8, 1]) - (weights @ uv[0])[1]) > 4
+    with pytest.raises(ValueError, match="invalid_texture_atlas_input"):
+        build_texture_glb(
+            points,
+            np.uint32([[0, 1, 2]]),
+            np.zeros((3, 3), np.uint8),
+            np.int32([0]),
+            uv,
+            [[1, 0, 4]],
+            {0: raw},
         )

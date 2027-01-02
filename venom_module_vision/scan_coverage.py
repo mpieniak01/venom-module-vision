@@ -16,16 +16,15 @@ import numpy as np
 
 from .capture_reconstruction import Archive
 from .environment_depth import PoseRecord
-from .map_catalog import MapRef
+from .map_catalog import CatalogError, MapCatalog, MapRef
 from .scan_bundle import BundleView
 from .scan_relocalization import plausible_native, read_polygons, verify_fit
-from .scan_sessions import ScanError, ScanStore
+from .scan_sessions import MAX_OPERATION_CAPTURES, ScanError, ScanStore
 from .shared_space import RegistrationEnvelope
 from .spatial_map import canonical_json
 
 PITCHES = ("up", "level", "down")
 CELL_METRES = 0.5
-MAX_GROUP_CAPTURES = 128
 _CACHE_LIMIT = 128
 
 
@@ -200,7 +199,7 @@ def _chain(capture, by_id):
         not isinstance(root, str)
         or type(index) is not int
         or index < 0
-        or index >= MAX_GROUP_CAPTURES
+        or index >= MAX_OPERATION_CAPTURES
     ):
         return capture.id, "invalid_continuation"
     current = capture
@@ -232,7 +231,38 @@ def _ref(basis):
     return MapRef(map_id=basis.map_id, revision=basis.revision, sha256=basis.sha256)
 
 
-def _registered(capture, registrations):
+def _capture_basis(capture, reference, catalog):
+    """Accept only the received map or its immutable, qualification-only successor."""
+    original = capture.view.map
+    if original is None or original.map_id != reference.map_id:
+        return False
+    if original == reference:
+        return True
+    if catalog is None:
+        return False
+    try:
+        received = catalog.get(original.map_id, original.revision)
+        qualified = catalog.get(reference.map_id, reference.revision)
+    except (CatalogError, OSError):
+        return False
+    old, new = received.document, qualified.document
+    if (
+        received.reference() != original
+        or qualified.reference() != reference
+        or old.status != "pending"
+        or new.status != "validated"
+        or new.previous_revision != old.revision
+    ):
+        return False
+    # Qualification changes only status and immutable revision identity. Geometry,
+    # coordinate frame, room scope and original capture provenance must stay exact.
+    exclude = {"status", "created_ms", "revision", "previous_revision", "layers"}
+    return old.model_dump(exclude=exclude) == new.model_dump(exclude=exclude) and [
+        layer.model_dump(exclude={"status"}) for layer in old.layers
+    ] == [layer.model_dump(exclude={"status"}) for layer in new.layers]
+
+
+def _registered(capture, registrations, catalog):
     """Use only measured, bounded, exact horizontal registrations."""
     if not capture.view.map or not capture.evidence.samples:
         return None
@@ -251,7 +281,7 @@ def _registered(capture, registrations):
             or result.translation_m is None
             or record.source_basis != "right_up_back"
             or area is None
-            or _ref(result.source) != capture.view.map
+            or not _capture_basis(capture, _ref(result.source), catalog)
             or result.source.frame_id != capture.evidence.tracking_frame
         ):
             continue
@@ -456,7 +486,10 @@ def _coverage(samples):
 
 
 def operation_coverage(
-    store: ScanStore, operation_id: str, registrations: list[RegistrationEnvelope]
+    store: ScanStore,
+    operation_id: str,
+    registrations: list[RegistrationEnvelope],
+    catalog: MapCatalog | None = None,
 ):
     attempts = store.attempts(operation_id)
     committed = [
@@ -464,7 +497,7 @@ def operation_coverage(
         for item in attempts
         if item.transfer_status == "committed" and item.capture_id
     ]
-    if len(committed) > MAX_GROUP_CAPTURES:
+    if len(committed) > MAX_OPERATION_CAPTURES:
         raise ScanError("scan_capacity")
     committed.sort(
         key=lambda item: (datetime.fromisoformat(item.started_at), item.capture_id)
@@ -480,7 +513,7 @@ def operation_coverage(
         captures.append(Capture(view, read_evidence(view, store)))
     by_id = {capture.id: capture for capture in captures}
     registration_by_capture = {
-        capture.id: _registered(capture, registrations)
+        capture.id: _registered(capture, registrations, catalog)
         for capture in captures
         if _chain(capture, by_id)[1] is None
     }
@@ -499,19 +532,21 @@ def operation_coverage(
             registered is None
             and capture.view.map is not None
             and capture.evidence.samples
-            and any(
-                target == capture.view.map
-                and frame == capture.evidence.tracking_frame
-                and pose == capture.evidence.pose_frame
-                for target, frame, pose in targets
-            )
         ):
-            registered = (
-                capture.view.map,
-                None,
-                capture.evidence.samples,
-                capture.evidence.tracking_frame,
-            )
+            references = {
+                (target.map_id, target.revision, target.sha256): target
+                for target, frame, pose in targets
+                if frame == capture.evidence.tracking_frame
+                and pose == capture.evidence.pose_frame
+                and _capture_basis(capture, target, catalog)
+            }
+            if len(references) == 1:
+                registered = (
+                    next(iter(references.values())),
+                    None,
+                    capture.evidence.samples,
+                    capture.evidence.tracking_frame,
+                )
         identity = capture.tracking_identity
         reference_id = capture.continuation.get("reference_capture_id")
         reference = by_id.get(reference_id) if isinstance(reference_id, str) else None

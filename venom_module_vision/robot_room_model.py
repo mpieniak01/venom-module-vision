@@ -2,7 +2,7 @@
 
 import json
 from hashlib import sha256
-from math import atan2, cos, pi, sin, sqrt
+from math import atan2, cos, floor, pi, sin, sqrt
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -10,8 +10,10 @@ import cv2
 import numpy as np
 
 from .mission_quest_obstacles import _BAND, quest_obstacles
+from .spatial_map import MAX_MAP_BYTES
 
 CELL_M = 0.05
+MAX_ROBOT_MODEL_BYTES = 2 * MAX_MAP_BYTES
 
 
 def _polygon_mask(points, centers, margin=0.0):
@@ -103,7 +105,7 @@ def derive_robot_model(layout, supplement, target, group):
     """Keep possible obstacles, unknown clearance, landmarks and provenance."""
     start, end = layout["cabinet_front"]
     angle = atan2(start[0] - end[0], end[1] - start[1])
-    angle -= round(angle / pi) * pi
+    angle -= floor(angle / pi + 0.5) * pi
     c, s = cos(angle), sin(angle)
     horizontal = np.array([[c, s], [-s, c]])
     yaw = np.array([[c, 0, -s], [0, 1, 0], [s, 0, c]])
@@ -269,6 +271,8 @@ def store_robot_model(state: Path, model: dict) -> Path:
     payload = json.dumps(
         model, sort_keys=True, separators=(",", ":"), allow_nan=False
     ).encode()
+    if len(payload) > MAX_ROBOT_MODEL_BYTES:
+        raise ValueError("robot_room_model_too_large")
     folder = state / "robot-room-models" / model["group_model"]["result_id"]
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / (sha256(payload).hexdigest() + ".json")
@@ -301,7 +305,11 @@ def store_robot_model(state: Path, model: dict) -> Path:
 
 def read_robot_model(state: Path, group: dict) -> dict | None:
     """Only expose an artifact matching the current saved room and reconstruction."""
-    folder = state / "robot-room-models" / group["result_id"]
+    # Imported here because the layout reader also consumes this module.
+    from .room_reference_layout import QuestGroupModel
+
+    reference = QuestGroupModel.model_validate(group)
+    folder = state / "robot-room-models" / reference.result_id
     layout_hash = sha256(
         (state / "room-reference-layout.json").read_bytes()
     ).hexdigest()
@@ -311,14 +319,20 @@ def read_robot_model(state: Path, group: dict) -> dict | None:
     for path in sorted(
         folder.glob("*.json"), key=lambda item: item.stat().st_mtime_ns, reverse=True
     ):
-        if path.stat().st_size > 512 * 1024:
-            continue
-        payload = path.read_bytes()
-        if sha256(payload).hexdigest() != path.stem:
-            continue
-        model = json.loads(payload)
+        with path.open("rb") as stream:
+            payload = stream.read(MAX_ROBOT_MODEL_BYTES + 1)
         if (
-            model.get("group_model") == group
+            len(payload) > MAX_ROBOT_MODEL_BYTES
+            or sha256(payload).hexdigest() != path.stem
+        ):
+            continue
+        try:
+            model = json.loads(payload)
+            saved_reference = QuestGroupModel.model_validate(model["group_model"])
+        except (ValueError, KeyError, TypeError):
+            continue
+        if (
+            saved_reference == reference
             and model.get("layout_sha256") == layout_hash
             and model.get("supplement_sha256") == supplement_hash
             and model.get("navigation_qualified") is False
